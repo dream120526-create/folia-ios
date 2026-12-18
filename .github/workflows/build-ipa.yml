@@ -32,6 +32,17 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Cache FFmpeg static libs
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: Vendor/FFmpeg
+          key: ffmpeg-ios-arm64-7.1.1-lgpl-v1
+
+      - name: Build FFmpeg (LGPL, arm64 device)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-ffmpeg-ios.sh
+
       - name: Generate project
         run: xcodegen generate
 

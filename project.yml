@@ -34,6 +34,11 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: "1"
         MARKETING_VERSION: "0.1.0"
+        # FFmpeg 静态库只在设备 SDK 链接（CI 构建产物，仓库不带二进制）；
+        # 模拟器/无产物环境 canImport(CFFmpeg)=false，模组桥走 AVFoundation 路径。
+        SWIFT_INCLUDE_PATHS[sdk=iphoneos*]: "$(SRCROOT)/Vendor/FFmpeg/Modules"
+        HEADER_SEARCH_PATHS[sdk=iphoneos*]: "$(SRCROOT)/Vendor/FFmpeg/include"
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: "$(SRCROOT)/Vendor/FFmpeg/lib"
     dependencies:
       - target: FoliaWidget
         embed: true
