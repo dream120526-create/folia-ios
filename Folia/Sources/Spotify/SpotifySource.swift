@@ -113,7 +113,7 @@ final class SpotifySource: AudioSource {
                 "offset": offset, "limit": SpotifyConstants.searchRows,
             ])
             let rows = SpotifyJSON.array(
-                SpotifyJSON.object(SpotifyJSON.object(data["me"])["library"])["tracks"])["items"])
+                SpotifyJSON.object(SpotifyJSON.object(SpotifyJSON.object(data["me"])["library"])["tracks"])["items"])
             if rows.isEmpty { break }
             for item in rows {
                 let trackNode = SpotifyJSON.object(item)["track"]
@@ -329,7 +329,7 @@ final class SpotifySource: AudioSource {
             if items.isEmpty { break }
             for item in items {
                 let song = SpotifyJSON.string(
-                    SpotifyJSON.object(SpotifyJSON.object(item)["itemV2"])["data"])["uri"])
+                    SpotifyJSON.object(SpotifyJSON.object(SpotifyJSON.object(item)["itemV2"])["data"])["uri"])
                 let uid = SpotifyJSON.string(item["uid"])
                 if !song.isEmpty { rows[song, default: []].append(uid) }
             }
@@ -444,8 +444,9 @@ final class SpotifySource: AudioSource {
         }
         let entry = try await SpotifyAudioResolver.shared.resolve(trackId: song.id, quality: quality)
         let bitrate = SpotifyConstants.bitrates[quality] ?? 160
-        let url = URL(string: "folia-spotify://audio/\(song.id)?quality=\(quality.rawValue)")
-            ?? throw SourceError(.invalidResponse, "Spotify 音频地址无效")
+        guard let url = URL(string: "folia-spotify://audio/\(song.id)?quality=\(quality.rawValue)") else {
+            throw SourceError(.invalidResponse, "Spotify 音频地址无效")
+        }
         return AudioStream(
             url: url,
             quality: quality,

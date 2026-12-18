@@ -132,7 +132,8 @@ public func mapStageTrackHandoffProgress(timeProgress: Double, crossover: Double
 
 // MARK: - 有状态提交闸门（对齐 useVisualizerSongCommit）
 
-public final class StageSongCommitGate: @MainActor {
+@MainActor
+public final class StageSongCommitGate {
     public private(set) var seed: String
     public private(set) var lines: [LyricLine]
     public private(set) var isInstrumental: Bool

@@ -116,7 +116,7 @@ enum LocalMetadataReader {
 
     private static func splitArtists(_ raw: String?) -> [String] {
         guard let raw, !raw.isEmpty else { return [] }
-        let parts = raw.components(separatedBy: /[、,&/]| feat\.? |ft\.? /)
+        let parts = raw.split(separator: #/[、,&/]| feat\.? |ft\.? /#).map(String.init)
         return parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 

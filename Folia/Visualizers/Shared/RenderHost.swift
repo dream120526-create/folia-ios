@@ -7,7 +7,7 @@ import QuartzCore
 // renderer 自驱动：addSubview 后即播；每帧从 inputProvider 拉最新 VisualizerInput，不走 SwiftUI 每帧刷新。
 
 @MainActor
-public open class VisualizerRenderHost: UIView, VisualizerRendering {
+open class VisualizerRenderHost: UIView, VisualizerRendering {
 
     public let mode: VisualizerMode
     private weak var inputProvider: VisualizerInputProviding?
