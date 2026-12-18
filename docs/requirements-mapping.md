@@ -28,7 +28,7 @@
 | B8 | 播放队列/歌单/收藏 | Playback + UI | UT+真机 | PlaybackQueueTests；真机待验 | 🔶 |
 | B9 | 断网恢复 2s 内续播 | Playback（NWPathMonitor） | 真机 | 真机待验（指标 2s） | 🔶 |
 | B10 | 睡眠定时 | Playback + UI | UT | 真机待验 | 🔶 |
-| B11 | 均衡器（上游十段+六预设+两自定义槽+九效果链） | Core/AudioEqualizerSettings.swift; Playback/AudioEqualizer+AudioEffectChain+SignalDsp; UI/Settings/EqSection | UT+真机 | 十段 AVAudioUnitEQ（低架/峰值/高架）；punch=AU 压缩、space=AU 混响、其余七效果样本级 DSP（RBJ 双二阶/tanh 塑形/阶梯量化/LFO 延迟线/底噪/宽度矩阵）；压缩器 knee 属性 Swift 未公开未映射（备案）；听感待真机 | 🔶 |
+| B11 | 均衡器（上游十段+六预设+两自定义槽+九效果链） | Core/AudioEqualizerSettings.swift; Playback/AudioEqualizer+AudioEffectChain+SignalDsp; UI/Settings/EqSection | UT+真机 | 十段 AVAudioUnitEQ（低架/峰值/高架）；punch=样本级前馈压缩（SignalDsp，round22 决议）、space=AU 混响、其余七效果样本级 DSP（RBJ 双二阶/tanh 塑形/阶梯量化/LFO 延迟线/底噪/宽度矩阵）；压缩器 knee 未映射（备案）；听感待真机 | 🔶 |
 | B12 | 歌曲缓存（上限/已用/清除/LRU） | Playback/SongCacheStore+CacheEvictionPolicy; UI/Settings/CacheSection | UT+真机 | LRU 单测✅（CI 待跑）；默认 5GB、0=不限；DRM/external 不缓存；真机待验 | 🔶 |
 | B13 | 播放失败自动重试/跳过 | Playback/PlaybackFailurePolicy | UT | 网络重试 1s→3s（对齐上游 autoRetryDelays）；vip/region/copyright 按开关跳过；auth 类停下；单测✅（CI 待跑） | 🔶 |
 | B14 | 输出设备路由 | Playback/AudioOutputRouter; UI/Components/RoutePicker | 真机 | AVRoutePickerView+当前路由名；external 路线不经宿主增益链（备案） | 🔶 |
@@ -99,7 +99,9 @@
 - Diorama 模型 seed 在 init 固定、未按新歌重建：新歌切换重建路径待真机验证（stage-visualizers-b.md）。
 - FFmpeg C 桥 ch_layout 双重释放风险：建议 av_channel_layout_copy，待真机核对（mods-sync-theme.md）。
 - YTM poToken 403 风控风险（sources-b.md）。
-- EQ 压缩器 knee（上游 30−punch×18）：AVAudioUnitDynamicsProcessor Swift 包装未公开该属性，未映射；高/低通因 AVFoundation 无公开滤波节点改样本级 RBJ 双二阶（playback.md）。
+- EQ punch 压缩：AVAudioUnitDynamicsProcessor 非公开子类且系统 AU 仅异步实例化无法接同步引擎图，改 SignalDsp 样本级前馈压缩（阈值−6−punch×26dB、比率1+punch×7、attack 8ms/release 180ms、补偿 punch×3dB），AudioEffectChain 移除 dynamics 节点只留混响；knee（上游 30−punch×18）未映射；高/低通因 AVFoundation 无公开滤波节点改样本级 RBJ 双二阶（playback.md，round22 决议）。
+- Apple Music companion 会话隔离：WKWebsiteDataStoreIdentifier 仅 iOS 17+（部署目标 16.0），改 .default()——cookie 持久化仍在但失去独立 dataStore 隔离（sources-b.md，round22 决议）。
+- 实时活动（Live Activity）：iOS 26 SDK ActivityKit 新签名（staleDate/relevanceScore/pushType）全 16.2+，PlaybackActivityManager 整体门禁 16.2，16.1 设备不启用实时活动（playback.md，round22 决议）。
 - Spotify AES-CTR IV：用上游实际非全零值 72e067fbddcbcf77ebe8bc643f630d93（任务简报所述全零有误，已按上游纠正，sources-b.md/spotify-bridge.md）。
 - Apple Music companion Music-User-Token 提取途径：上游 accountStatus/companionStorefront 未给可直接复用 HTTP 头来源，待真机核实不臆测（sources-b.md §5.2）。
 - 缓存边播边下载中途切歌丢弃半成品、未校验内容哈希（按 uid+文件存在性判命中）；未实现上游按音源 retry-later/5xx 冷却清单（playback.md）。

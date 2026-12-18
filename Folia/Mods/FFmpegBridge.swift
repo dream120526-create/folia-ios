@@ -259,8 +259,8 @@ extension FFmpegBridge {
                         swsBilinear, nil, nil, nil)
                     av_frame_get_buffer(rgbFrame, 0)
                 }
-                let srcData = Self.frameData(rawFrame)
-                let dstData = Self.frameData(rgbFrame)
+                let srcData = Self.frameDataConst(rawFrame)
+                let dstData = Self.frameDataMutable(rgbFrame)
                 let srcLines = Self.frameLinesize(rawFrame)
                 let dstLines = Self.frameLinesize(rgbFrame)
                 srcData.withUnsafeBufferPointer { srcBuf in
@@ -465,7 +465,19 @@ extension FFmpegBridge {
 
     // MARK: AVFrame 平面数组桥接（C 固定数组被 Swift 导入为 8 元组，转连续指针供 sws/swr 使用）
 
-    private static func frameData(_ frame: UnsafeMutablePointer<AVFrame>) -> [UnsafeMutablePointer<UInt8>?] {
+    private static func frameDataConst(_ frame: UnsafeMutablePointer<AVFrame>) -> [UnsafePointer<UInt8>?] {
+        let d = frame.pointee.data
+        return [d.0.map { UnsafePointer($0) },
+                d.1.map { UnsafePointer($0) },
+                d.2.map { UnsafePointer($0) },
+                d.3.map { UnsafePointer($0) },
+                d.4.map { UnsafePointer($0) },
+                d.5.map { UnsafePointer($0) },
+                d.6.map { UnsafePointer($0) },
+                d.7.map { UnsafePointer($0) }]
+    }
+
+    private static func frameDataMutable(_ frame: UnsafeMutablePointer<AVFrame>) -> [UnsafeMutablePointer<UInt8>?] {
         let d = frame.pointee.data
         return [d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7]
     }
@@ -498,8 +510,8 @@ extension FFmpegBridge {
             guard av_frame_get_buffer(outFrame, 0) >= 0 else {
                 throw FFmpegBridgeError.transcodeFailed("音频重采样缓冲分配失败")
             }
-            let dstData = Self.frameData(outFrame)
-            let srcData = Self.frameData(inFrame)
+            let dstData = Self.frameDataMutable(outFrame)
+            let srcData = Self.frameDataConst(inFrame)
             dstData.withUnsafeBufferPointer { dstBuf in
                 srcData.withUnsafeBufferPointer { srcBuf in
                     swr_convert(swr, dstBuf.baseAddress, outFrame.pointee.nb_samples,

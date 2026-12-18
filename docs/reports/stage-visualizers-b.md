@@ -685,3 +685,41 @@ round17 对 `PartitaLayout.swift:77` 的遮蔽修复有误：把函数引用 `Sw
 - 改动文件：`DioramaMetalView.swift`、`DioramaParticleModel.swift`；未越界改其他目录。
 - 括号配平：两文件复扫 `()`=60/60、`{}`=20/20、`[]`=19/19；`DioramaParticleModel` `()`=117/117、`{}`=41/41、`[]`=27/27，均配平。
 - 本机仍无法编译运行；本轮修复待全量构建 + 真机/Xcode 首构建验证，Metal 管线与既有保留 warning 一并待后续轮评估。
+
+---
+
+## 17. CI 修复记录（ci-fail-24，全量清单 5 错，2 文件）
+
+全量清单 `out/ci-fail-24-full.txt`，本分区（Partita/Diorama/Pendolo/Stage + Stage 测试）命中 5 错，全部在 Diorama。上一轮 `simd_distance` 混型修法未生效（行号由 155/156 移到 153/154，仍报同型错），本轮先读实参变量声明再改。动效参数、13 镜头编队规格与擒纵规格零改动；Core 冻结；除下列文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 17.1 实参声明核对（先于修复）
+
+- `DioramaFrame.position/right/up/forward`（`DioramaMoteField.swift:12-15`）、`DioramaClusterAnchor.position`（`:139`）、`accepted` 元组 `position`（`DioramaParticleModel.swift:115`）声明均为 `SIMD3<Float>`；分区内无 `SIMD3<Double>` / `simd_double3` 声明（全仓 grep 0 命中）。
+- 混型源头：世界坐标链走 SIMD3<Float> 的 `*`/`+` 重载长链，标量乘子 `spec.r/u/d`、`placement.offsetR/U` 原为 Double，重载解析把链上 Scalar 推成 Double，导致 `world` 被推断成 `simd_double3`，与 `other.position`（Float）在 `simd_distance` 两端 Scalar 不一致；比较右端阈值 `clearanceFloor` / `(other.radius + radius) * clearanceFactor` 为 Double，与 Float 距离再次混型。
+
+### 17.2 命中并修复（按文件计数）
+
+**`Diorama/DioramaMetalView.swift` — 1 错 / 1 处**
+
+| # | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 101:40 | `raw.baseAddress` 是 `UnsafeRawPointer?`，未解包即传入 `setVertexBytes` | `withUnsafeBytes` 闭包内 `guard let baseAddress = raw.baseAddress else { return }` 解包后再传；无指针跳过本帧 |
+
+**`Diorama/DioramaParticleModel.swift` — 4 错 / 1 处**
+
+| # | 行 | 错误 | 修复（Float 口径不变） |
+| --- | --- | --- | --- |
+| 2 | 153:48 / 154:48 | `simd_distance(other.position, world)` 两端 Scalar 不一致：Float vs `simd_double3` | 世界坐标不再走 SIMD `*`/`+` 长链：先提 `localR/U/D = Float(spec.r/u/d)`、`offsetR/U = Float(placement.offsetR/U)`，再按 x/y/z 分量逐轴构造 `SIMD3<Float>(…)`，分量级全 Float 运算，`world` 类型固定 SIMD3<Float>；`simd_distance` 两端同型。未把粒子链路改 Double |
+| 3 | 153:65 / 154:65 | 距离（Float）与阈值（Double）`<` 不可用 | 先提 `let dist = simd_distance(other.position, world)`，比较右端显式转 Float：`dist < Float(clearanceFloor)`、`dist < Float((other.radius + radius) * clearanceFactor)`；两个条件复用同一 `dist`，不重复测距 |
+
+### 17.3 全分区同类清查
+
+- **SIMD 声明与混型**：分区内全部 `SIMD3<Float>` 字段/变量声明逐一核对，无第二处 `SIMD3<Double>`；`simd_distance`/`simd_length`/`simd_dot`/`simd_cross` 调用仅本轮两处测距，两端已统一 Float；编队点生成（`dioramaFormationPoints`）、锚点位置回加、颜色阻尼、涟漪环、微尘缓冲的乘子/加项类型复核通过。
+- **可选指针 / Metal API**：分区内 `withUnsafeBytes`/`setVertexBytes`/`baseAddress`/`contents()` 仅 `DioramaMetalView` 一处；指针已 `guard let` 解包；未发现把可选 MTLDrawable/MTLCommandBuffer/MTLRenderPassDescriptor/UnsafeRawPointer 当非可选传参的形态。
+- **Float×Double 比较**：分区内距离/尺寸/比例比较点复核，除 #3 外无 Float 与 Double 直接比较；Partita/Pendolo/Stage 在全量清单中 0 命中。
+
+### 17.4 自查
+
+- 改动文件：`DioramaMetalView.swift`、`DioramaParticleModel.swift`；未越界改其他目录。
+- 括号配平：两文件复扫 `()`=60/60、`{}`=21/21、`[]`=19/19；`DioramaParticleModel` `()`=119/119、`{}`=41/41、`[]`=27/27，均配平。
+- 本机仍无法编译运行；本轮修复待全量构建 + 真机/Xcode 首构建验证，Metal 管线与既有保留 warning 一并待后续轮评估。

@@ -133,10 +133,15 @@ public final class DioramaParticleModel {
                 let localR = Float(spec.r)
                 let localU = Float(spec.u)
                 let localD = Float(spec.d)
-                var world: SIMD3<Float> = frame.position + frame.right * localR + frame.up * localU
-                world = world + frame.forward * localD
-                world = world + frame.right * Float(placement.offsetR)
-                world = world + frame.up * Float(placement.offsetU)
+                let offsetR = Float(placement.offsetR)
+                let offsetU = Float(placement.offsetU)
+                let world = SIMD3<Float>(
+                    frame.position.x + frame.right.x * localR + frame.up.x * localU + frame.forward.x * localD
+                        + frame.right.x * offsetR + frame.up.x * offsetU,
+                    frame.position.y + frame.right.y * localR + frame.up.y * localU + frame.forward.y * localD
+                        + frame.right.y * offsetR + frame.up.y * offsetU,
+                    frame.position.z + frame.right.z * localR + frame.up.z * localU + frame.forward.z * localD
+                        + frame.right.z * offsetR + frame.up.z * offsetU)
                 let anchor = DioramaClusterAnchor(
                     key: "\(seed):\(line):\(slot):\(spec.kind.rawValue)",
                     sourceLine: line,
@@ -149,9 +154,10 @@ public final class DioramaParticleModel {
                 // 上游簇冲突消解：跨跨度内间距小于清系数半径和即丢弃。
                 let radius = dioramaClusterRadius(anchor)
                 let overlaps = accepted.contains { other in
-                    abs(other.line - line) <= collisionSpan
-                        && simd_distance(other.position, world) < clearanceFloor
-                        && simd_distance(other.position, world) < (other.radius + radius) * clearanceFactor
+                    let dist = simd_distance(other.position, world)
+                    return abs(other.line - line) <= collisionSpan
+                        && dist < Float(clearanceFloor)
+                        && dist < Float((other.radius + radius) * clearanceFactor)
                 }
                 guard !overlaps else { continue }
                 accepted.append((world, radius, line))

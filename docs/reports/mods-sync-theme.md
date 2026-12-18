@@ -604,3 +604,38 @@
 - 分区外 37 条错误（Sources/Visualizers 等）不在本轮范围，未越界修改；`FoliaTests/SourcesACryptoTests.swift:89` 延续 §11.3。
 - §14.3 编译告警本轮未改动，不阻断编译。
 
+---
+
+## 17. CI 修复记录（round24，清单 `out/ci-fail-24-full.txt`，分区 24 条）
+
+### 17.1 逐文件修复数（行为零改动，仅修编译；Core 冻结；未执行 git）
+
+| 文件 | 错误数 | 涉及行（清单口径） |
+| --- | --- | --- |
+| `Folia/Mods/FFmpegBridge.swift` | 2 | 270:55, 506:40 |
+| `Folia/Mods/ModRuntimeContext.swift` | 22 | 224, 250, 251, 252, 253, 254, 277, 278, 307, 308, 315, 328, 334, 342, 355, 356, 357, 363, 374, 397, 412, 413 |
+
+### 17.2 FFmpegBridge.swift 明细（2 条）
+
+- **src 侧 const 指针数组被误传 mutable（270、506）**：`sws_scale`/`swr_convert` 签名为 src `const uint8_t *const *`、dst `uint8_t *const *`，两侧元素类型不同。上轮合并辅助后两侧都产 `[UnsafeMutablePointer<UInt8>?]`，src 形参要求 `UnsafePointer<UInt8>?` 不匹配。恢复两个辅助：
+  - `frameDataConst` → `[UnsafePointer<UInt8>?]`，元素 `UnsafePointer($0)`（mutable→const 隐式转换，无 `mutating:` 标签）；
+  - `frameDataMutable` → `[UnsafeMutablePointer<UInt8>?]`，dst 保持可变。
+  - `sws_scale` 与 `swr_convert` 调用点 src 取 Const、dst 取 Mutable，各自 `withUnsafeBufferPointer` 传 `baseAddress`。
+
+### 17.3 ModRuntimeContext.swift 明细（22 条）
+
+- **JSValue 下标语法在该 SDK 形态不可用（224–413，共 22 处）**：非可选 `JSValue` 仍报 `has no subscripts`，说明下标语法未桥接。22 处写入全部改显式方法 `global.setObject(<value>, forKeyedSubscript: "<key>")`；读取沿用 `objectForKeyedSubscript(_:)`（返回 `JSValue?`，`runEntry` 的 folium 取值保持可选链 + `undefined` 回退）。全文件已无任何 JSValue `[]` 下标。
+
+### 17.4 同类模式全分区清扫（对照 §7 A–Q）
+
+- **D 可选解包 / E C 互操作**：`context`/`globalObject`/`codecpar` 可选守卫复核无残留；`sws_scale` 七参、`swr_convert` 五参形参 const/mutable 口径对齐 FFmpeg 7.1.1 头文件；指针数组辅助元素类型与 `baseAddress` 对应。
+- **JSValue API**：分区内读取均为 `objectForKeyedSubscript`，写入均为 `setObject(_:forKeyedSubscript:)`；`toString/toDouble/toBool/toArray/toDictionary/isObject/isUndefined/isNull` 为 JSC 存在成员，无未公开成员调用。
+- **P 本地符号遮蔽**：辅助命名 `frameDataConst/Mutable/Linesize` 与 `av_*`/`sws_*`/`swr_*` C 符号不同名。
+- **括号配平**：两文件经 `out/check_paren.py` paren 差值均为 0；`out/balance.py` 对 `ModRuntimeContext.swift` 内嵌 JS 字面量有已知 paren 误报 +2，以 `check_paren.py` 为准。
+
+### 17.5 风险与未决
+
+- FFmpeg C API 路径仅在设备 SDK 接入静态库后编译；本机 Windows 无 Swift 编译器，以下 FFI 点待 CI/真机首编确认：① `AVFrame.data/linesize` 元组元素下标（`.0`…`.7`）与指针数组基址类型；② `AVChannelLayout` 拷贝/释放配对；③ 编码器 `sample_fmts` 可选指针取值；④ packet/frame 分配释放与 `unref` 生命周期。
+- 分区外错误（Visualizers/Diorama 等）不在本轮范围，未越界修改；`FoliaTests/SourcesACryptoTests.swift:89` 延续 §11.3。
+- §14.3 编译告警本轮未改动，不阻断编译。
+
