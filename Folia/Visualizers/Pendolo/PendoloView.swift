@@ -261,7 +261,7 @@ public final class PendoloStageView: UIView {
             let point = CGPoint(x: radius + cos(angle) * r, y: radius + sin(angle) * r)
             if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
         }
-        path.closePath()
+        path.close()
         return path.cgPath
     }
 
@@ -352,11 +352,11 @@ public final class PendoloStageView: UIView {
                                  chorus: PendoloChorusPresentation, tuning: PendoloTuning) {
         let time = input.currentTime
         let active = time >= item.line.startTime && time <= item.line.endTime
-        let fallback = active ? Color(css: input.theme.accentColor) : Color(css: input.theme.primaryColor)
+        let fallbackColor = active ? input.theme.accentColor : input.theme.primaryColor
         let tokenColors = Dictionary(uniqueKeysWithValues: (input.theme.wordColors ?? [])
             .map { ($0.word, $0.color) })
         let runs = buildPendoloColorRuns(text: item.line.fullText, graphemeStart: 0,
-                                         tokenColors: tokenColors, fallbackColor: fallback)
+                                         tokenColors: tokenColors, fallbackColor: fallbackColor)
         let attr = NSMutableAttributedString()
         for run in runs {
             let color: Color

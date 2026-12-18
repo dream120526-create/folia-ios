@@ -24,7 +24,7 @@ final class PlaybackActivityManager {
         do {
             let activity = try Activity.request(
                 attributes: attributes,
-                content: ActivityContent(state: state),
+                content: ActivityContent(state: state, staleDate: nil, relevanceScore: 0.0),
                 pushType: nil
             )
             self.activity = activity
@@ -42,14 +42,20 @@ final class PlaybackActivityManager {
     func stop() {
         guard let activity else { return }
         let policy = ActivityUIDismissalPolicy.immediate
-        Task { await activity.end(nil, dismissalPolicy: policy) }
+        Task {
+            if #available(iOS 16.2, *) {
+                await activity.end(nil, dismissalPolicy: policy)
+            } else {
+                await activity.end(using: nil, dismissalPolicy: policy)
+            }
+        }
         self.activity = nil
         self.currentSongUid = nil
     }
 
     private func update(activity: Activity<FoliaPlaybackAttributes>, snapshot: PlaybackSnapshot) {
         let state = makeState(snapshot: snapshot)
-        Task { await activity.update(ActivityContent(state: state)) }
+        Task { await activity.update(ActivityContent(state: state, staleDate: nil, relevanceScore: 0.0)) }
     }
 
     private func makeState(snapshot: PlaybackSnapshot) -> FoliaPlaybackAttributes.ContentState {

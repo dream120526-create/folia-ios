@@ -369,3 +369,47 @@
 - 改动文件：`Pendolo/PendoloView.swift`、`Partita/PartitaRenderer.swift`、`Diorama/DioramaFormation.swift`、`Stage/StageStyleTransition.swift`、`Diorama/DioramaParticleModel.swift`、`Stage/StageHostView.swift`、`Stage/StageBackgroundView.swift`、`Diorama/DioramaMetalView.swift`、`Stage/StageLucideIcons.swift`、`Pendolo/PendoloTuning.swift`；未越界改其他目录。
 - 测试目录 8 个 Stage 测试文件复核：除 `StageLucideIconTests` 已引 `CoreGraphics` 外，其余仅 `XCTest` + `@testable import Folia`，未使用 Color/UIKit 类型，无缺框架引入。
 - 本机仍无法编译运行；本轮清扫结果随 round13 全量构建验证，Metal 管线与单测待真机首构建。
+
+---
+
+## 10. CI 修复记录（ci-fail-14，新模式 O）
+
+新模式 O：UIKit 绘制 API 名 / 颜色类型转换。仅修编译错误，动效参数、编队规格、擒纵齿数与行为 100% 未动；除下列文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 10.1 命中并修复（2 处）
+
+| # | 文件:行 | 错误 | 修复（行为不变） |
+| --- | --- | --- | --- |
+| 1 | `Pendolo/PendoloView.swift:264` | `UIBezierPath.closePath()` 已改名 `close()` | 齿轮路径 `path.closePath()` → `path.close()`；接收者为 `UIBezierPath`，不用 CGPath 的 `closeSubpath()` |
+| 2 | `Pendolo/PendoloView.swift:355-359` | `Color` 传给要 `String` 的参数（`buildPendoloColorRuns(fallbackColor:)` 收 CSS 字符串，`UIColor(css:)` 收 String，SwiftUI `Color` 不能直接传） | 回退色直接取 CSS 字符串源：`let fallbackColor = active ? input.theme.accentColor : input.theme.primaryColor`；`fallbackColor:` 传该 String。后续逐段仍按 `run.color`（String）重建 `Color(css:)`，配色语义与上游一致 |
+
+### 10.2 全分区同类清查结果（Partita / Diorama / Pendolo / Stage）
+
+**O-1 · UIBezierPath / CGPath / CGContext API 名逐一核对：**
+
+| 接收者类型 | 正确 API | 分区命中核对 |
+| --- | --- | --- |
+| `UIBezierPath` | `close()` / `stroke()` / `fill()` | `PendoloView` 内 5 处 `UIBezierPath()`/`ovalIn:` 构造与 `move(to:)`/`addLine(to:)`；除已修的 `close()` 外，无残留 `closePath()`/`strokePath()`/`fillPath()` 调用 |
+| `CGMutablePath` | `closeSubpath()` | `StageBackgroundView:243,258`、`StageLucideIcons:234` 均为 `closeSubpath()`，正确；`addArc/addCurve/addQuadCurve/addLine/move(to:)` 接收者均为 CGPath，标签正确 |
+| `CGContext` | `closePath()` / `strokePath()` | 本分区无直接 CGContext 绘制（`ctx.strokePath()` 仅在其他分区 `Shared/WordPainter.swift:80`，未触碰） |
+
+- 分区内 `closePath`/`strokePath`/`fillPath` 方法调用 **0 残留**；`scaleY:` 错误标签、`String.uiColor` 沿用 9.2 结论：0 命中。
+
+**O-2 · `UIColor(css:)` / `Color(css:)` 调用点实参类型核对：**
+
+- 已逐一核对分区内 31 处 `Color(css:)` / `UIColor(css:)` 调用点：实参全部是 CSS 字符串源——`Theme` 字段 `backgroundColor/primaryColor/accentColor/secondaryColor`（`Core/Models.swift:234-237` 均为 `String`）、`WordColor.color: String`（`Models.swift:250`）、`PendoloColorRun.color: String`。
+- 唯一类型错配即 10.1 #2（`Color` 误传 String 参数），已修；无第二处 Color→String / String→Color 错配。
+- 未新造重复 helper；String→UIColor 仍走 `Shared/SharedMath.swift:155` `UIColor(css:)`，Color→UIColor 走 `Stage/StageColor.swift:8` `Color.uiColor`。
+
+### 10.3 保留项（warning，非 error，本轮未改）
+
+- `Stage/StageStyleTransition.swift:36`：`StageShownLayer<T>` 泛型存储属性 `value` 非 Sendable（Swift 6 语言模式下为 error 的提示性 warning）；改 `T: Sendable` 会波及调用点与测试，按“行为不变”保留，待后续轮评估。
+- `Stage/StageVideoLayerFrame.swift:11`：`max(...)` 结果未使用 warning。
+- `Stage/StageVideoLayerView.swift:65,66,69,70`：`player` 主隔离属性在 Sendable 闭包内引用、`tracks(withMediaType:)`/`naturalSize` 废弃 API 警告；异步改造会改变加载流程，本轮保留。
+
+### 10.4 自查
+
+- 改动文件仅 `Pendolo/PendoloView.swift`；未越界改其他目录。
+- `PendoloView.swift` 括号/花括号/方括号配平：`()=202/202 {}=57/57 []=22/22`；分区 34 个 Swift 文件复扫，仅 `DioramaMoteField.swift` 注释内 `[0,1)` 统计偏差（已核对为注释文本）。
+- 测试目录 Stage 测试复核：`Color(css:)` 仅出现在 `CoreModelTests.swift:41-45` 字符串字面量入参，类型正确；无 `UIColor(css:)` 错配调用。
+- 本机仍无法编译运行；本轮修复随 round14 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。

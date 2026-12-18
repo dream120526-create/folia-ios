@@ -83,11 +83,12 @@ enum SourceCrypto {
 
     static func decompressZlib(_ data: Data) -> Data? {
         guard !data.isEmpty else { return nil }
-        if let out = inflate(data, windowBits: 15) { return out }
-        return inflate(data, windowBits: -15)
+        if let out = inflateStream(data, windowBits: 15) { return out }
+        return inflateStream(data, windowBits: -15)
     }
 
-    private static func inflate(_ data: Data, windowBits: Int32) -> Data? {
+    // 命名避开导入的 libz `inflate` C 符号，避免本地方法遮蔽解压函数。
+    private static func inflateStream(_ data: Data, windowBits: Int32) -> Data? {
         var stream = z_stream()
         stream.zalloc = nil
         stream.zfree = nil

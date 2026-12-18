@@ -13,7 +13,8 @@ enum ZipTestBuilder {
     }
 
     // 裸 deflate（windowBits=-15），与 ZipArchive 解析器 inflate 同口径往返。
-    static func deflate(_ data: Data) -> Data {
+    // 本地方法改名 deflateStream，避让 libz C 函数 deflate（模式 P：本地符号遮蔽 C 函数）。
+    static func deflateStream(_ data: Data) -> Data {
         var stream = z_stream()
         stream.zalloc = nil
         stream.zfree = nil
@@ -33,7 +34,7 @@ enum ZipTestBuilder {
             stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcBase)
             stream.avail_in = uInt(src.count)
             repeat {
-                guard let outBase = dst.withUnsafeBytes({ $0.baseAddress }) else { return }
+                guard let outBase = dst.withUnsafeMutableBytes({ $0.baseAddress }) else { return }
                 stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
                 stream.avail_out = uInt(dst.count)
                 let status = withUnsafeMutablePointer(to: &stream) { deflate($0, Z_FINISH) }
@@ -55,7 +56,7 @@ enum ZipTestBuilder {
             let payload: Data
             let compSize: UInt32
             if entry.method == 8 {
-                payload = deflate(entry.data)
+                payload = deflateStream(entry.data)
                 compSize = UInt32(payload.count)
             } else {
                 payload = entry.data

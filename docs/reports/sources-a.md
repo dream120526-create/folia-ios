@@ -238,7 +238,7 @@
 | H. MainActor.run 内 try/await；nonisolated 标注；静态 availability | 已查：范围内无 `MainActor.run` 闭包；`@MainActor` 标注与协议方法签名一致；零命中。 |
 | I. 嵌套类型全限定；缺 import；全局遮蔽；元组 Equatable；`self.` 解遮蔽；override public；参数标签；默认参数禁引 internal 静态 | 已查：默认参数引用的静态成员仅 `QQClient.liteComm`（round12 已改 public），其余默认值为 `nil`/`[:]`/`true` 字面量或 init 调用；无 `override public`；无缺失 import；测试对内部方法的调用标签与签名一致。 |
 | J. `desSBOXFlat` 扁平索引；JSON 配平；`guard !text.isEmpty` | 已查：SBOX 扁平索引 `desSBOXFlat[i][desSboxBit(x)]` 对齐上游；全部范围内文件括号/花括号/方括号配平自查通过；空串守卫在归一化取值与登录会话处齐备。 |
-| K. 括号配平自查 | 26 个范围内 Swift 文件全部平衡（花括号/圆括号/方括号两两相等）；详见本轮清扫脚本输出。 |
+| K. 括号配平自查 | 范围内 Swift 文件全部平衡（花括号/圆括号/方括号两两相等）；详见本轮清扫脚本输出。 |
 
 **round13 并入修复**：`SourceCrypto.inflate` 与 `SourcesACryptoTests.compressRawDeflate` 的 `withUnsafeBytes` 闭包补显式返回标注 `{ srcRaw -> Data? in }`，消除「`nil` 与闭包结果类型 `Data` 不兼容」的类型推断错误；闭包内 `nil` 分支语义不变（解压失败返回 nil）。
 
@@ -250,6 +250,17 @@
 **保留的告警（未在本轮改动）**：
 - `SourceCrypto` 的 `CC_MD5` 在 iOS 13 起标记 deprecated；MD5 仅用于签名/歌词解密对齐上游，不承担新安全职责，保留 CommonCrypto 实现。
 - `QQSource`（及同分区私有缓存锁）在 async 上下文中使用 `NSLock`，Swift 6 模式下会升级为错误；当前构建模式 `SWIFT_STRICT_CONCURRENCY=minimal`，未更换锁策略以避免行为偏差，留待并发改造轮处理。
+
+### 4.16 CI round14 修复记录：libz `inflate` 符号遮蔽修正
+- **根因**：`SourceCrypto` 内私有静态方法 `inflate(_:windowBits:)` 与导入的 libz C 函数 `inflate(_ strm:)` 同名；循环内 `withUnsafeMutablePointer(to: &stream) { inflate($0) }` 被解析成本地方法，传入 `UnsafeMutablePointer<z_stream>` 无法匹配 `Data` 实参，并漏 `windowBits`，报 115:78 / 115:80 两错。
+- **处理**：本地方法重命名为 `inflateStream(_:windowBits:)`，`decompressZlib` 两处调用同步改名；改名后循环内 `inflate($0)` 无本地符号遮蔽，解析为 libz C `inflate`。方法名注释标明避让原因。
+- **全分区 zlib 调用点逐一核对**（Local/Navidrome/Kugou/QQ/Shared/CZlib + SourcesA 测试）：
+  - `inflateInit2_(sp, windowBits, zlibVersion(), Int32(MemoryLayout<z_stream>.size))`：四参顺序 `(strm, windowBits, version, stream_size)` 与签名一致；版本串用 `zlibVersion()`，不依赖 C 宏 `ZLIB_VERSION`。
+  - `deflateInit2_`（测试压缩辅助）八参 `(strm, level, method, windowBits, memLevel, strategy, version, stream_size)` 齐全。
+  - `inflate` / `deflate` / `inflateEnd` / `deflateEnd` 全部经 `withUnsafeMutablePointer(to: &stream)` 传 `UnsafeMutablePointer<z_stream>`；`inflateEnd` / `deflateEnd` 在 `defer` 收尾。
+  - 流字段：`next_in` 由源字节 `[UInt8]` 基址经 `assumingMemoryBound(to: Bytef.self)` 后以 `UnsafeMutablePointer<Bytef>(mutating:)` 构造；`next_out` 按 `Bytef` 绑定；`avail_in` / `avail_out` 为 `uInt`。
+- **双路径与语义不变**：先 `windowBits=15` 解 zlib 流，失败回退 `-15` 裸 deflate；无进展返回 nil 防死循环；加解密/解压行为未改。
+- 本轮未改 `project.yml`；范围内无 `inflateInit_` / `deflateInit_` 旧版符号调用。
 
 ## 5. 已知限制（待真机验证）
 

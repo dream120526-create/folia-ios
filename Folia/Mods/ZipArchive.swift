@@ -92,7 +92,7 @@ enum ZipArchive {
             case 0:
                 uncompressed = payload
             case 8:
-                uncompressed = try inflate(raw: payload, expected: Int(uncompressedSize))
+                uncompressed = try inflateStream(raw: payload, expected: Int(uncompressedSize))
             default:
                 throw ZipArchiveError.unsupportedCompression(method)
             }
@@ -124,7 +124,8 @@ enum ZipArchive {
 
     // MARK: - 解压（裸 deflate → 系统 libz，windowBits=-15，与音源 SourceCrypto 同口径）
 
-    private static func inflate(raw: Data, expected: Int) throws -> Data {
+    // 本地方法改名 inflateStream，避让 libz C 函数 inflate（模式 P：本地符号遮蔽 C 函数）。
+    private static func inflateStream(raw: Data, expected: Int) throws -> Data {
         var stream = z_stream()
         stream.zalloc = nil
         stream.zfree = nil
@@ -144,7 +145,7 @@ enum ZipArchive {
             var out = Data()
             var chunk = [UInt8](repeating: 0, count: 65_536)
             while true {
-                guard let outBase = chunk.withUnsafeBytes({ $0.baseAddress }) else { return nil }
+                guard let outBase = chunk.withUnsafeMutableBytes({ $0.baseAddress }) else { return nil }
                 stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
                 stream.avail_out = uInt(chunk.count)
                 let status = withUnsafeMutablePointer(to: &stream) { inflate($0) }

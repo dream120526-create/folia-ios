@@ -75,6 +75,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
     private let session = PlaybackSession()
     private let remoteControls = PlaybackRemoteControls()
     private var analysis: AudioAnalysisProvider?
+    @available(iOS 16.1, *)
     private var activity: PlaybackActivityManager?
 
     private var positionTimer: Timer?

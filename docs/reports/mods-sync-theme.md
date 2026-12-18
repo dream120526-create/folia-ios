@@ -409,3 +409,30 @@
 - `FFmpegBridge.swift` 的 `#if canImport(CFFmpeg)` 双路径静态对齐完成；`#else` AVFoundation 等效实现未改动。
 - 分区外 CI 错误（Visualizers/Stage、Visualizers/Shared、Lyrics、UI、Sources 等）不在本轮范围，未越界修改。
 
+---
+
+## 11. CI 修复记录（round14，run 50379848184，日志 `out/ci-fail-14.log`）
+
+### 11.1 分区内编译错误（1 条，行为不变，仅修编译）
+
+| 文件 | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| `Folia/Mods/ZipArchive.swift` | 148:43 | `cannot assign UnsafePointer<Bytef> to UnsafeMutablePointer<Bytef>`：`z_stream.next_out` 类型为 `UnsafeMutablePointer<Bytef>!`，原从 `chunk.withUnsafeBytes` 取不可变基址直接赋值，类型不匹配 | 输出缓冲改用 `chunk.withUnsafeMutableBytes({ $0.baseAddress })`，`assumingMemoryBound(to: Bytef.self)` 得到 `UnsafeMutablePointer<Bytef>` 直赋 `next_out`，与音源 `SourceCrypto.inflate:113-114` 同口径；`next_in` 沿用 `UnsafeMutablePointer<Bytef>(mutating: srcBase)`（只读入参，SourceCrypto:107 同形） |
+
+### 11.2 同类模式全分区清扫
+
+- **z_stream 字段赋值点（`next_in`/`next_out`/`avail_in`/`avail_out`）**：分区内仅 `ZipArchive.swift` 一处；`Sync/`、`Theme/` 已查无。
+  - `ZipTestBuilder.swift`（模组 ZIP 往返测试）`next_out` 原为 `dst.withUnsafeBytes` 不可变基址直赋，与解析器同口径一并改为 `dst.withUnsafeMutableBytes` 取可变基址；`next_in` 保持 `mutating` 包装。
+- **FFmpegBridge `av_*` 指针赋值核对**：全部分配器（`avcodec_alloc_context3`/`av_frame_alloc`/`av_packet_alloc`）返回 `UnsafeMutablePointer<...>?`，分配点 `guard let` 解包；`codec` 为 `UnsafePointer<AVCodec>?`，传入 `avcodec_alloc_context3`/`av_find_best_stream` 参数形态匹配；`&` 传递均为 inout 可选指针；未发现不可变指针赋可变指针的同类错误。
+- **模式 P（本地符号遮蔽 C 函数）**：本地方法与 libz C 函数同名会让循环内 `inflate($0)`/`deflate(...)` 被解析成本地方法导致类型错。分区核对结果：
+  - `ZipArchive.swift` 本地方法 `inflate(raw:expected:)` 与 C `inflate` 同名 → 改名 `inflateStream(raw:expected:)`，调用点同步；方法体内 `inflate($0)`/`inflateEnd($0)` 解析到 CZlib 符号。
+  - `ZipTestBuilder.swift` 本地方法 `deflate(_:)` 与 C `deflate` 同名 → 改名 `deflateStream(_:)`，调用点同步；方法体内 `deflate($0, Z_FINISH)`/`deflateEnd($0)` 解析到 CZlib 符号。
+  - 其余分区方法（`ffmpegProbe`/`ffmpegTranscode`/`ffmpegExtractFrame`/`openBestDecoder`/`encodeAndMux`/`encodeMjpeg` 等）与 CFFmpeg `av_*`/`sws_*`/`swr_*` 符号均不同名；Sync/Theme 无 C 函数同名遮蔽。
+- **配平自查**：`ZipArchive.swift`、`ZipTestBuilder.swift` 剥离字符串/注释后 paren/brace/bracket 差值均为 0（`out/balance.py`、`out/check_paren.py`）。
+
+### 11.3 分区外同模式待处理（未越界修改）
+
+- `FoliaTests/SourcesACryptoTests.swift:89`：`stream.next_out = outBase.assumingMemoryBound(...)` 同样取自 `withUnsafeBytes` 不可变基址，类型不匹配；属音源 A（SourceCrypto）分区测试，留待该分区轮次按 §11.1 口径改 `withUnsafeMutableBytes`。
+- `Folia/Sources/Shared/SourceCrypto.swift` 生产实现已为 `withUnsafeMutableBytes` 口径，无需改动。
+- 日志其余失败（`StageVideoLayerView`、`PendoloView` 等 Visualizers/Stage、Lyrics、UI、Sources）均在分区外，不在本轮范围。
+
