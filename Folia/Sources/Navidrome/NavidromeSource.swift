@@ -26,7 +26,7 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
     private var config: NavidromeClient.Config? { NavidromeClient.storedConfig }
 
     public var availability: SourceAvailability {
-        guard let config else { return .needsConfiguration("填写 Navidrome 服务器地址与账号") }
+        guard config != nil else { return .needsConfiguration("填写 Navidrome 服务器地址与账号") }
         return .ready
     }
 
@@ -252,7 +252,7 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
             )
         }
 
-        return Song(
+        var song = Song(
             source: self.id, id: id, title: title,
             artists: [ArtistRef(id: artistID, name: artistName)],
             album: AlbumRef(id: albumID, name: albumName, coverUrl: coverUrl),
@@ -260,6 +260,8 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
             coverUrl: coverUrl,
             data: data
         )
+        song.replayGain = replayGain
+        return song
     }
 
     private func mapAlbumRef(_ dict: [String: Any], config: NavidromeClient.Config) -> AlbumRef? {

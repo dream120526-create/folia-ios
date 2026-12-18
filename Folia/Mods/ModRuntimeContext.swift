@@ -479,13 +479,13 @@ final class ModRuntimeContext: @unchecked Sendable {
         guard let entry = manifest.client ?? manifest.main else { throw ModRuntimeError.entryMissing }
         let entryModule = context.evaluateScript("__foliumRequire(\"\(entry)\")")
         let activateFn = entryModule?.objectForKeyedSubscript("default") ?? entryModule
-        guard let fn = activateFn, fn.isFunction else {
+        guard let fn = activateFn, Self.isCallable(fn) else {
             throw ModRuntimeError.entryNotFunction
         }
         mountedMount = fn
         do {
             let result = try callJS(fn, arguments: [context.globalObject.objectForKeyedSubscript("folium")])
-            if let disposer = result as JSValue?, disposer.isFunction {
+            if let disposer = result as JSValue?, Self.isCallable(disposer) {
                 disposers.append(disposer)
             }
         } catch {
@@ -651,12 +651,17 @@ final class ModRuntimeContext: @unchecked Sendable {
     @discardableResult
     private func callJS(_ fn: JSValue, arguments: [Any]) throws -> JSValue? {
         guard let context else { throw ModRuntimeError.evaluateFailed("context 已释放") }
-        guard fn.isFunction else { return fn }
+        guard Self.isCallable(fn) else { return fn }
         let result = fn.call(withArguments: arguments)
         if let exc = context.exception, !exc.isUndefined {
             throw ModRuntimeError.evaluateFailed(exc.toString() ?? "exception")
         }
         return result
+    }
+
+    /// JSValue 无 isFunction 成员；以函数对象特征判定可调用（isObject + call/apply 自有属性）。
+    private static func isCallable(_ value: JSValue) -> Bool {
+        value.isObject && value.hasProperty("call") && value.hasProperty("apply")
     }
 
     // MARK: - 静态桥接工具

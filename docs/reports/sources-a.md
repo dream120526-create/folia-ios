@@ -294,6 +294,20 @@
 - **保留告警**：`NavidromeSource.config` 计算属性读取 `@MainActor` 的 `storedConfig`，在最小并发模式下为告警；未改协议隔离域，留待并发改造轮统一处理。
 - 行为与加解密语义不变；本轮未改 `project.yml`。
 
+### 4.21 CI round21 修复记录：Security API 桥接签名核对
+- **报错**：`NavidromeClient.swift:52:45` extra argument in call。
+- **根因**：`SecTrustCopyCertificateChain` 的 Swift 桥接签名为 `func SecTrustCopyCertificateChain(_ trust: SecTrust) -> CFArray?`，证书链由返回值给出，没有 C 层 out-param；原写法 `SecTrustCopyCertificateChain(trust, &chain)` 多传了第二实参。
+- **处理**：改为 `let chain = SecTrustCopyCertificateChain(trust)`，后续 `(chain as? [SecCertificate])?.first` 取值不变；删除 `var chain: CFArray?` 绑定。
+- **同类 Security API 核对**（范围内）：
+  - `SecTrustSetAnchorCertificates(trust, anchors)` / `SecTrustSetAnchorCertificatesOnly(trust, true)`：两参签名，调用正确；
+  - `SecTrustEvaluateWithError(trust, &error)`：两参 `(SecTrust, UnsafeMutablePointer<CFError?>!)`，`error` 类型为 `CFError?`，调用正确；
+  - `SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)`：三参签名，`QQPtlLoginSession` 与 `NavidromeClient` 调用正确；
+  - 范围内无其它 SecTrust/SecKey/SecItem 混用点。
+- **顺带清理的同分区告警**：
+  - `NavidromeSource.availability`：`guard let config else` 绑定后未使用，改为 `guard config != nil else`；
+  - `mapSong`：`replayGain` 解析后未写入 `Song`，改为先构造 `var song` 再赋值 `song.replayGain = replayGain`（`Song` 模型 `replayGain` 为可变属性），消除未读告警并保留解析值。
+- 行为与加解密语义不变；本轮未改 `project.yml`。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。

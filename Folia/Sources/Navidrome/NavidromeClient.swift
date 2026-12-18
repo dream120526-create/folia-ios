@@ -48,8 +48,7 @@ private final class NavidromeTrustDelegate: NSObject, URLSessionDelegate {
             return
         }
         // 仅对该主机：把叶子证书加入自定义锚点后再评估，接受自签证书。
-        var chain: CFArray?
-        SecTrustCopyCertificateChain(trust, &chain)
+        let chain = SecTrustCopyCertificateChain(trust)
         if let leaf = (chain as? [SecCertificate])?.first {
             SecTrustSetAnchorCertificates(trust, [leaf] as CFArray)
             SecTrustSetAnchorCertificatesOnly(trust, true)

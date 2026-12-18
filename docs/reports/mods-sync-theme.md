@@ -482,3 +482,25 @@
 - `ZipArchive.swift:65` 未使用局部值 `crc` 仍为编译告警（非错误），解析器不校验 CRC，本轮未改动。
 - 分区外同坑（音源 A 侧）生产实现 `SourceCrypto.swift:116` 已是两参口径；`SourcesACryptoTests.swift` `deflate` 亦两参。其余日志失败均在分区外，未越界修改。
 
+---
+
+## 14. CI 修复记录（round21，run 50399218466，日志 `out/ci-fail-21.log`）
+
+### 14.1 分区内编译错误（1 条，行为不变，仅修编译）
+
+| 文件 | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| `Folia/Mods/ModRuntimeContext.swift` | 654:18 | `value of type 'JSValue' has no member 'isFunction'`：JavaScriptCore Swift API 无 `isFunction`（仅 `isUndefined/isNull/isBoolean/isNumber/isString/isArray/isDate/isObject` 等） | 新增私有静态判定 `isCallable(_:)`：`value.isObject && value.hasProperty("call") && value.hasProperty("apply")`，以函数对象特征判定可调用；三处 `isFunction` 调用点（`callJS` 守卫、`runEntry` 入口函数守卫、disposer 判定）统一改走该辅助方法，未引 C API `JSObjectIsFunction` |
+
+### 14.2 同类模式全分区清扫（JSValue 类型判定成员）
+
+- **`ModRuntimeContext.swift`**：除已修三处外，`anyObject` 取值走 `toBool()/toDouble()/toString()/toArray()/toDictionary()`，`isUndefined/isNull` 判定均为 JSC 存在成员；无其他 `isFunction`/未公开成员调用。
+- **`Folia/Mods/` 其余文件**：无 JSValue 类型判定，已查无。
+- **`Folia/Sync/`、`Folia/Theme/`、`FoliaTests/`**：无 JavaScriptCore `JSValue` 使用点，已查无。
+- **配平自查**：`ModRuntimeContext.swift` 剥离字符串/注释后 paren/brace/bracket 差值均为 0（`out/check_paren.py`；`out/balance.py` 对内嵌 JS 字面量的括号统计存在已知误报，以 `check_paren.py` 为准）。
+
+### 14.3 备注（编译告警，非错误，本轮未改动）
+
+- `ModRuntimeContext.swift:554/561`：`try?` 结果未使用、可选 `JSValue?` 转 `Any` 未解包告警；`ModStorageStore.swift:73`：`??` 结果未使用；`ZipArchive.swift:65`：未使用局部值 `crc`。均不阻断编译，留待后续轮处理。
+- 分区外其余日志失败（Visualizers/Stage、Lyrics、UI、Sources 等）不在本轮范围，未越界修改。
+
