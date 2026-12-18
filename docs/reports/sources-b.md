@@ -273,3 +273,22 @@
 - 回读 `SpotifyAudio.swift` 解析器声明：类为 `@MainActor`，实例方法 `prepare/resolve/release` 保持 MainActor 隔离；仅两个无状态静态辅助方法降为 nonisolated。
 - 全分区复查 `SpotifyAudioResolver` 调用点：`available()`/`unavailableError()` 三处为静态调用（nonisolated 后无需 await）；`shared.prepare/resolve/release` 三处均已 `await`。
 - 未改 `Folia/Core/`；未执行 git 操作；未触碰 `native/librespot-bridge/`；测试侧未引用解析器。
+
+### 6.4 Spotify（round7，`SpotifyAudio.swift` / `SpotifyClient.swift` / `SpotifyPKCE.swift` / `SpotifySource.swift`）
+
+> 来源：`out/ci-fail-7.log`（Release-iphoneos，Xcode 26.3）。本批仅修 Spotify 分区内六条编译错误；解密/协议语义不变，桥 C ABI 签名未变。
+
+| 位置 | 错误 | 修复 |
+| --- | --- | --- |
+| `SpotifyAudio.swift:111:50` | `no exact matches in call to initializer`（`CCPadding(rawValue: 0)!` 不可用） | 改为与其它 CommonCrypto 枚举一致的标量构造 `CCPadding(ccNoPadding)`；删除原先为绕审核加的 `nonePadding` 私有常量，填充内联在创建调用处。 |
+| `SpotifyAudio.swift:77:36` | `missing arguments for parameters #9,#10,#11,#12` | 按 CommonCryptor.h 完整 12 参签名补齐：`op, mode, alg, padding, iv, key, keyLength, tweak(nil), tweakLength(0), numRounds(0), options(0), cryptorRef`；同时修正参数次序——iv 用 `ctr.withUnsafeBytes`、key 用 `key.withUnsafeBytes`，原先 iv/key 错位。 |
+| `SpotifyClient.swift:257:46` | `cannot infer type of closure parameter 'best'` | `reduce(nil)` 闭包显式标注 `best: Any?`、`source: Any`，返回 `Any?`；`best` 宽度读取改走 `best.flatMap { … }`，不再强解包。 |
+| `SpotifyPKCE.swift:16:63` | `cannot convert value of type 'Int' to expected argument type 'CC_LONG' (aka 'UInt32')` | `CC_SHA256` 长度参数显式转换 `CC_LONG(data.count)`。 |
+| `SpotifySource.swift:53:16` | `cannot convert value of type 'String' to expected argument type 'Bool'` | `guard !text else` 改为 `guard !text.isEmpty else`。 |
+| `SpotifySource.swift:333:50` | `value of type 'Any' has no subscripts` | 歌单行 `item` 先经 `SpotifyJSON.object(item)` 包装再取 `uid`。 |
+
+**自查**：
+- CommonCrypto 调用对齐仓库内 `NeteaseCrypto.swift` 既有风格：枚举标量构造、嵌套 `withUnsafeBytes`；`CCCryptorUpdate`/`CCCryptorRelease` 调用未动。
+- 全分区复查无其它 `reduce(nil)` 未标注闭包、无其它 `Any` 直下标；PKCE 仅 SHA256 长度一处需要 `CC_LONG`（`SecRandomCopyBytes` 计数为 Int，与 Netease/Bodian 一致，未改）。
+- 测试侧未引用 `nonePadding`/`CCPadding`/创建调用；未改 `Folia/Core/`；未执行 git；未触碰 `native/librespot-bridge/`。
+- 本机仍无 Swift 工具链，修复待下一次 CI macOS runner 编译确认；`ccNoPadding`、`kCCModeCTR` 等符号以 CommonCrypto 头文件为准，若 CI 报符号未导出再按编译错误微调。

@@ -50,7 +50,7 @@ final class SpotifySource: AudioSource {
 
     func search(keyword: String, page: Int, pageSize: Int) async throws -> SearchPage {
         let text = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text else { return SearchPage(songs: []) }
+        guard !text.isEmpty else { return SearchPage(songs: []) }
 
         let walk: SearchWalk
         if page == 0 {
@@ -330,7 +330,7 @@ final class SpotifySource: AudioSource {
             for item in items {
                 let song = SpotifyJSON.string(
                     SpotifyJSON.object(SpotifyJSON.object(SpotifyJSON.object(item)["itemV2"])["data"])["uri"])
-                let uid = SpotifyJSON.string(item["uid"])
+                let uid = SpotifyJSON.string(SpotifyJSON.object(item)["uid"])
                 if !song.isEmpty { rows[song, default: []].append(uid) }
             }
             offset += items.count

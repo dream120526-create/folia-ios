@@ -74,10 +74,21 @@ enum SpotifyAudioCipher {
         let ctr = ctrBlock(at: offset)
         var cryptor: CCCryptorRef?
         let createStatus = key.withUnsafeBytes { keyPtr in
-            CCCryptorCreateWithMode(
-                CCOperation(kCCDecrypt), CCMode(kCCModeCTR), CCAlgorithm(kCCAlgorithmAES128),
-                Self.nonePadding, keyPtr.baseAddress, ctr,
-                0, &cryptor)
+            ctr.withUnsafeBytes { ivPtr in
+                CCCryptorCreateWithMode(
+                    CCOperation(kCCDecrypt),
+                    CCMode(kCCModeCTR),
+                    CCAlgorithm(kCCAlgorithmAES128),
+                    CCPadding(ccNoPadding),
+                    ivPtr.baseAddress,
+                    keyPtr.baseAddress,
+                    keyPtr.count,
+                    nil,
+                    0,
+                    0,
+                    0,
+                    &cryptor)
+            }
         }
         guard createStatus == kCCSuccess, let cryptor else { return nil }
         defer { CCCryptorRelease(cryptor) }
@@ -106,9 +117,6 @@ enum SpotifyAudioCipher {
         guard updateStatus == kCCSuccess else { return nil }
         return output.prefix(moved)
     }
-
-    // CTR 为流模式，填充方式固定为无填充；以原始数值 0 构造，避免在调用处展开框架枚举字面量。
-    private static let nonePadding: CCPadding = .init(rawValue: 0)!
 }
 
 /// 播放桥解析器：初始化/取址/缓存条目/释放。CDN 地址 10 分钟时效；401/403/404/410 重新 resolve。

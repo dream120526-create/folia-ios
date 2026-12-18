@@ -202,3 +202,7 @@
 | `PlaybackAudioOptionsTests.swift` | 十段增益夹紧/非有限回 0；预设增益与效果套用；自定义槽写回；效果值夹紧；crush 步数随 amount 递减；饱和曲线边界；LRU 淘汰最久未用、上限内保留、不限容量；失败网络重试两次后停下、不可播按开关跳过、登录类始终停下、非法响应不重试 |
 
 > 未覆盖：AVFoundation/AVAudioEngine/网络/ActivityKit 等设备相关路径，按「待真机验证」处理。
+
+## 6. CI 记录
+
+- **round7**：`SpotifyResourceLoaderDelegate.swift` 解析条目处 `MainActor.run` 为可抛错调用，原未标 `try`；已补 `try await`，错误路径仍由 `catch` 统一 `finishLoading(with:)` 收尾。行为不变；括号配平自查通过。其余日志报错位于 `Folia/Sources/Shared/SourceCrypto.swift`（分区外，未改动）。

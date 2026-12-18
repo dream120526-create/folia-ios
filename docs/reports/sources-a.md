@@ -192,6 +192,14 @@
 ### 4.11 工程配置变更（由主控合并，避免并行覆盖）
 - `project.yml` 为支持本地 SQLite3 倒排索引，在 Folia target 的 `OTHER_LDFLAGS` 加入 `-lsqlite3`；该改动属工程级配置，**后续并行任务若修改 `project.yml`，请由主控统一合并**，避免各分支互相覆盖链接标志/源目录。
 
+### 4.12 CI round7 编译错误修复记录（SourceCrypto.swift）
+- **`>>>` / `>>>=` 运算符**：Swift 无 JS 无符号右移运算符；文件作用域自定义 `infix operator >>> : BitwiseShiftPrecedence` 与 `>>>= : AssignmentPrecedence`，按 `UInt32` 语义实现 `lhs >> UInt32(rhs)`，逐处保持原 32 位无符号位模式。
+- **复杂表达式超时**：`desRoundFunction` 的 t1/t2/置换输出三段超长 OR 链拆成带显式 `UInt32` 标注的子表达式（t1a…t1f、t2a…t2f、o0…o7）后再归并，消除编译器类型检查超时；加解密位运算语义不变。
+- **缺 `key:` 标签**：`tripleDesKeySchedule` 内对 `desKeySchedule(key:mode:)` 的六处调用补齐参数标签。
+- **解压算法常量**：`COMPRESSION_DEFLATE_RAW` 在 Apple Compression 框架不存在；改为 `COMPRESSION_DEFLATE`（raw deflate，无 zlib 头），zlib 路径仍走 `COMPRESSION_ZLIB`。
+- **指针解包**：`compression_decode_buffer` 的 `dstBytes.baseAddress` / `srcBytes.baseAddress` 为可选指针，先 `guard let` 解包为非可选再传入；解包失败返回 0，不强制解包。
+- 单测口径不变：MD5/SHA256/KRC 往返/QRC 固定向量/hex 解析仍由 `SourcesACryptoTests` 覆盖。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。

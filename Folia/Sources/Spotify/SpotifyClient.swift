@@ -254,9 +254,10 @@ final class SpotifyClient {
             throw SourceError(.invalidResponse, "Spotify 未命名账号")
         }
         let pictures = SpotifyJSON.array(SpotifyJSON.object(me["avatar"])["sources"])
-        let largest = pictures.reduce(nil) { best, source in
+        let largest: Any? = pictures.reduce(nil) { best: Any?, source: Any in
             let w = SpotifyJSON.int(SpotifyJSON.object(source)["width"]) ?? 0
-            return best == nil || w > (SpotifyJSON.int(SpotifyJSON.object(best!)["width"]) ?? 0) ? source : best
+            let bw = best.flatMap { SpotifyJSON.int(SpotifyJSON.object($0)["width"]) } ?? 0
+            return best == nil || w > bw ? source : best
         }
         let avatar = largest.flatMap { SpotifyJSON.string(SpotifyJSON.object($0)["url"]) }
         let name = SpotifyJSON.string(me["name"]).isEmpty ? "Spotify" : SpotifyJSON.string(me["name"])

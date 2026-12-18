@@ -2,6 +2,13 @@ import Foundation
 import CommonCrypto
 import Compression
 
+// JS `>>>` 为 32 位无符号右移；Swift 无此运算符，这里按 UInt32 语义定义。
+infix operator >>> : BitwiseShiftPrecedence
+infix operator >>>= : AssignmentPrecedence
+
+private func >>> (lhs: UInt32, rhs: Int) -> UInt32 { lhs >> UInt32(truncatingIfNeeded: rhs) }
+private func >>>= (lhs: inout UInt32, rhs: Int) { lhs = lhs >> UInt32(truncatingIfNeeded: rhs) }
+
 // MARK: - 共享加密 / 解码工具（仅系统框架：CommonCrypto / Compression）
 // 对齐上游 packages/folium-source-kit/src/krcDecrypt.ts、qrcDecrypt.ts。
 // KRC：base64 → 跳 4 字节头 → XOR 静态密钥 → zlib 解压。
@@ -79,19 +86,17 @@ enum SourceCrypto {
 
     static func decompressZlib(_ data: Data) -> Data? {
         if let zlib = decode(data, algorithm: COMPRESSION_ZLIB) { return zlib }
-        return decode(data, algorithm: COMPRESSION_DEFLATE_RAW)
+        return decode(data, algorithm: COMPRESSION_DEFLATE)
     }
 
     private static func decode(_ data: Data, algorithm: compression_algorithm) -> Data? {
         guard !data.isEmpty else { return nil }
         var dst = Data(count: data.count * 8 + 1024)
-        let written = dst.withUnsafeMutableBytes { dstBytes -> Int in
-            data.withUnsafeBytes { srcBytes in
-                compression_decode_buffer(
-                    dstBytes.baseAddress, dst.count,
-                    srcBytes.baseAddress, data.count,
-                    nil, algorithm
-                )
+        let written: Int = dst.withUnsafeMutableBytes { dstBytes -> Int in
+            guard let dstBase = dstBytes.baseAddress else { return 0 }
+            return data.withUnsafeBytes { srcBytes -> Int in
+                guard let srcBase = srcBytes.baseAddress else { return 0 }
+                return compression_decode_buffer(dstBase, dst.count, srcBase, data.count, nil, algorithm)
             }
         }
         guard written > 0 else { return nil }
@@ -231,44 +236,43 @@ private func desInversePermutation(_ s0: UInt32, _ s1: UInt32) -> [UInt8] {
 }
 
 private func desRoundFunction(_ state: UInt32, _ key: [Int]) -> UInt32 {
-    let t1 = (
-        desBitnumIntl(state, 31, 0) | ((state & 0xf000_0000) >> 1) |
-        desBitnumIntl(state, 4, 5) | desBitnumIntl(state, 3, 6) |
-        ((state & 0x0f00_0000) >> 3) | desBitnumIntl(state, 8, 11) |
-        desBitnumIntl(state, 7, 12) | ((state & 0x00f0_0000) >> 5) |
-        desBitnumIntl(state, 12, 17) | desBitnumIntl(state, 11, 18) |
-        ((state & 0x000f_0000) >> 7) | desBitnumIntl(state, 16, 23)
-    ) >>> 0
-    let t2 = (
-        desBitnumIntl(state, 15, 0) | ((state & 0x0000_f000) << 15) |
-        desBitnumIntl(state, 20, 5) | desBitnumIntl(state, 19, 6) |
-        ((state & 0x0000_0f00) << 13) | desBitnumIntl(state, 24, 11) |
-        desBitnumIntl(state, 23, 12) | ((state & 0x0000_00f0) << 11) |
-        desBitnumIntl(state, 28, 17) | desBitnumIntl(state, 27, 18) |
-        ((state & 0x0000_000f) << 9) | desBitnumIntl(state, 0, 23)
-    ) >>> 0
+    let t1a: UInt32 = desBitnumIntl(state, 31, 0) | ((state & 0xf000_0000) >> 1)
+    let t1b: UInt32 = desBitnumIntl(state, 4, 5) | desBitnumIntl(state, 3, 6)
+    let t1c: UInt32 = ((state & 0x0f00_0000) >> 3) | desBitnumIntl(state, 8, 11)
+    let t1d: UInt32 = desBitnumIntl(state, 7, 12) | ((state & 0x00f0_0000) >> 5)
+    let t1e: UInt32 = desBitnumIntl(state, 12, 17) | desBitnumIntl(state, 11, 18)
+    let t1f: UInt32 = ((state & 0x000f_0000) >> 7) | desBitnumIntl(state, 16, 23)
+    let t1: UInt32 = t1a | t1b | t1c | t1d | t1e | t1f
+
+    let t2a: UInt32 = desBitnumIntl(state, 15, 0) | ((state & 0x0000_f000) << 15)
+    let t2b: UInt32 = desBitnumIntl(state, 20, 5) | desBitnumIntl(state, 19, 6)
+    let t2c: UInt32 = ((state & 0x0000_0f00) << 13) | desBitnumIntl(state, 24, 11)
+    let t2d: UInt32 = desBitnumIntl(state, 23, 12) | ((state & 0x0000_00f0) << 11)
+    let t2e: UInt32 = desBitnumIntl(state, 28, 17) | desBitnumIntl(state, 27, 18)
+    let t2f: UInt32 = ((state & 0x0000_000f) << 9) | desBitnumIntl(state, 0, 23)
+    let t2: UInt32 = t2a | t2b | t2c | t2d | t2e | t2f
 
     let lrg = [
         Int((t1 >> 24) & 0xff), Int((t1 >> 16) & 0xff), Int((t1 >> 8) & 0xff),
         Int((t2 >> 24) & 0xff), Int((t2 >> 16) & 0xff), Int((t2 >> 8) & 0xff),
     ]
     let xor = zip(lrg, key).map { $0 ^ $1 }
-    let outputState = (
-        (UInt32(desSBOX[0][desSboxBit(xor[0] >> 2)]) << 28) |
-        (UInt32(desSBOX[1][desSboxBit(((xor[0] & 0x03) << 4) | (xor[1] >> 4))]) << 24) |
-        (UInt32(desSBOX[2][desSboxBit(((xor[1] & 0x0f) << 2) | (xor[2] >> 6))]) << 20) |
-        (UInt32(desSBOX[3][desSboxBit(xor[2] & 0x3f)]) << 16) |
-        (UInt32(desSBOX[4][desSboxBit(xor[3] >> 2)]) << 12) |
-        (UInt32(desSBOX[5][desSboxBit(((xor[3] & 0x03) << 4) | (xor[4] >> 4))]) << 8) |
-        (UInt32(desSBOX[6][desSboxBit(((xor[4] & 0x0f) << 2) | (xor[5] >> 6))]) << 4) |
-        UInt32(desSBOX[7][desSboxBit(xor[5] & 0x3f)])
-    ) >>> 0
+
+    let o0: UInt32 = UInt32(desSBOX[0][desSboxBit(xor[0] >> 2)]) << 28
+    let o1: UInt32 = UInt32(desSBOX[1][desSboxBit(((xor[0] & 0x03) << 4) | (xor[1] >> 4))]) << 24
+    let o2: UInt32 = UInt32(desSBOX[2][desSboxBit(((xor[1] & 0x0f) << 2) | (xor[2] >> 6))]) << 20
+    let o3: UInt32 = UInt32(desSBOX[3][desSboxBit(xor[2] & 0x3f)]) << 16
+    let o4: UInt32 = UInt32(desSBOX[4][desSboxBit(xor[3] >> 2)]) << 12
+    let o5: UInt32 = UInt32(desSBOX[5][desSboxBit(((xor[3] & 0x03) << 4) | (xor[4] >> 4))]) << 8
+    let o6: UInt32 = UInt32(desSBOX[6][desSboxBit(((xor[4] & 0x0f) << 2) | (xor[5] >> 6))]) << 4
+    let o7: UInt32 = UInt32(desSBOX[7][desSboxBit(xor[5] & 0x3f)])
+    let outputState: UInt32 = o0 | o1 | o2 | o3 | o4 | o5 | o6 | o7
 
     let inv: [Int] = [15, 6, 19, 20, 28, 11, 27, 16, 0, 14, 22, 25, 4, 17, 30, 9,
                       1, 7, 23, 13, 31, 26, 2, 8, 18, 12, 29, 5, 21, 10, 3, 24]
     var out: UInt32 = 0
     for i in 0..<32 { out |= desBitnumIntl(outputState, inv[i], Int(i)) }
-    return out >>> 0
+    return out
 }
 
 private func desCrypt(_ input: [UInt8], _ keySchedule: [[Int]]) -> [UInt8] {
@@ -319,9 +323,9 @@ private func tripleDesKeySchedule(key: [UInt8], mode: Int) -> [[[Int]]] {
     let key8 = Array(key[8..<16])
     let key16 = Array(key[16..<24])
     if mode == 1 { // ENCRYPT
-        return [desKeySchedule(key0, mode: 1), desKeySchedule(key8, mode: 0), desKeySchedule(key16, mode: 1)]
+        return [desKeySchedule(key: key0, mode: 1), desKeySchedule(key: key8, mode: 0), desKeySchedule(key: key16, mode: 1)]
     }
-    return [desKeySchedule(key16, mode: 0), desKeySchedule(key8, mode: 1), desKeySchedule(key0, mode: 0)]
+    return [desKeySchedule(key: key16, mode: 0), desKeySchedule(key: key8, mode: 1), desKeySchedule(key: key0, mode: 0)]
 }
 
 private func tripleDesCrypt(_ data: [UInt8], schedule: [[[Int]]]) -> [UInt8] {
