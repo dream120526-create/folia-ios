@@ -7,22 +7,22 @@ final class SourcesBSessionTests: XCTestCase {
     // MARK: 网易云
 
     func testNeteaseCheckResponseAuthCodes() {
-        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": 301"])) { error in
+        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": 301])) { error in
             XCTAssertEqual((error as? SourceError)?.code, .authRequired)
         }
-        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": -401"])) { error in
+        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": -401])) { error in
             XCTAssertEqual((error as? SourceError)?.code, .authRequired)
         }
-        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": -460"])) { error in
+        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": -460])) { error in
             XCTAssertEqual((error as? SourceError)?.code, .authRequired)
         }
-        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": 512"])) { error in
+        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": 512])) { error in
             XCTAssertEqual((error as? SourceError)?.code, .regionBlocked)
         }
-        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": 408"])) { error in
+        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": 408])) { error in
             XCTAssertEqual((error as? SourceError)?.code, .network)
         }
-        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": 500"])) { error in
+        XCTAssertThrowsError(try NeteaseAPI.checkResponse(["code": 500])) { error in
             XCTAssertEqual((error as? SourceError)?.code, .network)
         }
         XCTAssertNoThrow(try NeteaseAPI.checkResponse(["code": 200]))
