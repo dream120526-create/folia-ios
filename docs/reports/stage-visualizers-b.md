@@ -284,3 +284,20 @@
 - 仅使用系统框架：Foundation / SwiftUI / UIKit / QuartzCore / Metal / MetalKit / AVFoundation / Combine / simd / CoreGraphics / CoreText。
 - 新 API 按 iOS 16.0 门禁；未引入第三方依赖。
 - 本机 Windows 无法编译运行；Metal 管线与单测在真机/Xcode 首构建时复核。
+
+---
+
+## 7. CI 修复记录（ci-fail-5）
+
+仅修编译错误，未改动任何动效参数、排版、节奏或行为；除下列文件外未改其他目录，未做 git 操作。
+
+| # | 文件:行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 1 | `Stage/StageLucideIcons.swift:247` | 二元运算符 `*` 不能用于 `Int` 与 `Double`（`coef` 被推断为 Int） | `coef` 显式标注 `CGFloat`，与 `sqrtLambda/ry/rx` 同型；线 246/247 共用该变量 |
+| 2 | `Stage/StageSongHandoff.swift:169,171` | `CACurrentMediaTime` 不在作用域（缺框架引入） | 文件顶部补 `import QuartzCore` |
+| 3 | `Stage/StageStyleTransition.swift:76,77,81,87` | 调用处缺初始化器参数 `comesIn` | 四处 `StageShownLayer` 构造补齐 `comesIn: false`（在屏层/离开层均非进入态，语义与上游一致） |
+| 4 | `Stage/StageVideoLayerView.swift:125` | override 实例方法访问级不小于封闭类型（`public` 类内方法为 internal） | `layoutSubviews()` 改为 `public override`，与类访问级一致 |
+
+- 自查：四个改动文件括号/花括号/方括号配平；`StageShownLayer` 其余构造点（47、61、89 行）原本就带 `comesIn`，无需改动。
+- 范围外：日志中 Theme/Lyrics/UI/Shared/Sources 分区的报错属其他子任务，本轮未触碰。
+- 遗留：本机仍无法编译；上述四处待下一轮 CI 全量编译复核。

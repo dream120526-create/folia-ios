@@ -16,7 +16,9 @@ public struct VideoLayerSection: View {
         VStack(spacing: 14) {
             Toggle(FoliaStrings.videoLayerEnabled,
                    isOn: Binding(get: { config.enabled },
-                                 set: { update { $0.enabled = $1 } }))
+                                 set: { enabled in
+                                     update { $0.enabled = enabled }
+                                 }))
 
             HStack {
                 Text("视频文件")
@@ -51,7 +53,9 @@ public struct VideoLayerSection: View {
                 Text("不静音")
                 Spacer()
                 Toggle("", isOn: Binding(get: { !config.muted },
-                                         set: { update { $0.muted = !$1 } }))
+                                         set: { unmuted in
+                                             update { $0.muted = !unmuted }
+                                         }))
                     .labelsHidden()
             }
         }

@@ -240,3 +240,20 @@
 4. **YTM 新建歌单**：未在本交付范围核实端点，`createPlaylist` 抛 notAvailable。
 5. **编译未在本机执行**：Windows 无 Swift 工具链；以上代码待 CI macOS runner 编译与单测验证。MusicKit 适配器与 WebKit 驱动中涉及的框架 API 名称以编译期为准；若框架版本签名有差异，按编译错误微调（不改变通道判定与职责划分）。
 6. **歌词解析**：原始文本统一交并行交付的 `LyricTextParser().parse(raw)`（自动识别 LRC/增强 LRC/QRC XML/TTML）；本批代码不内作词法解析。
+
+## 6. CI 修复记录
+
+> 来源：`out/ci-fail-5.log`（Release-iphoneos，Xcode 26.3）。本批只修分区内（`Folia/Sources/{Netease,Bodian,YTM,Spotify,AppleMusic}/`）编译错误；日志中 Visualizers/Stage 等其它目录报错不在本批范围，未改动。
+
+### 6.1 YTM（`YTMSource.swift`）
+
+| 位置 | 错误 | 修复 |
+| --- | --- | --- |
+| `YTMSource.swift:105` | `cannot find type 'YTMFormat' in scope` | 类型定义在 `YTMParse` 枚举内（`YTMParse.YTMFormat`，`YTMParse.swift:194`）；类型标注由 `YTMFormat?` 改为 `YTMParse.YTMFormat?`，未改动格式字段与选取逻辑。 |
+| `YTMSource.swift:6` | `type 'YTMSource' does not conform to protocol 'AudioSource'`（note：protocol requires property `availability`） | 补齐协议必需的 `availability: SourceAvailability`：会话 Cookie 非空 → `.ready`，否则 `.needsConfiguration("请在设置中粘贴 YouTube Music Cookie")`。其余协议成员（`lyricsCrossSource`/`startQRLogin`/`coverURL`/`externalPlayback` 等）均有 Core 协议默认实现，未重复声明。 |
+
+### 6.2 自查
+
+- 已回读 Core `AudioSource.swift` 协议体与扩展默认实现：`availability` 无默认值，为唯一必需缺失成员；其余默认实现签名与 YTM 现有方法一致。
+- 未改 `Folia/Core/`；未执行 git 操作；未触碰 `native/librespot-bridge/`。
+- 本机仍无 Swift 工具链，修复后待下一次 CI macOS runner 编译确认；YTMParse.swift:58 一条 `var` 未改写的 warning 不在本批错误清单内，未处理。

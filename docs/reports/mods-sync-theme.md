@@ -367,3 +367,18 @@
 - 媒体：FFmpeg/AVFoundation 双路径，CI 接入静态库后切换真 FFmpeg。
 - 同步：Bearer + Keychain 存 token；LWW 后写赢；本地状态持久化；历史明文 token 自动迁移。
 - 主题：缓存 → AI 代理 → 封面 OKLab k-means 兜底；手动覆盖优先；日光/暗色按本地 `daylightTheme` 选端。
+
+## 9. CI 修复记录
+
+### 9.1 ci-fail-5（2026-12-18，Release-iphoneos）
+
+分区内仅 1 条编译错误，行为不变，仅修编译：
+
+| 文件 | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| `Folia/Theme/ThemeService.swift` | 169:30 | `value of type 'Hasher' has no member 'hashValue'`（`Hasher` 无 `hashValue` 成员） | 改用 `hasher.finalize()`（返回 `UInt64`），`String(hasher.finalize())`；缓存键语义不变：同一 `title|artistNames` 基础串哈希结果一致 |
+
+- 配平自查：`ThemeService.swift` 剥离字符串/注释后括号/花括号/方括号差值均为 0。
+- 同文件 `:72:64` 存在 nil 合并非可选告警（`??` 右侧永不使用），非编译错误，本轮未改动，留待后续轮处理。
+- 日志中其余错误均位于分区外（Visualizers/Stage、Visualizers/Shared、Lyrics、UI、Sources 等），不在本轮修复范围。
+

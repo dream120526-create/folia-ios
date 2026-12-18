@@ -179,7 +179,7 @@ private final class TtmlDelegate: NSObject, XMLParserDelegate {
         for line in converted {
             let match = mainLines.reversed().first { main in
                 guard let a = main.agentId, let b = line.agentId, a != b else { return false }
-                return b < main.endTime && line.startTime > main.startTime
+                return line.endTime < main.endTime && line.startTime > main.startTime
                     && (main.blockIndex == nil || line.blockIndex == nil || main.blockIndex == line.blockIndex)
             }
             guard let main = match else { mainLines.append(line); continue }

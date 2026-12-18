@@ -166,6 +166,6 @@ final class ThemeService: ThemeProviding {
         let base = "\(song.title)|\(song.artistNames)"
         var hasher = Hasher()
         hasher.combine(base)
-        return String(hasher.hashValue)
+        return String(hasher.finalize())
     }
 }

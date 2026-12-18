@@ -11,6 +11,11 @@ final class YTMSource: AudioSource {
     let capabilities: SourceCapabilities = [.search, .songs, .playbackAudio, .lyrics, .auth, .library, .catalog, .recommendations, .mutations]
     let supportedQualities: [AudioQuality] = [.low128, .high320, .lossless]
 
+    var availability: SourceAvailability {
+        let cookie = YTMSession.load()?.cookie ?? ""
+        return cookie.isEmpty ? .needsConfiguration("请在设置中粘贴 YouTube Music Cookie") : .ready
+    }
+
     private let client: YTMClient
     private var likedIds: Set<String> = []
 
@@ -102,7 +107,7 @@ final class YTMSource: AudioSource {
         }
         let audioOnly = formats.filter { $0.audioOnly }
         let pool = audioOnly.isEmpty ? formats : audioOnly
-        let selected: YTMFormat?
+        let selected: YTMParse.YTMFormat?
         switch quality {
         case .low128: selected = pool.min(by: { $0.bitrate < $1.bitrate })
         case .high320, .lossless, .hires, .dolby: selected = pool.max(by: { $0.bitrate < $1.bitrate })

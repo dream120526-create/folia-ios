@@ -48,18 +48,18 @@ public enum WordPainter {
         if glow > 0.01 {
             let shadow = NSShadow()
             shadow.shadowColor = UIColor(css: glowColor).withAlphaComponent(CGFloat(min(0.98, glow)))
-            shadow.shadowBlur = CGFloat(glowRadius.outer)
-            ctx.setShadow(shadow)
+            shadow.shadowBlurRadius = CGFloat(glowRadius.outer)
+            ctx.setShadow(offset: .zero, blur: shadow.shadowBlurRadius, color: shadow.shadowColor?.cgColor)
             let text = NSAttributedString(string: text, attributes: attr)
             text.draw(at: origin)
             // 内环
             let innerShadow = NSShadow()
             innerShadow.shadowColor = UIColor(css: glowColor).withAlphaComponent(CGFloat(min(0.92, glow * 0.92)))
-            innerShadow.shadowBlur = CGFloat(glowRadius.inner)
-            ctx.setShadow(innerShadow)
+            innerShadow.shadowBlurRadius = CGFloat(glowRadius.inner)
+            ctx.setShadow(offset: .zero, blur: innerShadow.shadowBlurRadius, color: innerShadow.shadowColor?.cgColor)
             text.draw(at: origin)
         } else {
-            ctx.setShadow(NSShadow())
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
             NSAttributedString(string: text, attributes: attr).draw(at: origin)
         }
         ctx.restoreGState()
@@ -70,12 +70,12 @@ public enum WordPainter {
                                         color: String, alpha: Double, lineWidth: CGFloat = 1.2) {
         guard alpha > 0.01 else { return }
         ctx.saveGState()
-        ctx.setStrokeColor(UIColor(css: color).withAlphaComponent(CGFloat(alpha)))
+        ctx.setStrokeColor(UIColor(css: color).withAlphaComponent(CGFloat(alpha)).cgColor)
         ctx.setLineWidth(lineWidth)
         ctx.beginPath()
         ctx.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius,
                                   width: radius * 2, height: radius * 2))
-        ctx.stroke()
+        ctx.strokePath()
         ctx.restoreGState()
     }
 }

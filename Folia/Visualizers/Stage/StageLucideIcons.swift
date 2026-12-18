@@ -242,7 +242,7 @@ private final class SVGPathParser {
         var lambda = rx2 * ry2 / max(denom, 1e-9)
         if lambda < 1 { lambda = 1 }
         let sqrtLambda = Foundation.sqrt(lambda)
-        let coef = (largeArc != sweep) ? 1 : -1
+        let coef: CGFloat = (largeArc != sweep) ? 1 : -1
         let cxp = coef * sqrtLambda * rx * y1p / ry
         let cyp = coef * sqrtLambda * ry * x1p / rx
         let cx = cosP * cxp - sinP * cyp + (p0.x + p1.x) / 2

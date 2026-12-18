@@ -9,6 +9,9 @@ final class NeteaseSource: AudioSource {
     let markColorHex = "#C20C0C"
     let capabilities: SourceCapabilities = [.search, .songs, .playbackAudio, .lyrics, .auth, .library, .catalog, .recommendations, .mutations]
     let supportedQualities: [AudioQuality] = [.low128, .high320, .lossless]
+    var availability: SourceAvailability {
+        NeteaseSession.load().account != nil ? .ready : .needsConfiguration("请在设置中登录网易云账号")
+    }
 
     private let api: NeteaseAPI
     private var likedIds: Set<String> = []

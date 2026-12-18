@@ -122,7 +122,7 @@ public final class StageVideoLayerView: UIView, UIGestureRecognizerDelegate {
         if gesture.state == .ended { persistence?(videoFrame) }
     }
 
-    override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         playerLayer.frame = bounds
         applyFrame()

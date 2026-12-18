@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import SwiftUI
 
 // MARK: - 逐字发光（对齐上游 wordGlow.ts / cadenzaEnvelopes.ts glow 包络）
 // web 侧用 text-shadow / drop-shadow；iOS 侧等价为 CALayer/NSShadow 的半径、颜色与透明度。

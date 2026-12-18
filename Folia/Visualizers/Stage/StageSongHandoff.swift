@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 
 // MARK: - 切歌提交闸门 + 交接进度映射（对齐上游 songHandover.ts / handoffProgress.ts）
 // 父层在切歌时先清空歌词、几帧后再填回；跟随 seed 直接重建的模式会对着空歌先弹词。

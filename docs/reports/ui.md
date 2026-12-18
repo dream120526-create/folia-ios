@@ -246,3 +246,12 @@
 - 登录扫码轮询、音源刷新、推荐拉取的网络异常已在页面层兜底；具体重试策略与限流退避归音源 / 播放模块。
 - 收藏红心状态以音源 `isLiked` 为准；跨源重复歌曲按 uid 去重。
 - 命令面板为上游命令系统的简化入口；命令分组、快捷键、上下文命令未复刻。
+
+## 9. CI 修复记录
+
+### ci-fail-5（2026-12-18，Release / iphoneos）
+
+- **`Settings/VideoLayerSection.swift:19:39 / 19:48`**：`Binding` 的 `set` 闭包内嵌套调用 `update { $0.enabled = $1 }`。`update(_:)` 形参为 `(inout VideoLayerConfig) -> Void`（单参），内层闭包引用 `$1` 被 Swift 推断为双参闭包，报「contextual closure type expects 1 argument, but 2 were used」。
+  - 修复：把外层 setter 参数显式命名为 `enabled`，内层只写 `$0.enabled = enabled`；同文件「不静音」开关（`$0.muted = !$1`）为同一根因的相同写法，一并改为 `unmuted` 命名参数。行为不变，仅对齐闭包签名。
+- 本轮仅修复本分区（`Folia/UI/`）列出的错误；日志中 `Folia/Visualizers/` 等其它模块报错不在本分区范围，留待后续轮次。
+- 自查：全 `Folia/UI/` 38 个 Swift 文件括号配平复核 bad=0；未改 `Folia/Core/` 及其它目录，未执行 git 操作。

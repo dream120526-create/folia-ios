@@ -287,3 +287,21 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 - **RTL 内嵌双向重排**：整行首强方向判定与 classic 反向词序已移植；RTL 行内嵌拉丁串 / 数字的完整 bidi 重排、镜像标点未做。
 - **跨源评分未覆盖部分**：歌手别名表（`matchAliases.ts`）、标题括号译名别名、版本标记括号区分（`isSameTitleVersion`）未接入；候选侧不回传专辑 / 时长时，对应维度按上游“未知”路径打分。
 - **模组样式**：`mod:<modId>:<styleId>` 非本三动画范围，本期未覆盖。
+
+---
+
+## 8. CI 修复记录
+
+> 编译环境：CI（macOS `xcodebuild`）；本轮仅修本分区（`Folia/Lyrics/`、`Folia/Visualizers/{Fume,Classic,Cadenza,Shared}/`）列出的类型 / API 误用错误，未改动效参数与行为。日志：`out/ci-fail-5.log`。
+
+| # | 文件 | 行 | 错误 | 修复 |
+| --- | --- | --- | --- | --- |
+| 1 | `Lyrics/TtmlLyricParser.swift` | 182 | 重叠行判定把 agentId 字符串与 `main.endTime` 比较，`cannot convert Double to String` | 改为 `line.endTime < main.endTime`（背景行结束于主线结束之前，起点晚于主线起点），agentId 仅用于 `a != b` 区分 |
+| 2 | `Shared/WordGlow.swift` | 26 | `cannot find 'Color' in scope`：文件未导入 SwiftUI，`Color.mixColors/colorWithAlpha` 无法解析 | 补 `import SwiftUI` |
+| 3 | `Shared/WordPainter.swift` | 51/58 | `NSShadow` 无 `shadowBlur` 成员（iOS 为 `shadowBlurRadius`） | 改用 `shadowBlurRadius` |
+| 4 | `Shared/WordPainter.swift` | 52/59/62 | `CGContext.setShadow` 误传 `NSShadow`；缺 `offset:`/`blur:` 标签，期望 `CGSize` | 改为 `setShadow(offset: .zero, blur: 半径, color: shadowColor?.cgColor)`；关闭阴影传 `blur: 0, color: nil` |
+| 5 | `Shared/WordPainter.swift` | 73 | `setStrokeColor` 无精确匹配（传入 `UIColor`，期望 `CGColor`） | 取 `.cgColor` 后传入 |
+| 6 | `Shared/WordPainter.swift` | 78 | `ctx.stroke()` 缺参数 #1（解析到 `stroke(_ rect:)`，无参路径应为 `strokePath()`） | 改为 `ctx.strokePath()` |
+
+- 配平自查：上述三文件字符级剥离字符串 / 注释后，`()/[]{}` 计数均为 0 差。
+- 本轮未触碰 `Folia/Core/`、Stage、Sources、UI、Theme 等其他分区；其他分区 CI 错误不在本轮范围。

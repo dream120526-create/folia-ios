@@ -73,18 +73,18 @@ public func nextStageShownLayers<T: Equatable>(
     if !current.waits {
         if onScreen?.value == value {
             return [
-                StageShownLayer(key: onScreen!.key, value: onScreen!.value, leaving: false, waits: false),
-                StageShownLayer(key: current.key, value: current.value, leaving: true, waits: false),
+                StageShownLayer(key: onScreen!.key, value: onScreen!.value, leaving: false, comesIn: false, waits: false),
+                StageShownLayer(key: current.key, value: current.value, leaving: true, comesIn: false, waits: false),
             ]
         }
         return [
-            StageShownLayer(key: current.key, value: current.value, leaving: true, waits: next.waits),
+            StageShownLayer(key: current.key, value: current.value, leaving: true, comesIn: false, waits: next.waits),
             next,
         ]
     }
     guard let onScreen else { return [next] }
     if onScreen.value == value {
-        return [StageShownLayer(key: onScreen.key, value: onScreen.value, leaving: false, waits: false)]
+        return [StageShownLayer(key: onScreen.key, value: onScreen.value, leaving: false, comesIn: false, waits: false)]
     }
     return [StageShownLayer(key: onScreen.key, value: onScreen.value, leaving: onScreen.leaving,
                             comesIn: onScreen.comesIn, waits: next.waits), next]
