@@ -21,8 +21,11 @@
 | `Folia/Playback/AudioAnalysisProvider.swift` | `AudioAnalysisProviding` 实现：vDSP FFT、功率、频段/频谱、beat/downbeat 事件发布 |
 | `Folia/Playback/PlaybackActivityManager.swift` | Live Activity 生命周期：request / update / end，切歌重建 |
 | `Folia/Playback/PlaybackBootstrap.swift` | `PlaybackBootstrap.bootstrap()`：预热最近播放历史与输出路由，装配 `AppEnvironment.playback` 与 `.analysis` |
-| `Folia/Playback/PlaybackSettings.swift` | 模块私有设置键（EQ 开关/预放大/五段增益、缓存上限 MB、自动跳过）与五段频段表 |
-| `Folia/Playback/AudioEqualizer.swift` | EQ 纯逻辑：增益归一化；`AVAudioUnitEQ` 节点配置（预放大 → 全局增益，五段 → 频段参数） |
+| `Folia/Playback/PlaybackSettings.swift` | 模块私有设置键：完整 EQ/效果模型（键 `audio.equalizer`）、缓存上限 MB、自动跳过 |
+| `Folia/Playback/AudioEqualizer.swift` | 完整 EQ/效果链装配：十段 `AVAudioUnitEQ` + 引用效果链与样本级 DSP；按 Core `AudioEqualizerSettings` 即时重配 |
+| `Folia/Playback/AudioEffectChain.swift` | 九效果中的 AU 节点部分：高通/低通滤波、动态压缩、混响；参数行为对齐上游 graph |
+| `Folia/Playback/SignalDsp.swift` | 样本级自定义 DSP：drive 饱和曲线、crush 阶梯量化、wow LFO 调制短延迟、noise 底噪混合、width 立体声宽度矩阵 |
+| `Folia/Playback/SpotifyResourceLoaderDelegate.swift` | `folia-spotify://` 自定义 scheme 的 AVAssetResourceLoader 代理：Range 取流、过期重解析、转 `SpotifyAudioLoader` 解密 |
 | `Folia/Playback/PlaybackFailurePolicy.swift` | 失败分类与动作纯逻辑：可重试延迟、账号不可播、需停下处理 |
 | `Folia/Playback/SongCacheStore.swift` | 歌曲缓存：Caches/Songs 落盘、LRU 修剪、用量发布、`clear()` 清除接口 |
 | `Folia/Playback/CacheEvictionPolicy.swift` | LRU 淘汰纯逻辑（最久未用优先，上限内保留） |
@@ -53,7 +56,8 @@
 | 13 | `PlaybackHandoffProviding`：crossfade 混合期间发布 `incomingSong`、`progress`（0..1 与增益曲线同步）、`incomingCurrentTime`；结束/取消发 nil | `PlaybackEngine.swift`：`handoffPublisher` / `handoff` / `publishHandoff`；协议 `PlaybackHandoffProviding` | 编译期类型检查；待真机验证：crossfade 期间 Stage 侧订阅到 handoff 进度推进，混合结束或中断后 handoff 为 nil；`incomingLyrics`/`incomingTheme` 暂为 nil（Stage 自行加载） |
 | 14 | 最近播放历史持久化：去重上限 200，跨启动保留；`RecentPlayHistory.shared` 供 UI 渲染 | `RecentPlayHistory.swift`；引擎成功出声时 `record(_:)`；`PlaybackBootstrap` 预热 | 单测 `testRecordDedupeMovesToFront`、`testRecordCapsAt200`、`testPersistsAcrossInstances`、`testRemoveAndClear`；待真机验证：杀进程重启后最近列表仍在 |
 | 15 | 外部播放路线：音源提供 `externalPlayback` 时不走音频引擎解码，驱动 `ExternalPlaybackDriving`；500ms 轮询 `status()` 映射快照；音量/seek/暂停/继续转发；曲末推进下一首；无 crossfade；切普通音源 `stop()`；handoff 恒 nil | `PlaybackEngine.swift`：`externalPlayer`/`externalPollTask`/`isExternalRoute`/`startExternalRoute`/`stopExternalRoute`；纯逻辑 `PlaybackExternalRoute.swift` | 单测路线选取/归属/映射/曲末；待真机验证：Apple Music 兜底通道起播、锁屏与远程命令跟随、曲末自动切歌、切回普通音源外部播放器已停 |
-| 16 | 均衡器：`AVAudioUnitEQ` 接入增益链；五段频段/增益/预放大；设置键 `audio.eq.enabled` / `audio.eq.preamp` / `audio.eq.gains`（bass/lowMid/mid/vocal/treble），经 `changePublisher` 即时生效；external 路线不作用 EQ | `AudioEqualizer.swift`、`PlaybackSettings.swift`；引擎 `eqNode` 接入 pitch→EQ→混音，`applyEqualizer()` 订阅 | 单测 `testNormalizedGainsClampAndOrder` / `testNormalizedGainsMissingKeyZero` / `testNormalizedGainsNonFiniteFallsBackZero`；待真机验证：开关切换与拖动增益条即时听到音色变化；外部路线不经 EQ 节点 |
+| 16 | 完整 EQ/效果链：十段 `AVAudioUnitEQ`（31/62/125/250/500/1k/2k/4k/8k/16k、±12dB、低架/峰值/高架）+ 九效果（highpass/lowpass/drive/crush/wow/noise/width/space/punch）；消费 Core `AudioEqualizerSettings`（键 `audio.equalizer`），`changePublisher` 即时重配；external 路线不作用 EQ | `AudioEqualizer.swift`、`AudioEffectChain.swift`、`SignalDsp.swift`、`PlaybackSettings.swift`；引擎 `applyEqualizer()` 订阅 | 单测 `testNormalizeGainsClampAndNonFinite` / `testPresetAppliesGainsAndEffects` / `testCustomSlotWriteBack` / `testEffectClamp` / `testCrushStepsDecreaseWithAmount` / `testSaturationCurveBounds`；待真机验证：开关/预设/拖动推子即时听到音色变化；外部路线不经 EQ 节点 |
+| 16b | Spotify 取流接线：`folia-spotify://audio/<id>?quality=<rawValue>` scheme 经 AVAssetResourceLoader 代理拦截，Range/偏移转 `SpotifyAudioLoader` 取流解密，条目过期/换曲/换档位由 `SpotifyAudioResolver` 重解析；其余 scheme 不走代理 | `SpotifyResourceLoaderDelegate.swift`；解析器 `AudioStreamResolver.makeAsset`；引擎 Deck 持有代理保活 | 待真机验证：Spotify 曲目经引擎出声、拖动进度条续播、条目过期后重解析不中断；当前桥未编译环境报 `notAvailable` |
 | 17 | 失败自动跳过：取流/解码失败按策略重试（网络 1s→3s）、账号不可播可跳过下一首、需停下处理不静默卡死 | `PlaybackFailurePolicy.swift`；引擎 `handleLoadFailure` | 单测 `testNetworkRetriesThenStops` / `testUnplayableSkipsOnlyWhenEnabled` / `testRegionAndCopyrightCountAsUnplayable` / `testAuthStopsRegardlessOfSkipSetting` / `testInvalidResponseStopsWithoutRetry`；待真机验证：断网后自动重试恢复，受限曲在自动跳过开启时切下一首 |
 | 18 | 歌曲缓存：非 DRM 流边播边落盘到 Caches/Songs；完整落盘后同曲再播走本地文件；容量上限可配（`audio.cacheLimitMB`，0=不限）+ LRU 修剪；`clear()` 清除接口；DRM/external 不缓存 | `SongCacheStore.swift`、`CacheEvictionPolicy.swift`；引擎缓存命中优先、远程成功后后台下载 | 单测 LRU 淘汰顺序/上限内保留/不限容量；待真机验证：第二遍播放命中本地缓存、超上限淘汰最旧、清除后用量归零 |
 | 19 | 输出设备：暴露当前音频路由信息供 UI 显示；路由切换监听并入中断处理 | `AudioOutputRouter.swift`（`shared`，`currentOutput`）；引擎 bootstrap 预热；会话中断/拔线回调挂接 | 待真机验证：插拔耳机/扬声器切换后 `currentOutput` 刷新；中断与拔线暂停行为正常 |
@@ -120,13 +124,32 @@
 - 路线边界：外部路线不做 crossfade（外部播放不经增益节点，对齐上游）；handoff 恒 nil；切到普通音源时 `stop()` 外部播放器并取消轮询；同一音源连播复用驱动，不重复 stop。
 - 协议为可选能力：未实现 `externalPlayback` 的音源走既有本地/远程解码路线，两条路线互不影响。
 
-### 3.11 均衡器（五段）
-- 链路：两个 Deck 的 `AVAudioUnitTimePitch` 汇入共享 `AVAudioUnitEQ`，再进主混音；EQ 节点在图中常驻，关闭时 `bypass=true`，不切线。
-- 频段与上游五段划分对齐：bass 20–150→100Hz（低架）、lowMid 150–400→250Hz、mid 400–1200→800Hz、vocal 1000–3500→2000Hz、treble 3500+→8000Hz（高架）；带宽 1.0 倍频程。
-- 增益夹紧 ±12dB（对齐上游 `AUDIO_EQUALIZER_MIN/MAX_GAIN_DB`），非有限值回 0；预放大写入 `globalGain`，同样夹紧 ±12dB。
-- 设置键：`audio.eq.enabled`（Bool，默认关）、`audio.eq.preamp`（Double dB）、`audio.eq.gains`（`[String:Double]`，键 bass/lowMid/mid/vocal/treble）；`changePublisher` 监听后即时重配节点。
-- 换算说明：上游 10 段（31/62/125/250/500/1k/2k/4k/8k/16k）按频段归并到本工程五段；中心频点取段内代表值，未做 10→5 的增益加权平均。
-- 外部播放路线不经本引擎增益链，EQ 自然不作用于外部播放器（对齐上游：外部播放不走宿主音频图）。
+### 3.11 完整 EQ/效果链（十段 + 九效果）
+- 链路：两个 Deck 的 `AVAudioUnitTimePitch` 汇入共享效果链 → 高通 → 低通 → 压缩 → 混响 → 十段 `AVAudioUnitEQ` → 主混音；节点常驻，关闭时整链 `bypass`，不切线。
+- 十段：频率 31/62/125/250/500/1k/2k/4k/8k/16k Hz；首段低架、末段高架、其余峰值；Q（带宽）1.4；截止频率不超过奈奎斯特 ×0.475；增益夹紧 ±12dB，非有限值回 0；关闭时各段增益归零。
+- 模型与持久化：直接消费 Core `AudioEqualizerSettings`（Codable，键 `audio.equalizer`），含六预设（flat/lofi/radio/hall/vocal/bass）、两自定义槽（custom1/custom2）、九效果控制表；`changePublisher` 监听该键即时重配，无预放大独立键。
+- 九效果 DSP 映射（参数行为以上游 `audioEqualizerGraph.ts` / `audioEffects.ts` 为准）：
+
+| 效果 | 实现载体 | 参数/曲线语义 |
+| --- | --- | --- |
+| highpass | `SignalDsp` 双二阶滤波 | RBJ Cookbook 二阶高通，截止 = 高通值；Q=0.7；中性 20Hz 旁路 |
+| lowpass | `SignalDsp` 双二阶滤波 | RBJ Cookbook 二阶低通，截止 = 低通值（限奈奎斯特×0.475）；Q=0.7；中性 20000Hz 旁路 |
+| drive | `SignalDsp` 样本级 tanh 曲线 | shape=1+amount×4，scale=tanh(shape)，1024 采样曲线响度补偿后饱和；amount≤0 不处理 |
+| crush | `SignalDsp` 样本级阶梯量化 | bits=16−√amount×12，steps=max(2,2^(bits−1))，按阶梯四舍五入 |
+| wow | `SignalDsp` LFO 调制短延迟 | 基延迟 0.012s；0.7Hz 深度 amount×0.0045、6.8Hz 颤音 amount×0.0006；amount=0 释放延迟线 |
+| noise | `SignalDsp` 底噪混合 | 增益 amount^1.4×0.55；hiss 0.12 随机噪声 |
+| width | `SignalDsp` mid/side 矩阵 | direct=(1+width)/2、cross=(1−width)/2 四支路增益 |
+| space | `AVAudioUnitReverb` | wet=amount×0.75（wetDryMix 0–100），largeHall 预设；dry=1−amount×0.2 |
+| punch | `AVAudioUnitDynamicsProcessor` | 阈值 −6−punch×26 dB；比率 1+punch×7；attack 8ms / release 180ms；补偿增益 punch×3 dB |
+
+- 近似与限制：AVFoundation 未公开 waveshaper / 调制器 / 独立高/低通滤波包装节点，highpass/lowpass/drive/crush/wow/noise/width 均为 `SignalDsp` 样本级自定义实现；wow 延迟线当前为单缓冲跨声道复用，未做每声道独立延迟线。压缩器 knee（上游 30−punch×18）Swift 包装未公开属性，未映射；其余参数已对齐。
+- 外部播放路线不经本引擎增益链，EQ/效果自然不作用于外部播放器（对齐上游：外部播放不走宿主音频图）。
+
+### 3.11b Spotify 自定义 scheme 取流
+- scheme：`folia-spotify://audio/<trackId>?quality=<rawValue>`；解析器识别该 scheme 后创建 `SpotifyResourceLoaderDelegate`，挂到 `AVURLAsset.resourceLoader`，并由 Deck 持有代理引用保活。
+- 代理流程：解析 trackId/quality → `SpotifyAudioResolver.shared.resolve`（条目过期/换曲/换档位内部重解析，@MainActor 跳转）→ 回填 content information（mime、长度、字节范围可寻址）→ 按 `requestedOffset/requestedLength` 转 `SpotifyAudioLoader.loadRange(entry:start:end:)`，返回 AES-128-CTR 解密明文；加载失败 `finishLoading(with:)`。
+- 其余 scheme（普通 HTTP 远程流、本地文件）不经本代理；Ogg 首块 167 字节跳过头由 `SpotifyAudioEntry.skipBytes` 携带，首块剥除在解码层，待真机核对。
+- 依据：`AVAssetResourceLoaderDelegate` 文档（shouldWaitForLoadingOfRequestedResource / contentInformationRequest / dataRequest.respond）。
 
 ### 3.12 失败处理状态机
 - 分类对齐上游 `CASES`：`network`/`unknown` 可重试；`vipRequired`/`regionBlocked`/`copyrightBlocked` 账号不可播；`authRequired`/`notConfigured`/`rateLimited`/`invalidResponse`/`notAvailable` 停下处理。
@@ -156,7 +179,8 @@
 7. **Handoff 歌词/主题暂为 nil**：`incomingLyrics`/`incomingTheme` 未回填，Stage 自行加载；待歌词/主题提供者挂接后可由引擎在混合期发布。
 8. **历史持久化规模**：单条 Song 含 `data` 私有 JSON，200 条上限下 UserDefaults 体量可控；若后续曲目元数据增大，需评估迁移到独立 JSON 文件。
 9. **外部路线轮询粒度**：状态按 500ms 轮询，进度粒度与外部播放器自身时钟绑定；弱网或 companion 页面卡顿下位置/曲末判定可能滞后，需真机压测。外部驱动（Apple Music WKWebView）属后续音源模块实现，本模块仅留驱动接口与转发链路。
-10. **EQ 频段归并**：上游 10 段归并到五段，中心频点为代表值，未做 10→5 增益加权；频段带宽固定 1.0 倍频程，未暴露给 UI。
+10. **EQ/效果为近似实现**：drive/crush/wow/noise/width 为样本级自定义 DSP，听感与上游 WebAudio 实现可能有差异；wow 延迟线跨声道复用、压缩器 knee 未映射；频段带宽固定 1.4 Q，未暴露给 UI。
+10b. **Spotify 取流待真机核对**：自定义 scheme 代理、Range 解密、条目过期重解析与 Ogg 首块 167 字节跳头需在带 librespot 桥的真机上验证；桥未编译环境按 `notAvailable` 报错。
 11. **缓存落盘时机**：远程流边播边下载，未做播放结束后补全未播片段；若中途切歌，半成品文件被丢弃。缓存未校验内容哈希，仅按 uid 与文件存在性判断命中。
 12. **失败重试无冷却清单**：未实现上游按音源的 `retry-later`/5xx 冷却（`onlineRequestCooldown`）；当前重试只针对当前曲目，不跨音源记录退让时长。
 
@@ -167,6 +191,7 @@
 4. **后台与远程控制**：锁屏与控制中心核对曲目信息、远程命令；来电、拔耳机各测一次。
 5. **Live Activity**：前台起播后查看锁屏卡片与灵动岛三态；切歌、暂停、退出各观察一次。
 6. **分析可视化**：播放音乐观察频段/功率/节拍事件；长时间播放观察内存与稳定性。
+7. **Spotify 取流**：登录 Spotify 起播一首曲目，确认经引擎出声；拖动进度条续播；等待/触发条目过期后观察重解析不中断；核对 Ogg 首块 167 字节跳头后可正常解码。
 
 ## 5. 单测覆盖
 
@@ -174,6 +199,6 @@
 | --- | --- |
 | `PlaybackQueueTests.swift` | 追加/插队/删除/移动/清空/跳播；repeat off 队尾停止、all 循环、one 单曲循环；上一曲边界；shuffle 不重复当前曲 |
 | `PlaybackCurveTests.swift` | 等功率曲线端点与中点平方和；余量衰减边部为 1；时长收敛（含非有限值）；bin 频率映射；空幅度能量为 0；频谱长度与频段范围；节拍命中/downbeat/快速连续抑制 |
-| `PlaybackAudioOptionsTests.swift` | EQ 增益夹紧/缺键补零/非有限回 0；LRU 淘汰最久未用、上限内保留、不限容量；失败网络重试两次后停下、不可播按开关跳过、登录类始终停下、非法响应不重试 |
+| `PlaybackAudioOptionsTests.swift` | 十段增益夹紧/非有限回 0；预设增益与效果套用；自定义槽写回；效果值夹紧；crush 步数随 amount 递减；饱和曲线边界；LRU 淘汰最久未用、上限内保留、不限容量；失败网络重试两次后停下、不可播按开关跳过、登录类始终停下、非法响应不重试 |
 
 > 未覆盖：AVFoundation/AVAudioEngine/网络/ActivityKit 等设备相关路径，按「待真机验证」处理。

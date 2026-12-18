@@ -1,0 +1,109 @@
+import SwiftUI
+
+// MARK: - 播放页：全屏沉浸舞台 + 底部 chrome（自动隐藏对齐上游 usePlayerChrome 行为）
+
+public struct PlayerView: View {
+    @EnvironmentObject private var nav: AppNavigationStore
+    @EnvironmentObject private var playback: PlaybackBridge
+
+    @State private var showQueue = false
+    @State private var showStyle = false
+    @State private var showSleep = false
+    @State private var chromeVisible = true
+    @State private var idleTask: Task<Void, Never>?
+    @State private var sleepMinutes = SettingsStore.shared.value(AppSettings.sleepTimerMinutes)
+
+    public init() {}
+
+    public var body: some View {
+        ZStack {
+            // 舞台本体（背景 + 视频背景 + 歌词动画 + 转场），内部自取数据
+            PlayerStageView()
+
+            VStack(spacing: 16) {
+                topBar
+                Spacer()
+                ControlBar(
+                    onOpenQueue: { showQueue = true },
+                    onOpenStyle: { showStyle = true },
+                    onOpenSleep: { showSleep = true })
+            }
+            .padding(20)
+            .opacity(chromeVisible ? 1 : 0)
+            .allowsHitTesting(chromeVisible)
+            .animation(.easeInOut(duration: 0.25), value: chromeVisible)
+        }
+        .background(Color(css: "#0B0B10"))
+        .onTapGesture { revealChrome() }
+        .onChange(of: playback.isPlaying) { isPlaying in
+            if isPlaying { scheduleHide() } else { chromeVisible = true }
+        }
+        .sheet(isPresented: $showQueue) {
+            QueuePanel(onClose: { showQueue = false })
+                .environmentObject(playback)
+        }
+        .sheet(isPresented: $showStyle) {
+            StylePicker()
+        }
+        .sheet(isPresented: $showSleep) {
+            SleepTimerControl(minutes: $sleepMinutes) { minutes in
+                SettingsStore.shared.set(AppSettings.sleepTimerMinutes, minutes)
+            }
+        }
+        .onAppear { scheduleHide() }
+    }
+
+    // MARK: 顶栏
+
+    private var topBar: some View {
+        HStack {
+            Button {
+                nav.closePlayer()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 20, weight: .semibold))
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playback.currentSong?.title ?? FoliaStrings.none)
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(playback.currentSong.map { FoliaFormatters.songSubtitle($0) } ?? FoliaStrings.unknownArtist)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button {
+                showQueue = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 18))
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: 自动隐藏
+
+    private func revealChrome() {
+        chromeVisible = true
+        scheduleHide()
+    }
+
+    private func scheduleHide() {
+        idleTask?.cancel()
+        guard playback.isPlaying else { return }
+        idleTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if !Task.isCancelled {
+                chromeVisible = false
+            }
+        }
+    }
+}

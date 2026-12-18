@@ -1,0 +1,78 @@
+import SwiftUI
+import Combine
+
+// MARK: - 歌单页：各音源用户歌单聚合
+
+@MainActor
+final class PlaylistsModel: ObservableObject {
+    @Published var playlists: [PlaylistSummary] = []
+    @Published var isLoading = false
+    @Published var errorMessage: String?
+
+    private let library: LibraryBridge
+
+    init(library: LibraryBridge) {
+        self.library = library
+    }
+
+    func load() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        var list: [PlaylistSummary] = []
+        for source in library.enabledSources {
+            if let playlists = try? await source.userPlaylists() {
+                list.append(contentsOf: playlists)
+            }
+        }
+        var seen = Set<String>()
+        playlists = list.filter { seen.insert($0.uid).inserted }
+    }
+}
+
+public struct PlaylistsView: View {
+    @EnvironmentObject private var nav: AppNavigationStore
+    @StateObject private var model: PlaylistsModel
+
+    public init(library: LibraryBridge) {
+        _model = StateObject(wrappedValue: PlaylistsModel(library: library))
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if model.isLoading && model.playlists.isEmpty {
+                    StateView(.loading).frame(maxHeight: 240)
+                } else if model.playlists.isEmpty {
+                    StateView(.empty(title: FoliaStrings.playlists,
+                                     subtitle: FoliaStrings.exploreEmpty,
+                                     systemImage: "music.note.list"))
+                } else {
+                    ForEach(model.playlists) { playlist in
+                        Button {
+                            nav.push(.playlist(playlist))
+                        } label: {
+                            HStack(spacing: 12) {
+                                CoverArtView(url: playlist.coverUrl.flatMap(URL.init(string:)), size: 52,
+                                             fallbackGlyph: "music.note.list")
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(playlist.name).font(.headline).lineLimit(1)
+                                    Text(FoliaFormatters.trackCount(playlist.trackCount))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(12)
+                            .foliaGlass(tier: .thin, cornerRadius: 14)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(24)
+        }
+        .navigationTitle(FoliaStrings.playlists)
+        .onAppear { Task { await model.load() } }
+    }
+}

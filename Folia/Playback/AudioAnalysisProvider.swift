@@ -1,0 +1,118 @@
+import Foundation
+import Combine
+import AVFoundation
+import Accelerate
+
+// MARK: - 音频分析提供者
+// vDSP FFT 提取频段能量 / 频谱 / 音频功率；能量通量 onset 检测产出 beat/downbeat 事件。
+// 分析在后台队列计算，结果发布到主线程；tap 回调不阻塞音频线程。
+
+@MainActor
+final class AudioAnalysisProvider: AudioAnalysisProviding {
+
+    let powerPublisher: AnyPublisher<Double, Never>
+    let bandsPublisher: AnyPublisher<AudioBandsSnapshot, Never>
+    let beatPublisher: AnyPublisher<BeatEvent, Never>
+
+    private let powerSubject = CurrentValueSubject<Double, Never>(0)
+    private let bandsSubject = CurrentValueSubject<AudioBandsSnapshot, Never>(.silent)
+    private let beatSubject = PassthroughSubject<BeatEvent, Never>()
+
+    private(set) var power: Double = 0
+    private(set) var bands: AudioBandsSnapshot = .silent
+
+    private let analysisQueue = DispatchQueue(label: "folia.analysis")
+    private var fftSetup: FFTSetup?
+    private let fftSize = 1024
+    private let tracker = BeatTracker()
+    private var sampleRate: Double = 44_100
+
+    init() {
+        powerPublisher = powerSubject.eraseToAnyPublisher()
+        bandsPublisher = bandsSubject.eraseToAnyPublisher()
+        beatPublisher = beatSubject.eraseToAnyPublisher()
+        let log2n = vDSP_Length(log2(Double(fftSize)))
+        fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))
+    }
+
+    deinit {
+        if let fftSetup { vDSP_destroy_fftsetup(fftSetup) }
+    }
+
+    /// 引擎在 mixer tap 回调中调用（音频线程）。内部转后台队列计算，主线程发布。
+    /// - Parameters:
+    ///   - buffer: 最新音频缓冲
+    ///   - position: 当前听到的播放进度（秒）
+    func process(buffer: AVAudioPCMBuffer, position: Double) {
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return }
+        guard let source = buffer.floatChannelData?[0] else { return }
+
+        sampleRate = buffer.format.sampleRate
+
+        var mono = [Float](repeating: 0, count: frameCount)
+        for i in 0..<frameCount { mono[i] = source[i] }
+        let power = Self.rms(mono)
+
+        analysisQueue.async { [weak self] in
+            guard let self else { return }
+            let magnitudes = self.fftMagnitudes(mono: mono)
+            let bands = AnalysisBands.snapshot(
+                magnitudes: magnitudes,
+                sampleRate: self.sampleRate,
+                fftSize: self.fftSize
+            )
+            let energy = bands.bass + bands.lowMid + bands.mid
+            let beat = self.tracker.detect(time: position, energy: Float(energy))
+
+            DispatchQueue.main.async {
+                self.power = power
+                self.bands = bands
+                self.powerSubject.send(power)
+                self.bandsSubject.send(bands)
+                if let beat { self.beatSubject.send(beat) }
+            }
+        }
+    }
+
+    // MARK: - FFT
+
+    private func fftMagnitudes(mono: [Float]) -> [Float] {
+        guard let setup = fftSetup else { return [] }
+        let n = fftSize
+        let log2n = vDSP_Length(log2(Double(n)))
+
+        var window = [Float](repeating: 0, count: n)
+        vDSP_hann_window(&window, vDSP_Length(n), Int32(0))
+
+        var padded = [Float](repeating: 0, count: n)
+        let count = min(mono.count, n)
+        for i in 0..<count { padded[i] = mono[i] }
+        vDSP_vmul(&padded, 1, &window, 1, &padded, 1, vDSP_Length(n))
+
+        var packedRe = [Float](repeating: 0, count: n / 2)
+        var packedIm = [Float](repeating: 0, count: n / 2)
+        for i in 0..<n / 2 {
+            packedRe[i] = padded[2 * i]
+            packedIm[i] = padded[2 * i + 1]
+        }
+
+        var split = DSPSplitComplex(realp: &packedRe, imagp: &packedIm)
+        vDSP_fft_zrip(setup, &split, 1, log2n, kFFTDirection_Forward)
+
+        var magnitudes = [Float](repeating: 0, count: n / 2 + 1)
+        magnitudes[0] = abs(packedRe[0])
+        magnitudes[n / 2] = abs(packedIm[0])
+        for i in 1..<n / 2 {
+            magnitudes[i] = sqrt(packedRe[i] * packedRe[i] + packedIm[i] * packedIm[i])
+        }
+        return magnitudes
+    }
+
+    private static func rms(_ samples: [Float]) -> Double {
+        guard !samples.isEmpty else { return 0 }
+        var sum: Float = 0
+        for sample in samples { sum += sample * sample }
+        return sqrt(Double(sum / Float(samples.count)))
+    }
+}

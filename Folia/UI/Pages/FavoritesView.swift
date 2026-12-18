@@ -1,0 +1,94 @@
+import SwiftUI
+import Combine
+
+// MARK: - 收藏：各音源红心歌曲聚合
+
+@MainActor
+final class FavoritesViewModel: ObservableObject {
+    @Published var songs: [Song] = []
+    @Published var isLoading = false
+    @Published var errorMessage: String?
+
+    private let library: LibraryBridge
+
+    init(library: LibraryBridge) {
+        self.library = library
+    }
+
+    func load() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        var collected: [Song] = []
+        var anyError: Error?
+        for source in library.enabledSources {
+            do {
+                let liked = try await source.favoriteSongs()
+                collected.append(contentsOf: liked)
+            } catch {
+                anyError = error
+            }
+        }
+
+        var seen = Set<String>()
+        songs = collected.filter { seen.insert($0.uid).inserted }
+
+        if songs.isEmpty, let err = anyError {
+            errorMessage = HomeViewModel.message(for: err)
+        }
+    }
+
+    func toggleLike(_ song: Song) async {
+        guard let source = library.enabledSources.first(where: { $0.id == song.source }) else { return }
+        do {
+            let currentlyLiked = (try? await source.isLiked(song)) ?? false
+            try await source.setLiked(song, liked: !currentlyLiked)
+            if !currentlyLiked {
+                songs.removeAll { $0.uid == song.uid }
+            }
+        } catch {
+            errorMessage = HomeViewModel.message(for: error)
+        }
+    }
+}
+
+public struct FavoritesView: View {
+    @EnvironmentObject private var playback: PlaybackBridge
+    @StateObject private var viewModel: FavoritesViewModel
+
+    public init(library: LibraryBridge) {
+        _viewModel = StateObject(wrappedValue: FavoritesViewModel(library: library))
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if viewModel.isLoading && viewModel.songs.isEmpty {
+                    StateView(.loading).frame(maxHeight: 240)
+                } else if let error = viewModel.errorMessage, viewModel.songs.isEmpty {
+                    StateView(.error(message: error, retryTitle: FoliaStrings.retry) {
+                        Task { await viewModel.load() }
+                    })
+                } else if viewModel.songs.isEmpty {
+                    StateView(.empty(title: FoliaStrings.favorites,
+                                     subtitle: "在歌曲上点爱心，收藏会出现在这里。",
+                                     systemImage: "heart"))
+                } else {
+                    ForEach(Array(viewModel.songs.enumerated()), id: \.element.uid) { index, song in
+                        SongRow(song: song,
+                                isLiked: true,
+                                onTap: { playback.play(songs: viewModel.songs, startAt: index) },
+                                onLike: { Task { await viewModel.toggleLike(song) } },
+                                onAddToQueue: { playback.appendToQueue([song]) },
+                                onPlayNext: { playback.insertNext([song]) })
+                            .listRowBackground(GlassRowBackground { Color.clear })
+                    }
+                }
+            }
+            .padding(24)
+        }
+        .navigationTitle(FoliaStrings.favorites)
+        .onAppear { Task { await viewModel.load() } }
+    }
+}

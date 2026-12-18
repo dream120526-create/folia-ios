@@ -37,7 +37,7 @@
 | `Components/` | `RoutePicker.swift` | `AVRoutePickerView` 包装；当前路由名读取（`currentRouteDisplayName()`） |
 | `Models/` | `Formatters.swift` | 时长、速率、音量、副标题、曲目数等纯逻辑格式化 |
 | `Models/` | `Localization.swift` | 全部 UI 文案（对齐上游 `zh-CN.ts`） |
-| `Models/` | `AudioSettingsKeys.swift` | UI 私有设置键：`audio.eq.enabled / preamp / gains`、`audio.cacheLimitMB` |
+| `Models/` | `AudioSettingsKeys.swift` | UI 私有设置键：`audio.cacheLimitMB`；EQ 走 Core 模型键 `audio.equalizer`（`AudioEQ.settingsKey`） |
 | `Pages/` | `HomeView.swift` | 主页：日推 / 推荐 / 最近播放 / 收藏·歌单·曲库入口 |
 | `Pages/` | `LibraryView.swift` | 曲库：本地歌曲（搜索过滤）+ 歌单 / 专辑 / 歌手；文件导入与重扫 |
 | `Pages/` | `SearchView.swift` | 联邦搜索：单曲 / 专辑 / 歌单分页结果；去重；加载更多 |
@@ -58,7 +58,7 @@
 | `Settings/` | `ModsSection.swift` | 模组管理：zip 安装 / 开关 / 删除 / Node 豁免原因 / 社区模组开关 |
 | `Settings/` | `SyncSection.swift` | 同步：服务器地址 + Token、状态、立即同步、断开连接 |
 | `Settings/` | `VideoLayerSection.swift` | 视频背景：启用 / 本地视频导入 / 不静音开关 / 显示区域调整（偏移·缩放·旋转） |
-| `Settings/` | `EqSection.swift` | 均衡器：总开关 / 预放大 / 五段增益（bass·lowMid·mid·vocal·treble）；设置持久化，EQ 节点待内核接线 |
+| `Settings/` | `EqSection.swift` | 均衡器/效果链：总开关 / 六预设 / 两自定义槽 / 十段推子 / 九效果滑杆；持久化 `audio.equalizer`（Core `AudioEqualizerSettings`） |
 | `Settings/` | `CacheSection.swift` | 歌曲缓存：上限选择（0=不限制）；已用大小与清除按钮接 `SongCacheStore.shared`（`@ObservedObject`） |
 | `Command/` | `CommandPaletteView.swift` | 命令面板：播放控制 / 切样式 / 切音源 / 模组命令 |
 
@@ -89,7 +89,7 @@
 | 睡眠定时 | `SleepTimerControl` / `SleepTimerSettingsView` | `Player/SleepTimerControl.swift`、`Settings/SettingsView.swift` | 0 / 15 / 30 / 45 / 60 / 90 分钟预设；倒计时执行归播放内核 |
 | 命令面板 | `CommandPaletteView` | `Command/CommandPaletteView.swift` | 搜索命令：播放控制、样式切换（`allStyleIDs` + `renderer(forStyle:)`，内置 + 模组，写 `styleID`）、音源切换；`ModRuntime.modCommands()` 列出模组命令 |
 | 设置页 | `SettingsView` | `Settings/SettingsView.swift` | 分组：外观主题 / 音源 / 播放音质 / 均衡器 / 缓存 / 输出设备 / 歌词 / 视频背景 / 模组 / 同步 / 关于 |
-| 均衡器设置 | `EqSection` | `Settings/EqSection.swift` | 总开关 / 预放大（-12…12 dB）/ 五段增益；滑杆直接读写 `SettingsStore`；EQ 节点尚未由播放内核暴露，见已知限制 |
+| 均衡器设置 | `EqSection` | `Settings/EqSection.swift` | 对齐上游 equalizer 组件：十段推子（31…16k Hz，±12 dB）、六预设（flat/lofi/radio/hall/vocal/bass）、两自定义槽（custom1/2）、九效果（highpass/lowpass 对数刻度，crush/noise 噪声标记）；编辑落当前自定义槽，重置仅清自定义槽 |
 | 输出设备 | `RoutePickerView` | `Components/RoutePicker.swift` | `AVRoutePickerView` 入口（播放页控制条 + 设置页各一处）；当前路由名取 `AVAudioSession.currentRoute.outputs` |
 | 歌曲缓存 | `CacheSection` | `Settings/CacheSection.swift` | 上限选择（不限制 / 1 / 5 / 10 / 20 GB）；已用大小读 `SongCacheStore.usedBytes`，清除调 `clear()` async |
 | 音源登录 | `SourceLoginSheet` | `Settings/SourceLoginSheet.swift` | `AuthMethod.qrCode` → 二维码 + `poll()` 轮询；`credentials` / `serverURL` → 账号密码表单（Navidrome 带服务器地址）；`webCookie` → Cookie 粘贴 |
@@ -131,7 +131,7 @@
 | 倍速 | `rate`（0.25…2.0） | `ControlBar.rateMenu` | 已接入 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 |
 | `playbackFadeEnabled`（crossfade） | `crossfadeDuration`（秒） | `SettingsView.playbackSection` 滑块 0–10s | 已接入 |
 | 睡眠定时 | `playback.sleepTimerMin`（`sleepTimerMinutes`） | `SleepTimerControl` / 设置页 | 已接入预设 |
-| 均衡器开关 / 预放大 / 频段增益 | UI 私有键 `audio.eq.enabled`、`audio.eq.preamp`、`audio.eq.gains`（`[String: Double]`） | `EqSection` | 已接入：滑杆直接读写 `SettingsStore`；内核直接消费这组 `audio.eq.*` 键 |
+| 均衡器开关 / 增益 / 效果 / 预设 / 自定义槽 | Core 模型 `AudioEqualizerSettings`，键 `audio.equalizer`（`AudioEQ.settingsKey`） | `EqSection` | 已接入：读写同一模型；内核直接消费 `audio.equalizer` 做十段 EQ + 效果链 DSP |
 | 缓存上限 / 已用大小 / 清除 | 上限键 `audio.cacheLimitMB`（Int，0=不限制）；统计与清除接 `SongCacheStore.shared`（`usedBytes: Int64`、`clear() async`） | `CacheSection` | 已接入：上限持久化，已用大小随发布刷新，清除走内核 |
 | 输出设备 | `AVAudioSession.currentRoute`（只读展示）；`AVRoutePickerView` 入口 | `ControlBar.outputRoute`、`SettingsView.outputSection` | 已接入；路由跟随系统会话，无独立切换协议 |
 | 扫码上报 / 转码兜底 / 失败自动跳过 / 轮洗 / 媒体缓存明细 | （Core 未提供契约） | — | 未接入，见已知限制 |
@@ -235,12 +235,12 @@
 7. **错误提示映射**：`SourceError.code` 映射为弱网提示（`network` / `rateLimited`）、登录失效（`authRequired`）、通用失败；空结果与错误态分别展示。
 8. **主题与封面取色**：主题加载由 Theme 模块；UI 只读写 `themeOverride` 与 AI 端点。上游「使用封面取色背景」无 Core 键，未接入。
 9. **模组歌词样式**：`StylePicker` 经 `VisualizerRegistry.shared.modRenderers` 追加模组样式；样式标识统一为 `styleID`（内置 `mode.rawValue`，模组 `mod:<modId>:<styleId>`），落盘 `AppSettings.visualizerMode`；调参面板用 `renderer(forStyle:)` 解析，调参持久化按 `styleID` 走 `tuning(forStyle:)/patch(_:forStyle:)/reset(styleID:)`。注册表为 `@Published`，模组样式注册后面板自动刷新。命令面板样式命令同一路径：`allStyleIDs` 枚举、`renderer(forStyle:)` 取名、写 `styleID`。
-10. **EQ / 缓存 / 输出设备接线状态**：EQ 开关 / 预放大 / 五段增益与缓存上限持久化到 `SettingsStore`（`audio.eq.*`、`audio.cacheLimitMB`），内核直接消费这组键；缓存已用大小与清除按钮接播放内核 `SongCacheStore.shared`（`@ObservedObject`，`usedBytes: Int64`，`clear() async`）。输出设备走系统 `AVRoutePickerView` + `AVAudioSession.currentRoute` 只读展示，无独立切换协议。
+10. **EQ / 缓存 / 输出设备接线状态**：EQ 对齐上游模型 `AudioEqualizerSettings`，键 `audio.equalizer`（`AudioEQ.settingsKey`）；十段增益、九效果、六预设、两自定义槽全部读写同一模型，内核直接消费该键做 DSP。旧版 `audio.eq.enabled` 仅在首启检测到存在时继承开关，其余取默认；旧 `audio.eq.preamp / gains` 键已作废删除。缓存已用大小与清除按钮接播放内核 `SongCacheStore.shared`（`@ObservedObject`，`usedBytes: Int64`，`clear() async`）。输出设备走系统 `AVRoutePickerView` + `AVAudioSession.currentRoute` 只读展示，无独立切换协议。
 
 ## 8. 已知限制 / 未对齐项
 
 - 未在 macOS / Xcode 编译验证；类型检查、签名与链接需在统一编译环境完成。
-- 均衡器：UI 已落设置持久化，内核直接消费 `audio.eq.*` 键；EQ 调音链路随内核节点生效。
+- 均衡器 UI 已对齐上游：十段推子 / 六预设 / 两自定义槽 / 九效果；调音链路随内核 EQ 节点消费 `audio.equalizer` 键生效。旧 `audio.eq.*` 键已作废，仅保留开关首启迁移。
 - 听歌扫码上报、转码兜底、失败自动跳过、轮洗随机、媒体缓存明细、输出设备手动切换等：Core 契约未覆盖，本外壳未接入。输出设备当前仅提供系统路线选择器与当前路由名只读展示。
 - 视频背景舞台层的拖动 / 双指缩放手势在舞台模块实现；设置页只提供配置与预览滑块。
 - 登录扫码轮询、音源刷新、推荐拉取的网络异常已在页面层兜底；具体重试策略与限流退避归音源 / 播放模块。
