@@ -25,3 +25,10 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "m
 strip = true
 opt-level = 3
 lto = "thin"
+
+# Vendored patch for sysinfo 0.36.1: the upstream apple `open_files` calls
+# macOS-only proc_pidinfo/PROC_PIDLISTFDS/proc_fdinfo unconditionally, which
+# fails to compile for `aarch64-apple-ios`. The patch gates that body behind
+# `target_os = "macos"` and returns None on iOS. See PATCH.md next to the crate.
+[patch.crates-io]
+sysinfo = { path = "../vendor/sysinfo" }

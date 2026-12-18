@@ -21,6 +21,10 @@ struct FoliaPlaybackWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FoliaPlaybackAttributes.self) { context in
             FoliaLockScreenCard(state: context.state, isStale: context.isStale)
+                // iOS 26 SDK：这两个修饰符是 SwiftUI View 修饰符（iOS 16.0+），
+                // 挂在锁屏内容视图上，不再是 ActivityConfiguration 的成员。
+                .activityBackgroundTint(Color.black.opacity(0.12))
+                .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -44,8 +48,6 @@ struct FoliaPlaybackWidget: Widget {
                     .foregroundStyle(.white)
             }
         }
-        .activityBackgroundTint(Color.black.opacity(0.12))
-        .activitySystemActionForegroundColor(.white)
     }
 }
 

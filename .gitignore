@@ -1,5 +1,5 @@
 HANDOVER.md
-Vendor/
+/Vendor/
 out/
 build/
 DerivedData/
@@ -8,6 +8,7 @@ DerivedData/
 *.ipa
 *.log
 __pycache__/
+target/
 *.p12
 *.mobileprovision
 *.cer

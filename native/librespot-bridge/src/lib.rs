@@ -6,7 +6,7 @@
 //! resolution calls through a C ABI.
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int32};
+use std::os::raw::{c_char, c_int};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,13 +27,13 @@ const UPSTREAM_PUBLIC_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /* folia_sp_init return codes (mirrored in folia_spotify.h). */
-const ERR_INVALID_ARG: c_int32 = -1;
-const ERR_CONNECT: c_int32 = -2;
+const ERR_INVALID_ARG: c_int = -1;
+const ERR_CONNECT: c_int = -2;
 #[allow(dead_code)]
-const ERR_RESOLVE: c_int32 = -3;
+const ERR_RESOLVE: c_int = -3;
 #[allow(dead_code)]
-const ERR_TIMEOUT: c_int32 = -4;
-const ERR_INTERNAL: c_int32 = -5;
+const ERR_TIMEOUT: c_int = -4;
+const ERR_INTERNAL: c_int = -5;
 
 struct Bridge {
     runtime: Option<Arc<tokio::runtime::Runtime>>,
@@ -60,8 +60,8 @@ async fn connect_session(token: &str) -> Result<Session, Error> {
     Ok(session)
 }
 
-#[no_mangle]
-pub extern "C" fn folia_sp_init(oauth_token: *const c_char) -> c_int32 {
+#[unsafe(no_mangle)]
+pub extern "C" fn folia_sp_init(oauth_token: *const c_char) -> c_int {
     let token = match unsafe { CStr::from_ptr(oauth_token) }.to_str() {
         Ok(t) if !t.is_empty() => t.to_owned(),
         _ => return ERR_INVALID_ARG,
@@ -96,15 +96,15 @@ pub extern "C" fn folia_sp_init(oauth_token: *const c_char) -> c_int32 {
     0
 }
 
-#[no_mangle]
-pub extern "C" fn folia_sp_resolve(track_id: *const c_char, quality: c_int32) -> *mut c_char {
+#[unsafe(no_mangle)]
+pub extern "C" fn folia_sp_resolve(track_id: *const c_char, quality: c_int) -> *mut c_char {
     let track_id = match unsafe { CStr::from_ptr(track_id) }.to_str() {
         Ok(t) if t.len() == 22 => t.to_owned(),
         _ => return json_error("invalid track id"),
     };
 
     let (runtime, session, token) = match STATE.lock() {
-        Ok(mut guard) => {
+        Ok(guard) => {
             let Some(runtime) = guard.runtime.clone() else {
                 return json_error("not initialized");
             };
@@ -117,15 +117,15 @@ pub extern "C" fn folia_sp_resolve(track_id: *const c_char, quality: c_int32) ->
     };
 
     // First attempt, bounded by the resolve timeout.
-    let result = runtime.block_on(async {
+    let result: Result<String, Error> = runtime.block_on(async {
         tokio::time::timeout(RESOLVE_TIMEOUT, resolve_inner(&session, &track_id, quality))
             .await
-            .map_err(|_| Error::deadline_exceeded("resolve timed out"))
+            .map_err(|_| Error::deadline_exceeded("resolve timed out"))?
     });
 
     // If the session was closed, reconnect once with the stored token and
     // retry a single time (aligns with the upstream audio.cjs reconnect behavior).
-    let result = match result {
+    let result: Result<String, Error> = match result {
         Ok(json) => Ok(json),
         Err(first_error) => {
             if !session.is_invalid() {
@@ -136,23 +136,21 @@ pub extern "C" fn folia_sp_resolve(track_id: *const c_char, quality: c_int32) ->
                 return finish_resolve(Err(first_error));
             };
 
-            let rebuilt = runtime.block_on(connect_session(&token));
-            match rebuilt {
+            match runtime.block_on(connect_session(&token)) {
                 Ok(new_session) => {
                     if let Ok(mut guard) = STATE.lock() {
                         guard.session = Some(new_session.clone());
                     }
-                    runtime
-                        .block_on(async {
-                            tokio::time::timeout(
-                                RESOLVE_TIMEOUT,
-                                resolve_inner(&new_session, &track_id, quality),
-                            )
-                            .await
-                            .map_err(|_| Error::deadline_exceeded("resolve timed out"))
-                        })
+                    runtime.block_on(async {
+                        tokio::time::timeout(
+                            RESOLVE_TIMEOUT,
+                            resolve_inner(&new_session, &track_id, quality),
+                        )
+                        .await
+                        .map_err(|_| Error::deadline_exceeded("resolve timed out"))?
+                    })
                 }
-                Err(_) => Err(first_error),
+                Err(_) => Err::<String, Error>(first_error),
             }
         }
     };
@@ -165,7 +163,7 @@ pub extern "C" fn folia_sp_resolve(track_id: *const c_char, quality: c_int32) ->
 async fn resolve_inner(
     session: &Session,
     track_id: &str,
-    quality: c_int32,
+    quality: c_int,
 ) -> Result<String, Error> {
     let spotify_id = SpotifyId::from_base62(track_id)?;
     let uri = SpotifyUri::Track { id: spotify_id };
@@ -244,7 +242,7 @@ async fn probe_file_size(session: &Session, url: &str) -> Result<u64, Error> {
     Ok(size)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn folia_sp_free(s: *mut c_char) {
     if !s.is_null() {
         // Safety: pointer came from `CString::into_raw`.
@@ -254,7 +252,7 @@ pub extern "C" fn folia_sp_free(s: *mut c_char) {
     }
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn folia_sp_shutdown() {
     if let Ok(mut guard) = STATE.lock() {
         if let Some(session) = guard.session.take() {
