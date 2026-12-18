@@ -41,26 +41,44 @@ enum NeteaseCrypto {
     }
 
     private static func aes128(operation: CCOperation, ecb: Bool, data: Data, key: Data, iv: Data) -> Data? {
-        var options: CCOptions = CCOptions(kCCOptionPKCS7Padding)
-        if ecb { options |= CCOptions(kCCOptionECBMode) }
-        var out = Data(count: data.count + kCCBlockSizeAES128)
-        var outLen = 0
-        let status = data.withUnsafeBytes { bytes in
-            key.withUnsafeBytes { kb in
-                iv.withUnsafeBytes { ib in
-                    CCCryptor(operation,
-                              CCAlgorithm(kCCAlgorithmAES128),
-                              options,
-                              kb.baseAddress, key.count,
-                              ib.baseAddress,
-                              bytes.baseAddress, data.count,
-                              out.withUnsafeMutableBytes { $0.baseAddress },
-                              out.count, &outLen)
-                }
+        var cryptor: CCCryptorRef?
+        let createStatus = key.withUnsafeBytes { kb in
+            iv.withUnsafeBytes { ib in
+                CCCryptorCreateWithMode(
+                    operation,
+                    CCMode(ecb ? kCCModeECB : kCCModeCBC),
+                    CCAlgorithm(kCCAlgorithmAES128),
+                    CCPadding(ccPKCS7Padding),
+                    ib.baseAddress,
+                    kb.baseAddress,
+                    kb.count,
+                    nil,
+                    0,
+                    0,
+                    0,
+                    &cryptor)
             }
         }
-        guard status == kCCSuccess else { return nil }
-        out.removeLast(out.count - outLen)
+        guard createStatus == kCCSuccess, let cryptor else { return nil }
+        defer { CCCryptorRelease(cryptor) }
+
+        var out = Data(count: data.count + kCCBlockSizeAES128)
+        var outLen = 0
+        let updateStatus = data.withUnsafeBytes { bytes in
+            out.withUnsafeMutableBytes { ob in
+                CCCryptorUpdate(cryptor, bytes.baseAddress, data.count,
+                                ob.baseAddress, out.count, &outLen)
+            }
+        }
+        guard updateStatus == kCCSuccess else { return nil }
+
+        var finalLen = 0
+        let finalStatus = out.withUnsafeMutableBytes { ob in
+            CCCryptorFinal(cryptor, ob.baseAddress?.advanced(by: outLen),
+                            out.count - outLen, &finalLen)
+        }
+        guard finalStatus == kCCSuccess else { return nil }
+        out.removeLast(out.count - (outLen + finalLen))
         return out
     }
 
@@ -96,7 +114,7 @@ enum NeteaseCrypto {
         guard let key = rsaPublicKey() else { return nil }
         let plain = Data(plaintext.utf8)
         var error: Unmanaged<CFError>?
-        guard let cipher = SecKeyCreateEncryptedData(key, .PKCS1, plain as CFData, &error) else { return nil }
+        guard let cipher = SecKeyCreateEncryptedData(key, .rsaEncryptionPKCS1, plain as CFData, &error) else { return nil }
         return Data(cipher.reversed()).hexString()
     }
 

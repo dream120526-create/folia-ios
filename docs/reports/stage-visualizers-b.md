@@ -517,3 +517,50 @@
 - 改动文件：`Partita/PartitaRenderer.swift`、`Pendolo/PendoloColorRuns.swift`、`Pendolo/PendoloMotionProfile.swift`；未越界改其他目录。
 - 括号配平：分区 34 个 Swift 文件复扫，`()` / `{}` / `[]` 均配平，仅 `DioramaMoteField.swift` 注释内 `[0,1)` 统计偏差（已核对为注释文本）。
 - 本机仍无法编译运行；本轮修复随 round16 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。
+
+---
+
+## 13. CI 修复记录（ci-fail-17）
+
+本轮 7 错、2 文件，归并为两类：局部变量/参数遮蔽全局 `min`/`max` 后把值当函数调用；`if let`/`guard let` 绑定非可选类型。仅修编译错误，动效参数、编队与擒纵规格 100% 未动；除下列文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 13.1 命中并修复（2 个文件，7 处）
+
+**`Partita/PartitaLayout.swift`（4 处，遮蔽全局 min/max）**
+
+| # | 行 | 错误 | 修复（行为不变） |
+| --- | --- | --- | --- |
+| 1 | 77 | `partitaClamp(_ value: _ min: _ max:)` 形参 `min`/`max` 遮蔽全局函数，`max(min, min(max, value))` 把 Double 当函数调，`cannot call value of non-function type 'Double'`（77:5/77:14） | 改全限定 `Swift.max(Swift.min, Swift.min(Swift.max, value))`，钳进 [min, max] 语义不变 |
+| 2 | 148-151 | 局部 `let max`/`let min` 遮蔽全局函数，`max(min, min(max, ...))` 把 Int 当函数调，`cannot call value of non-function type 'Int'`（151:27/151:36） | 局部改名 `upper`/`lower`，调用改 `Swift.max(lower, Swift.min(upper, ...))`；分块长度计算结果不变 |
+
+**`Partita/PartitaOverlap.swift`（3 处，非可选条件绑定）**
+
+| # | 行 | 错误 | 修复（行为不变） |
+| --- | --- | --- | --- |
+| 3 | 112-113 | `row.wordConfigs[index + 1]` 数组下标返回非可选 `PartitaWordConfig`，`guard let next` 报「conditional binding must have Optional type」 | 改越界守卫：`guard index + 1 < row.wordConfigs.count else { return partitaWordGapRem }`，再取 `next`；末词间距回退默认不变 |
+| 4 | 124-125 | 同上（gapPx 数组） | 改 `guard index + 1 < row.wordConfigs.count else { return 0 }`，越界行间距回退 0 不变 |
+| 5 | 130-132 | `reaches[rowIndex + 1]` 非可选元组 `(topEm: Double, …)`，`if let below` 报错 | 显式可选化：`let below: 元组? = rowIndex + 1 < reaches.count ? reaches[rowIndex + 1] : nil`，`if let below` 分支保留；下一行外边距计算不变 |
+
+### 13.2 全分区同类清查（Partita / Diorama / Pendolo / Stage + Stage 测试）
+
+**遮蔽全局函数 / 值当函数调：**
+- 分区内局部 `let sin`/`let cos`（`PartitaOverlap:27-28`、`PendoloDialProjection:37-38`）仅作值使用，后续算式直接引用局部，未再当函数调用，无同类错误；`let random`（`PartitaLayout:93,130`）是可调用闭包，调用形态正确。
+- 其余 `min(...)`/`max(...)` 调用点（`StageBackgroundView:133`、`DioramaFormation:71`、`PendoloGeometry:89` 等）无同名局部变量/参数遮蔽，全局函数解析正确；`abs`/`floor`/`ceil`/`round` 无同名遮蔽。
+- `PartitaLayout:153` `max(1, min(chunkLength, ...))` 在被遮蔽局部变量的作用域之外，解析到全局，未改动。
+
+**`if let`/`guard let` 绑定非可选：**
+- 分区内全部条件绑定逐一点名核对：字典下标 / 可选链 / `as?` / `UIImage(data:)` / `URL(string:)` / `[safe: index]` / 可选属性 / 弱引用 self 均为可选来源；除 13.1 #3-5 外无对非可选类型的条件绑定。
+- `PartitaLayout:234` `lastRequest` 为元组可选属性；`PendoloColorRuns:19` `runs.last` 可选；`StageCoverImage:27` 入参 `String?`；其余绑定源类型复核通过。
+- Stage 测试：`guard let` 来源全部为可选（`.first`、字典下标、返回可选的 API），无对非可选的条件绑定；无 min/max 遮蔽点。
+
+### 13.3 保留项（warning，非 error，本轮未改）
+
+- `StageStyleTransition.swift:36`：`StageShownLayer<T>` 泛型值非 Sendable（Swift 6 提示性 warning）；改 `T: Sendable` 波及调用点与测试，留待后续轮评估。
+- `StageVideoLayerFrame.swift:11`：`max(...)` 结果未使用 warning。
+- `StageVideoLayerView.swift:65,66,69,70`：主隔离属性在 Sendable 闭包引用、`tracks(withMediaType:)`/`naturalSize` 废弃 API 警告；异步改造会改变加载流程，保留。
+
+### 13.4 自查
+
+- 改动文件：`Partita/PartitaLayout.swift`、`Partita/PartitaOverlap.swift`；未越界改其他目录。
+- 括号配平：分区 34 个 Swift 文件复扫，`()` / `{}` / `[]` 均配平，仅 `DioramaMoteField.swift` 注释内 `[0,1)` 统计偏差（已核对为注释文本）。
+- 本机仍无法编译运行；本轮修复随 round17 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。

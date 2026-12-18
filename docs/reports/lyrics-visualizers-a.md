@@ -358,3 +358,21 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 
 - 自查脚本：`out\sweep-partition.ps1`（临时，gitignore 内）。
 - 边界：未触碰 `Folia/Core/`、Stage、Sources、UI、Theme；未执行 git；本机无 Swift 工具链，以上结论为静态核对，最终以 CI/macOS `xcodebuild` 编译与测试为准。
+
+### 8.4 CI round17（run 50389390129，日志 `out/ci-fail-17.log`）
+
+**本轮修复（4 项，均在 `Visualizers/Shared/ParagraphStructure.swift`）**
+
+| # | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 78 | `missing argument label 'params:' in call`：`splitOversized(current, params)` 第二参数缺标签 | 改为 `splitOversized(current, params: params)`，对齐被调签名 `splitOversized(_ draft:params:)` |
+| 2 | 83 | 同上（循环收尾再次调用） | 同上，改为 `splitOversized(current, params: params)` |
+| 3 | 103 | 同上（递归分支调用） | 改为 `splitOversized(head, params: params)` |
+| 4 | 125 | `cannot convert value of type 'Int' to expected argument type 'Double'`：`segmentCount`（Int）直接参与除法，`max(duration, 1)` 混类型 | 显式 `Double(segmentCount) / max(duration, 1.0)`；分档阈值 2.5 与分类语义不变 |
+
+**同类清扫结论（Lyrics + Visualizers/{Fume,Classic,Cadenza,Shared} + 相关测试）**
+
+- 标签一致性：枚举/静态命名空间下的共享 API（`WordPainter`/`WordGlow`/`WordColoring`/`GlowWordTiming`/`FontStackResolver` 等）全部调用点已逐一核对，首参数按 Swift 规则省略外部标签、其后参数标签齐备；除上述 `splitOversized` 三处外无缺标签调用。
+- Int/Double 混算：全分区除法与 `max/min` 表达式已 grep 复核；`LyricMatchScorer`、`FumeArticleLayout`、`FumeCamera`、`CadenzaPlacements`、`WordGlow`、`WordOverlap` 等均为同型运算或已显式 `Double(...)` 包裹；唯一混类型点即 125 行，已修。
+- 括号配平：`ParagraphStructure.swift` 剥离字符串/注释后 `()/{}/[]` 均 0 差；分区其余文件前轮已过配平核对。
+- 边界：未触碰 `Folia/Core/`、Stage、Sources、UI、Theme；未执行 git；未改动效参数与行为；临时脚本仅在 `out\`。日志中 NeteaseCrypto、Partita 等其他分区错误不在本轮范围。

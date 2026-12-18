@@ -75,12 +75,12 @@ public enum ParagraphStructure {
                 boundary = .timeGap
             } else { boundary = nil }
             if let boundary, !current.lines.isEmpty {
-                drafts.append(contentsOf: splitOversized(current, params))
+                drafts.append(contentsOf: splitOversized(current, params: params))
                 current = ParagraphDraft(lines: [], boundary: boundary)
             }
             current.lines.append(entry)
         }
-        if !current.lines.isEmpty { drafts.append(contentsOf: splitOversized(current, params)) }
+        if !current.lines.isEmpty { drafts.append(contentsOf: splitOversized(current, params: params)) }
         return drafts
     }
 
@@ -100,7 +100,7 @@ public enum ParagraphStructure {
             let rawSplit = valid.sorted { $0.gap > $1.gap }.first?.splitIndex ?? min(4, remaining.count - 1)
             let splitIndex = max(1, rawSplit)
             let head = ParagraphDraft(lines: Array(remaining.prefix(splitIndex)), boundary: boundary)
-            output.append(contentsOf: params.recursiveSplit ? splitOversized(head, params) : [head])
+            output.append(contentsOf: params.recursiveSplit ? splitOversized(head, params: params) : [head])
             remaining = Array(remaining.dropFirst(splitIndex))
             boundary = output.last!.lines.count >= params.maxLines ? .lineCap : .durationCap
         }
@@ -122,7 +122,7 @@ public enum ParagraphStructure {
             sum + (item.line.fullText.range(of: "[!?！？…]", options: .regularExpression) != nil ? 1 : 0)
         }
         if duration <= 3.5 || segmentCount <= 3 { return .breath }
-        if punctuationCount >= 2 || segmentCount / max(duration, 1) > 2.5 { return .lift }
+        if punctuationCount >= 2 || Double(segmentCount) / max(duration, 1.0) > 2.5 { return .lift }
         return .verse
     }
 

@@ -333,3 +333,20 @@
 - 本轮未改 `Folia/Core/`；未触碰 `native/librespot-bridge/`、`Vendor/SpotifyBridge/`；未执行 git 操作；临时脚本仅写 `out/`。
 - 日志中分区外既有错误（`Shared/SourceCrypto.swift` 操作符/压缩/指针、`Playback/SpotifyResourceLoaderDelegate.swift` 可抛函数未标 `try`）按范围约束未动。
 - 本机仍无 Swift 工具链，本轮清扫改动待下一次 CI macOS runner 编译确认；CommonCrypto/WebKit 符号以编译期头文件为准，若 CI 报差异再按编译错误微调。
+
+### 6.6 Netease（round17，`NeteaseCrypto.swift`）
+
+> 来源：`out/ci-fail-17.log`（run 50389390129，Release-iphoneos，Xcode 26.3）。本批仅修分区内两条编译错误；weapi/eapi 加解密口径与 RSA 用途不变，未改协议语义。
+
+| 位置 | 错误 | 修复 |
+| --- | --- | --- |
+| `NeteaseCrypto.swift:51:21` | `cannot find 'CCCryptor' in scope` | 一行式 `CCCryptor` 在当前 Swift CommonCrypto overlay 不可调用；改为与 `SpotifyAudio.swift` 同款流式 API：`CCCryptorCreateWithMode`（CBC/ECB 模式按 `ecb` 切换，`ccPKCS7Padding`，iv/key/keyLength 位置对齐 12 参签名）→ `CCCryptorUpdate` → `CCCryptorFinal` → `defer CCCryptorRelease`；输出缓冲 `data.count + kCCBlockSizeAES128`，末尾按 `outLen + finalLen` 裁剪。AES-128-CBC/ECB 算法与填充口径不变。 |
+| `NeteaseCrypto.swift:99:60` | `type 'SecKeyAlgorithm' has no member 'PKCS1'` | 该调用为 RSA **加密** weapi 会话密钥（encSecKey），非签名；算法成员改为 `.rsaEncryptionPKCS1`（PKCS#1 v1.5 加密）。未改用 `rsaSignatureMessagePKCS1SHA256` 类签名算法。 |
+
+**同类清扫与自查**
+
+- 全分区 grep `CCCryptor(`/`CCCryptorRef`/`CCCrypt`/`PKCS1`/`SecKeyCreateEncryptedData`/`SecKeyCreateSignature`：除 `SpotifyAudio.swift` 既有的 createWithMode/Update/Release 流式用法外，无其它一行式 `CCCryptor`、无其它 `.PKCS1`、无签名用途的 SecKey 调用。
+- import 完整性：`NeteaseCrypto.swift` 已 `import CommonCrypto` + `import Security`；`BodianCrypto.swift`/`SpotifyPKCE.swift`/`SpotifyAudio.swift` 各自 `import CommonCrypto`；分区内无缺框架导入。
+- `out/balance.py` 复查五音源 23 个源文件，paren/brace/bracket 差值全为 0。
+- 日志中 `CC_MD5` 的 iOS 13 弃用为告警（weapi/eapi 协议强制 MD5，不改算法）；分区外既有错误（`Shared/SourceCrypto.swift`、`Playback/SpotifyResourceLoaderDelegate.swift`）按范围约束未动。
+- 未改 `Folia/Core/`；未执行 git；未触碰 `native/librespot-bridge/`、`Vendor/SpotifyBridge/`；临时脚本仅写 `out/`。本机仍无 Swift 工具链，改动待下一次 CI macOS runner 编译确认。

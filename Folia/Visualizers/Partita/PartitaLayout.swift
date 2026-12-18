@@ -74,7 +74,7 @@ func partitaIsRTL(_ text: String) -> Bool {
 }
 
 private func partitaClamp(_ value: Double, _ min: Double, _ max: Double) -> Double {
-    max(min, min(max, value))
+    Swift.max(Swift.min, Swift.min(Swift.max, value))
 }
 
 // MARK: - 词级随机偏移（上游 buildPartitaWordConfigs，partitaLayout.ts:97-125）
@@ -145,10 +145,10 @@ public func buildPartitaSequentialLayout(line: LyricLine, theme: Theme,
         if isLastChunk {
             chunkLength = remainingUnits
         } else {
-            let max = Int(Foundation.ceil(avg * 1.5))
-            let min = 1
+            let upper = Int(Foundation.ceil(avg * 1.5))
+            let lower = 1
             let randVal = random()
-            chunkLength = max(min, min(max, Int(Foundation.round(avg + (randVal - 0.5) * avg))))
+            chunkLength = Swift.max(lower, Swift.min(upper, Int(Foundation.round(avg + (randVal - 0.5) * avg))))
         }
         chunkLength = max(1, min(chunkLength, remainingUnits - (remainingChunks - 1)))
         chunks.append(Array(layoutUnits[unitIndex..<(unitIndex + chunkLength)]))

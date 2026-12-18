@@ -109,8 +109,8 @@ public func getPartitaOverlapSpacing(rows: [PartitaOverlapRow]) -> [PartitaRowSp
     return rows.enumerated().map { rowIndex, row in
         let direction = row.rtl ? "rtl" : "ltr"
         let wordGapEm: [Double] = row.wordConfigs.enumerated().map { index, wordConfig in
+            guard index + 1 < row.wordConfigs.count else { return partitaWordGapRem }
             let next = row.wordConfigs[index + 1]
-            guard let next else { return partitaWordGapRem }
             let gapEm = getGlowWordPairGap(
                 firstWidth: row.widthsEm[index], firstPose: PartitaGlowPose(
                     scale: wordConfig.scale, rotate: wordConfig.rotate, passedRotate: wordConfig.passedRotate),
@@ -121,13 +121,14 @@ public func getPartitaOverlapSpacing(rows: [PartitaOverlapRow]) -> [PartitaRowSp
             return gapEm + breathEm
         }
         let gapPx: [Double] = row.wordConfigs.enumerated().map { index, wordConfig in
+            guard index + 1 < row.wordConfigs.count else { return 0 }
             let next = row.wordConfigs[index + 1]
-            guard let next else { return 0 }
             return row.rtl ? next.x - wordConfig.x : wordConfig.x - next.x
         }
 
         let reach = reaches[rowIndex]
-        let below = reaches[rowIndex + 1]
+        let below: (topEm: Double, bottomEm: Double, topPx: Double, bottomPx: Double)?
+            = rowIndex + 1 < reaches.count ? reaches[rowIndex + 1] : nil
         let marginBottomEm: Double
         if let below {
             let needed = reach.bottomEm + below.topEm + breathEm - 2 * chunkPaddingYRem
