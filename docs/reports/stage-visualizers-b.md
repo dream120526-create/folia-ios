@@ -564,3 +564,33 @@
 - 改动文件：`Partita/PartitaLayout.swift`、`Partita/PartitaOverlap.swift`；未越界改其他目录。
 - 括号配平：分区 34 个 Swift 文件复扫，`()` / `{}` / `[]` 均配平，仅 `DioramaMoteField.swift` 注释内 `[0,1)` 统计偏差（已核对为注释文本）。
 - 本机仍无法编译运行；本轮修复随 round17 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。
+
+---
+
+## 14. CI 修复记录（ci-fail-18，纠正 §13 一处修法）
+
+round17 对 `PartitaLayout.swift:77` 的遮蔽修复有误：把函数引用 `Swift.min`/`Swift.max`（未跟括号实参）当值传入，CI 报 `generic parameter 'T' could not be inferred`（77:21 / 77:42）。本轮按正确口径重做；动效参数、钳位语义 100% 不变，除该文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 14.1 命中并修复（1 个文件，2 处报错）
+
+**`Partita/PartitaLayout.swift` — `partitaClamp` 形参遮蔽全局函数**
+
+| 项 | 内容 |
+| --- | --- |
+| 报错 | `:77:21`、`:77:42` `generic parameter 'T' could not be inferred` |
+| 错误修法（§13.1 #1） | 函数体写成 `Swift.max(Swift.min, Swift.min(Swift.max, value))`——`Swift.min`/`Swift.max` 是函数引用，未跟实参括号，无法推断泛型 T |
+| 正确修法 | 形参 `min`/`max` 改名 `lower`/`upper`（与本文件 :148-151 同口径），函数体改为 `Swift.max(lower, Swift.min(upper, value))`，接收方拿到的都是 Double 值 |
+| 签名 | `private func partitaClamp(_ value: Double, _ lower: Double, _ upper: Double) -> Double` |
+| 调用点 | 全仓 grep `partitaClamp` 仅命中定义行（私有函数、当前无调用点）；无可选标签 `min:`/`max:` 的调用点需要同步 |
+
+### 14.2 全分区同类清查（函数引用当值传）
+
+- 分区内 `Swift.min`/`Swift.max` 全部使用点逐一核对：`ClassicRenderer:70`、`Shared/FontStack:48`、`Shared/SharedMath:11`、`Shared/SubtitleFontSizes:22`、`PartitaLayout:77`、`PartitaLayout:151`——每一处 `Swift.min`/`Swift.max` 后均跟括号实参，实参为局部 Double/Int 变量或字面量，不存在函数引用当值传。
+- `Foundation.sin`/`cos`/`floor`/`ceil`/`round`/`pow`/`abs` 全部为带括号调用；`PartitaOverlap:27-28` 局部 `let cos`/`let sin` 是值绑定，后续算式未再以函数形式调用。
+- 未发现闭包/函数引用直接传入 `map`/`reduce` 等高阶函数导致同类泛型推断失败的形态。
+
+### 14.3 自查
+
+- 改动文件：`Partita/PartitaLayout.swift:76-78`；未越界改其他目录。
+- 括号配平：`PartitaLayout.swift` 复扫 `()`=111/111、`{}`=41/41、`[]`=24/24，配平。
+- 本机仍无法编译运行；本轮纠正随 round18 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。

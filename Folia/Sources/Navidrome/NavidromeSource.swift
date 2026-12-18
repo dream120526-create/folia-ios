@@ -36,9 +36,11 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
     // MARK: auth@1
 
     public func login(username: String, password: String, serverURL: String?) async throws -> UserAccount {
-        guard let url = (serverURL ?? "").trimmingCharacters(in: .slashes).isEmpty == false ? serverURL : nil else {
+        let trimmed = (serverURL ?? "").trimmingCharacters(in: .slashes)
+        guard !trimmed.isEmpty else {
             throw SourceError(.notConfigured, "缺少 Navidrome 服务器地址")
         }
+        let url = trimmed
         let config = NavidromeClient.Config(serverURL: url, username: username, password: password)
         do {
             _ = try await client.getUser(config: config)
@@ -66,8 +68,8 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
         )
         let songs = SourceJSON.array(result["song"]).compactMap { mapSong(SourceJSON.dict($0), config: config) }
         let albums = SourceJSON.array(result["album"]).compactMap { mapAlbumRef(SourceJSON.dict($0), config: config) }
-        let artists = SourceJSON.array(result["artist"]).compactMap {
-            let d = SourceJSON.dict($0)
+        let artists = SourceJSON.array(result["artist"]).compactMap { (item: Any) -> ArtistRef? in
+            let d = SourceJSON.dict(item)
             guard let name = SourceJSON.string(d["name"]) else { return nil }
             return ArtistRef(id: SourceJSON.string(d["id"]) ?? name, name: name)
         }
@@ -143,7 +145,7 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
     public func userPlaylists() async throws -> [PlaylistSummary] {
         guard let config else { return [] }
         let lists = try await client.playlists(config: config)
-        return lists.compactMap { dict in
+        return lists.compactMap { (dict: [String: Any]) -> PlaylistSummary? in
             guard let id = SourceJSON.string(dict["id"]) else { return nil }
             return PlaylistSummary(
                 source: self.id, id: id, name: SourceJSON.string(dict["name"]) ?? id,

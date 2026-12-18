@@ -73,8 +73,8 @@ func partitaIsRTL(_ text: String) -> Bool {
     return false
 }
 
-private func partitaClamp(_ value: Double, _ min: Double, _ max: Double) -> Double {
-    Swift.max(Swift.min, Swift.min(Swift.max, value))
+private func partitaClamp(_ value: Double, _ lower: Double, _ upper: Double) -> Double {
+    Swift.max(lower, Swift.min(upper, value))
 }
 
 // MARK: - 词级随机偏移（上游 buildPartitaWordConfigs，partitaLayout.ts:97-125）

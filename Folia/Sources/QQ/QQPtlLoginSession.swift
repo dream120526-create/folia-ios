@@ -286,7 +286,7 @@ public final class QQPtlLoginSession: QRLoginSession, @unchecked Sendable {
         let pattern = "'((?:[^'\\\\]|\\\\.)*)'"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let range = NSRange(body.startIndex..., in: body)
-        return regex.matches(in: body, range: range).compactMap { match in
+        return regex.matches(in: body, range: range).compactMap { (match: NSTextCheckingResult) -> String? in
             guard let r = Range(match.range(at: 1), in: body) else { return nil }
             return unescape(String(body[r]))
         }

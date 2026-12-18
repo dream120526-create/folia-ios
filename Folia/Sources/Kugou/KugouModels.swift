@@ -101,7 +101,7 @@ enum KugouModels {
         let d = SourceJSON.dict(raw)
         let singers = valueOf(d, "Singers", "singers", "singerinfo", "authors", "artists")
         if let arr = singers as? [Any] {
-            return arr.enumerated().compactMap { index, artist in
+            return arr.enumerated().compactMap { (index: Int, artist: Any) -> ArtistRef? in
                 let base = SourceJSON.dict(artist)
                 let authorId = valueOf(base, "author_id", "authorId") ?? valueOf(base, "id")
                 let idText = authorId.map { String(describing: $0) } ?? ""

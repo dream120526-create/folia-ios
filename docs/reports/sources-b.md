@@ -350,3 +350,18 @@
 - `out/balance.py` 复查五音源 23 个源文件，paren/brace/bracket 差值全为 0。
 - 日志中 `CC_MD5` 的 iOS 13 弃用为告警（weapi/eapi 协议强制 MD5，不改算法）；分区外既有错误（`Shared/SourceCrypto.swift`、`Playback/SpotifyResourceLoaderDelegate.swift`）按范围约束未动。
 - 未改 `Folia/Core/`；未执行 git；未触碰 `native/librespot-bridge/`、`Vendor/SpotifyBridge/`；临时脚本仅写 `out/`。本机仍无 Swift 工具链，改动待下一次 CI macOS runner 编译确认。
+
+### 6.7 Netease（round18，`NeteaseCrypto.swift`）
+
+> 来源：`out/ci-fail-18.log`（run 50392259251，Release-iphoneos，Xcode 26.3）。本批仅修分区内一条编译错误；encSecKey 字节反转 + hex 口径不变。
+
+| 位置 | 错误 | 修复 |
+| --- | --- | --- |
+| `NeteaseCrypto.swift:118:28` | `value of type 'CFData' has no member 'reversed'` | `SecKeyCreateEncryptedData` 返回值为 `CFData`，先桥接到 Swift 值类型 `let cipherData = cipher as Data`，再 `cipherData.reversed()` 构造 `Data` 后输出 hex；未在 CFData 上直接调用 Swift 集合方法。 |
+
+**同类清扫与自查**
+
+- 全分区 grep `CFData`/`CFString`/`CFArray`/`CFDictionary`/`SecKey`/`Data(referencing:)`：仅 `NeteaseCrypto.swift` 涉及 Security 框架；`spki as CFData`、`… as CFDictionary`、`plain as CFData` 均为 C API 入参类型桥接（正确用法，未动）；返回值处理仅此一处混用。Bodian/YTM/Spotify/AppleMusic 五个音源目录无 SecKey/CFData 调用点。
+- `out/balance.py` 复查该文件 paren/brace/bracket 差值为 0。
+- 日志中 `CC_MD5` iOS 13 弃用为告警（协议强制 MD5，未改算法）；分区外既有错误（NavidromeSource、PartitaLayout、`Shared/SourceCrypto.swift`、`Playback/SpotifyResourceLoaderDelegate.swift`）按范围约束未动。
+- 未改 `Folia/Core/`；未执行 git；临时脚本仅写 `out/`。本机仍无 Swift 工具链，改动待下一次 CI macOS runner 编译确认。

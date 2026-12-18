@@ -77,7 +77,7 @@ enum QQModels {
 
     private static func normalizeArtists(_ item: [String: Any]) -> [ArtistRef] {
         guard let singers = pick(item, "singer", "singers", "artists") as? [Any] else { return [] }
-        return singers.compactMap { singer in
+        return singers.compactMap { (singer: Any) -> ArtistRef? in
             let d = SourceJSON.dict(singer)
             let mid = text(pick(d, "mid", "singermid", "singerMID", "singerMid"))
             let name = text(pick(d, "name", "title", "singername"))

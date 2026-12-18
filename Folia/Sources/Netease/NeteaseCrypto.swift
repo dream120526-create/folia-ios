@@ -115,7 +115,8 @@ enum NeteaseCrypto {
         let plain = Data(plaintext.utf8)
         var error: Unmanaged<CFError>?
         guard let cipher = SecKeyCreateEncryptedData(key, .rsaEncryptionPKCS1, plain as CFData, &error) else { return nil }
-        return Data(cipher.reversed()).hexString()
+        let cipherData = cipher as Data
+        return Data(cipherData.reversed()).hexString()
     }
 
     // MARK: weapi / eapi 打包

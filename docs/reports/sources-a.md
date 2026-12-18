@@ -272,6 +272,18 @@
   - `inflateEnd(strm)` / `deflateEnd(strm)` 单参，在 `defer` 内收尾。
 - 解压双路径与语义不变；本轮未改 `project.yml`。
 
+### 4.18 CI round18 修复记录：双重可选解包与闭包返回类型标注
+- **双重可选 / `trimmingCharacters` 失败**：`NavidromeSource.login` 原 `guard let url = (serverURL ?? "").trimmingCharacters(in: .slashes).isEmpty == false ? serverURL : nil`，三元叠加双重可选，`trimmingCharacters` 与 `.slashes` 上下文推断失败（:39:43 / :39:67）。改为先取 `trimmed = (serverURL ?? "").trimmingCharacters(in: .slashes)`，`guard !trimmed.isEmpty` 后使用 `trimmed`，消除可选链叠加。
+- **闭包返回类型推断失败（模式 C）**：`NavidromeSource.search` 艺术家 `compactMap` 多语句闭包推断不出 `ElementOfResult`（:69:58）。全分区同类多语句 `compactMap`/`flatMap` 闭包逐一补显式参数/返回类型标注：
+  - `NavidromeSource.search`：`{ (item: Any) -> ArtistRef? in }`
+  - `NavidromeSource.playlists`：`{ (dict: [String: Any]) -> PlaylistSummary? in }`
+  - `KugouModels.artists`：`{ (index: Int, artist: Any) -> ArtistRef? in }`
+  - `QQModels.normalizeArtists`：`{ (singer: Any) -> ArtistRef? in }`
+  - `QQPtlLoginSession` 歌词键解析：`{ (match: NSTextCheckingResult) -> String? in }`
+  - 已标注的 `KugouSource.login` 条目、`QQSource.addSongs` 条目保持原样；单表达式 `compactMap`（返回类型由 mapSong/mapAlbumRef 推断）未动。
+- **全分区核查**：Local / NavidromeClient / Kugou / QQ 目录无其它双重可选 `??` 叠加点；`serverURL` 在 Client 侧为非可选 `String`，`trimmingCharacters` 用法成立。
+- 行为与加解密语义不变；本轮未改 `project.yml`。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。
