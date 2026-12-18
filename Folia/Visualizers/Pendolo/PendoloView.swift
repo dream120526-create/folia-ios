@@ -189,8 +189,8 @@ public final class PendoloStageView: UIView {
         coverLayer?.setAffineTransform(tuning.mirrorLayout
             ? CGAffineTransform(scaleX: -1, y: 1) : .identity)
 
-        let side = tuning.mirrorLayout ? -1 : 1
-        let bx = center.x + side * baseRadius * 0.2
+        let side: Double = tuning.mirrorLayout ? -1 : 1
+        let bx = center.x + CGFloat(side * baseRadius * 0.2)
         let by = center.y - baseRadius * 0.75
         let br = baseRadius * 0.28
         balanceGearLayer?.isHidden = tuning.showGearDecor == .none

@@ -262,6 +262,16 @@
 - **双路径与语义不变**：先 `windowBits=15` 解 zlib 流，失败回退 `-15` 裸 deflate；无进展返回 nil 防死循环；加解密/解压行为未改。
 - 本轮未改 `project.yml`；范围内无 `inflateInit_` / `deflateInit_` 旧版符号调用。
 
+### 4.17 CI round15 修复记录：libz `inflate` 补 flush 实参
+- **报错**：`SourceCrypto.swift:116:80` missing argument for parameter #2。本地方法改名避让后解析到 libz C `inflate`，其签名为 `inflate(_ strm: UnsafeMutablePointer<z_stream>!, _ flush: Int32)` 两参，循环内调用漏 flush。
+- **处理**：`inflate($0)` 改为 `inflate($0, Z_NO_FLUSH)`（解压循环用 `Z_NO_FLUSH`；压缩侧 `deflate($0, Z_FINISH)` 已正确，未动）。
+- **全分区 zlib C 调用点复核**（含 `SourcesACryptoTests` 压缩辅助）：
+  - `inflateInit2_(sp, windowBits, zlibVersion(), Int32(MemoryLayout<z_stream>.size))` 四参齐全；
+  - `deflateInit2_` 八参齐全；
+  - `inflate(strm, Z_NO_FLUSH)` / `deflate(strm, Z_FINISH)` 两参形态正确；
+  - `inflateEnd(strm)` / `deflateEnd(strm)` 单参，在 `defer` 内收尾。
+- 解压双路径与语义不变；本轮未改 `project.yml`。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。

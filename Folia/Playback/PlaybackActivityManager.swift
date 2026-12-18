@@ -5,7 +5,7 @@ import ActivityKit
 // 红线（指南 §6）：ContentState 全字段 Codable+Hashable；新字段可选带默认值；
 // request 只在前台调用；数据全走 ContentState，不依赖 App Group；背景 tint 不用 clear。
 
-@available(iOS 16.1, *)
+@available(iOS 16.2, *)
 final class PlaybackActivityManager {
 
     private var activity: Activity<FoliaPlaybackAttributes>?
@@ -42,13 +42,7 @@ final class PlaybackActivityManager {
     func stop() {
         guard let activity else { return }
         let policy = ActivityUIDismissalPolicy.immediate
-        Task {
-            if #available(iOS 16.2, *) {
-                await activity.end(nil, dismissalPolicy: policy)
-            } else {
-                await activity.end(using: nil, dismissalPolicy: policy)
-            }
-        }
+        Task { await activity.end(nil, dismissalPolicy: policy) }
         self.activity = nil
         self.currentSongUid = nil
     }

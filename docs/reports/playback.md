@@ -94,7 +94,7 @@
 ### 3.5 Live Activity 合规（指南 §6）
 - `ContentState` 全字段 Codable+Hashable（`Shared/FoliaActivityAttributes.swift`，只读未改）；后续新增字段一律可选带默认值。
 - `request` 仅在前台由引擎触发；数据全走 ContentState，不依赖 App Group；背景 tint 用 `Color.black.opacity(0.12)`，未用 clear；胶囊内只用 SF Symbol，不放产品图。
-- API：`Activity.request(attributes:content:pushType:)`，`ActivityContent(state:staleDate:relevanceScore:)`（`staleDate: nil, relevanceScore: 0.0`）；`activity.update(_:)`；`end(_:dismissalPolicy:)` 仅 16.2+，16.1 回退 `end(using:dismissalPolicy:)`。ActivityKit 能力 iOS 16.1+，代码以 `@available(iOS 16.1, *)` 与 `#available` 门禁。
+- API：`Activity.request(attributes:content:pushType:)`，`ActivityContent(state:staleDate:relevanceScore:)`（`staleDate: nil, relevanceScore: 0.0`）；`activity.update(_:)`；`end(_:dismissalPolicy:)`。这些新签名在 iOS 26 SDK 均为 16.2+，`PlaybackActivityManager` 整体 `@available(iOS 16.2, *)` 并以 `#available` 门禁；16.1 设备不启用 Live Activity（功能降级）。引擎侧用 `AnyObject?` 类型擦除持有，避免存储属性标 `@available`。
 - 依据：https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities
 
 ### 3.6 频段划分与节拍语义
@@ -248,4 +248,19 @@
 - `Activity.request` / `activity.update` / `activity.end` / `ActivityContent` / `ActivityUIDismissalPolicy` 仅出现在 `PlaybackActivityManager.swift`（类已 `@available(iOS 16.1, *)`）与 `PlaybackEngine.swift`（属性标注 + 使用点 `#available` 门禁）。
 - `FoliaWidgetBundle.swift`：无 request/end/update 调用；`ActivityConfiguration`、DynamicIsland 各视图均已标 `@available(iOS 16.1, *)`，`isStale` 有 16.2 守卫（round13 已核）。
 - 测试目录无 `PlaybackActivityManager` / ActivityKit 类型引用。
+- 配平自查通过；分区外 `PendoloView`/`SourceCrypto`/`ZipArchive`/`QQ/*` 报错未触碰；未执行 git 操作。
+
+### round15（run 50384506196）— 模式 N 修订 + 新模式 Q（存储属性禁 @available）
+
+**5 处报错修复**：
+1. `PlaybackActivityManager.swift:25` `request(attributes:content:pushType:)` 与 `:27`、`:58` `ActivityContent`、`:58` `update` 在 iOS 26 SDK 全部仅 16.2+；整个 `PlaybackActivityManager` 类标注改为 `@available(iOS 16.2, *)`，类内统一用新签名（`staleDate: nil, relevanceScore: 0.0`），**放弃 16.1 旧签名回退路径**——16.1 设备不启用 Live Activity/灵动岛，功能降级可接受。
+2. `PlaybackActivityManager.swift` `stop()`：删除 round14 加的 16.1 回退分支，直接 `activity.end(nil, dismissalPolicy: .immediate)`。
+3. `PlaybackEngine.swift:78` 存储属性禁标 `@available`（报错：stored properties cannot be marked potentially unavailable）；改为类型擦除持有 `private var activityManager: AnyObject?`。
+4. 引擎初始化点 `:108`：门禁改为 `if #available(iOS 16.2, *)`，构造 `PlaybackActivityManager()` 赋给 `activityManager`。
+5. 引擎使用点 `:749`：门禁改为 16.2，`(activityManager as? PlaybackActivityManager)?.startOrUpdate(song:snapshot:)` 条件转换后调用。
+
+**Q 模式同类清查**：全分区 grep `@available` 存储属性——`Folia/Playback/` 仅此一处（已改）；`FoliaWidget/` 的 `@available` 全部挂在 struct/class/enum/func 上，非存储属性；播放相关测试无 `@available` 与 `PlaybackActivityManager` 引用。无其余同类问题。
+
+**N 修订结论**：ActivityKit 新签名（`request`/`ActivityContent`/`update`/`end(_:dismissalPolicy:)`）按 16.2 门禁；`FoliaWidgetBundle.swift` 的 `ActivityConfiguration`/DynamicIsland 维持 16.1 标注，本轮日志无 widget 报错，未改。
+
 - 配平自查通过；分区外 `PendoloView`/`SourceCrypto`/`ZipArchive`/`QQ/*` 报错未触碰；未执行 git 操作。

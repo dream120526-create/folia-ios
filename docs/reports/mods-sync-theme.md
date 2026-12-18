@@ -436,3 +436,26 @@
 - `Folia/Sources/Shared/SourceCrypto.swift` 生产实现已为 `withUnsafeMutableBytes` 口径，无需改动。
 - 日志其余失败（`StageVideoLayerView`、`PendoloView` 等 Visualizers/Stage、Lyrics、UI、Sources）均在分区外，不在本轮范围。
 
+---
+
+## 12. CI 修复记录（round15，run 50384506196，日志 `out/ci-fail-15.log`）
+
+### 12.1 分区内编译错误（1 条，行为不变，仅修编译）
+
+| 文件 | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| `Folia/Mods/ZipArchive.swift` | 141:103 | `'nil' is not compatible with closure result type 'Data'`：`srcBytes.withUnsafeBytes { srcRaw in ... }` 闭包内多处 `return nil`，结果类型被 `return out`（`Data`）推断为非可选 `Data`，nil 分支冲突（模式 M：闭包结果类型未标注可选） | 闭包显式标注结果类型 `{ srcRaw -> Data? in ... }`，与音源 `SourceCrypto.inflate:105` 同口径；外层 `let output: Data?` 判空逻辑不变 |
+
+### 12.2 同类模式全分区清扫（模式 M：withUnsafe* 闭包 nil 返回 / 结果类型标注）
+
+- **`Folia/Mods/ZipArchive.swift`**：`readU16`/`readU32` 闭包返回标量 `UInt16`/`UInt32`，无 nil 分支；`withUnsafeMutablePointer(to:)` 闭包返回 `Int32`/`Int32!`，无结果类型冲突；已修主闭包标注。
+- **`FoliaTests/ZipTestBuilder.swift`**：`src.withUnsafeBytes { srcRaw in ... }` 闭包返回 `Void`（`return` 无值），无 nil 结果类型冲突；`dst.withUnsafeMutableBytes` 闭包返回 `UnsafeMutableRawPointer?`，`guard let` 取基址，类型匹配；无需改动。
+- **`Folia/Mods/FFmpegBridge.swift`**：无 `withUnsafe*` 闭包（C 调用经 `&` inout 传参），已查无。
+- **`Folia/Sync/`、`Folia/Theme/`**：无 `withUnsafe*` 闭包；方法内 `return nil` 均为显式可选返回类型（`[String: Any]?`/`UIImage?`/`DualTheme?` 等），非闭包结果推断问题，已查无。
+- **配平自查**：`ZipArchive.swift`、`ZipTestBuilder.swift` 剥离字符串/注释后 paren/brace/bracket 差值均为 0（`out/balance.py`、`out/check_paren.py`）。
+
+### 12.3 备注
+
+- `ZipArchive.swift:65` 未使用局部值 `crc` 为编译告警（非错误），解析器不校验 CRC，本轮未改动，留待后续轮处理。
+- 分区外同模式（`SourcesACryptoTests.swift:89` 不可变基址赋值）延续 §11.3，未越界修改；其余日志失败均在分区外。
+

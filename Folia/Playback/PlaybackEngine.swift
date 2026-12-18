@@ -75,8 +75,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
     private let session = PlaybackSession()
     private let remoteControls = PlaybackRemoteControls()
     private var analysis: AudioAnalysisProvider?
-    @available(iOS 16.1, *)
-    private var activity: PlaybackActivityManager?
+    private var activityManager: AnyObject?
 
     private var positionTimer: Timer?
     private var crossfadeTimer: Timer?
@@ -105,8 +104,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         session.configure()
         bindSession()
         installRemoteControls()
-        if #available(iOS 16.1, *) {
-            activity = PlaybackActivityManager()
+        if #available(iOS 16.2, *) {
+            activityManager = PlaybackActivityManager()
         }
         AppEnvironment.shared.settings.changePublisher
             .filter { $0 == AppSettings.sleepTimerMinutes.name }
@@ -746,8 +745,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         )
         snapshotSubject.send(snapshot)
         remoteControls.updateNowPlaying(snapshot: snapshot, rate: _rate, artwork: nil)
-        if #available(iOS 16.1, *), let song = currentSong {
-            activity?.startOrUpdate(song: song, snapshot: snapshot)
+        if #available(iOS 16.2, *), let song = currentSong {
+            (activityManager as? PlaybackActivityManager)?.startOrUpdate(song: song, snapshot: snapshot)
         }
     }
 

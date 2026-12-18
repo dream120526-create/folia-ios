@@ -137,7 +137,7 @@ enum ZipArchive {
         defer { _ = withUnsafeMutablePointer(to: &stream) { inflateEnd($0) } }
 
         let srcBytes = [UInt8](raw)
-        let output: Data? = srcBytes.withUnsafeBytes { srcRaw in
+        let output: Data? = srcBytes.withUnsafeBytes { srcRaw -> Data? in
             guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: Bytef.self) else { return nil }
             stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcBase)
             stream.avail_in = uInt(srcBytes.count)

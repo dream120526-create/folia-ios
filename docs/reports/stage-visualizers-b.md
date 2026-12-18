@@ -413,3 +413,46 @@
 - `PendoloView.swift` 括号/花括号/方括号配平：`()=202/202 {}=57/57 []=22/22`；分区 34 个 Swift 文件复扫，仅 `DioramaMoteField.swift` 注释内 `[0,1)` 统计偏差（已核对为注释文本）。
 - 测试目录 Stage 测试复核：`Color(css:)` 仅出现在 `CoreModelTests.swift:41-45` 字符串字面量入参，类型正确；无 `UIColor(css:)` 错配调用。
 - 本机仍无法编译运行；本轮修复随 round14 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。
+
+---
+
+## 11. CI 修复记录（ci-fail-15，模式 L）
+
+新模式 L：Int / Double / CGFloat 混算与参数类型转换。仅修编译错误，动效参数、13 镜头编队、擒纵齿数（24 齿/15 秒轮）、刚度/阻尼等规格 100% 未动；除下列文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 11.1 命中并修复（3 个文件，5 处）
+
+| # | 文件:行 | 错误 | 修复（行为不变） |
+| --- | --- | --- | --- |
+| 1 | `Pendolo/PendoloView.swift:192-193` | `side = mirrorLayout ? -1 : 1` 推断为 Int，参与 `side * baseRadius * 0.2` 后传入 Double/CGFloat 参数，`cannot convert Int to Double` | 显式标注 `let side: Double = ...`；乘积整体 `CGFloat(side * baseRadius * 0.2)` 后赋给 `center.x`，几何位置与镜像方向不变 |
+| 2 | `Pendolo/PendoloGeometry.swift:51` | `max(0, min(count - 1, floor(...)))` 混合 Int 计数与 Double 浮点，泛型 `min/max` 类型不一致 | `floor(...)` 结果包 `Int(...)`，`centerRef` 保持 Int；后续 `windowStart/windowEnd` 区间、比较、步长均按 Int 计算，窗口行数语义不变 |
+| 3 | `Pendolo/PendoloGeometry.swift:62,70` | `(prevH + curH + 24) / (2 * baseRadius)`：整数字面量与 Double 算式混写，整数侧无 Double 上下文推断 | 字面量改 `24.0` / `2.0`，两侧均为 Double；行距计算结果不变 |
+
+### 11.2 全分区同类清查（Partita / Diorama / Pendolo / Stage + Stage 测试）
+
+**Int 变量/常量参与 Double 算式：**
+- 已逐文件核对，除 11.1 外，其余 Int 变量均只在 Int 语境（下标、循环区间、计数、哈希、`perCluster` 整数除法、`moteBuffer[i * 3]` 索引）使用；进入 Double 算式前均有 `Double(...)` / `Float(...)` 显式转换。
+- 擒纵周期与齿轮步进：`PendoloClockworkMotion.swift` 内 `secondTeeth`/`transTeeth`（15/24）参与角度处均已 `Double(secondTeeth)` / `Double(transTeeth)`；`secondGearStep -= 1`、`exp(-13 * ...)` 等整数字面量在 Double 上下文中由字面量推断，编译通过，未改动。
+- 摆长/角度算式：`PendoloDialProjection.swift` `let s = Double(side)` 显式转换；`PendoloGeometry.swift` 半径、角度、alpha/scale 全部 Double，Int 索引单独 `Double(...)` 包裹。
+
+**CGFloat / Double 边界：**
+- UIKit/CALayer 参数（`frame`、`position`、`lineWidth`、`transform`、`alpha`、`scale`）调用点已核对：Double 一侧均经 `CGFloat(...)` 显式转换（`PendoloView:311,312`、`StageBackgroundView:123,124,127,198`、`StageVideoLayerFrame:31,32` 等）；`CGFloat` 与 `Double` 在 arm64 下为同类型别名，别名边界混算不报错。
+- 像素尺寸：`StageVideoLayerFrame.swift:11,17,22` 先做 CGFloat 除法再 `Double(...)` 包裹，方向与比例不变。
+
+**零命中 / 无需改动：**
+- `Partita`：`baseSpread/baseRotate` 三元 Int 已在 `Double(baseSpread)` 包裹后入算式；`reduce(0)` 种子显式 Int；`max/min` 同类型（Int 计数或 Double 尺寸）。
+- `Diorama`：粒子密度/圆周/径向为 Int 整数除法；`SIMD3<Float>` 一侧经 `Float(...)`；`float4x4` 投影 `far/near` 为 Float，`2 * far * near` 类型一致；微尘哈希 `hash` 全程 Int。
+- `Stage`：`StageSongHandoff.swift:33` 哈希 `&* 16777619` 为 Int；进度/过渡时长全部 Double；`StageCoverImage` 裁切尺寸经 `CGFloat(...)`。
+- Stage 测试：`Double(step)/20`、`Double(words.count)` 等入参均显式转换；`dioramaTextOffsetR * 2 + 0.01` 常量 Double，无 Int 混算。
+
+### 11.3 保留项（warning，非 error，本轮未改）
+
+- `StageStyleTransition.swift:36`：`StageShownLayer<T>` 泛型值非 Sendable（Swift 6 提示性 warning）；改 `T: Sendable` 波及调用点与测试，留待后续轮评估。
+- `StageVideoLayerFrame.swift:11`：`max(...)` 结果未使用 warning。
+- `StageVideoLayerView.swift:65,66,69,70`：主隔离属性在 Sendable 闭包引用、`tracks(withMediaType:)`/`naturalSize` 废弃 API 警告；异步改造会改变加载流程，保留。
+
+### 11.4 自查
+
+- 改动文件：`Pendolo/PendoloView.swift`、`Pendolo/PendoloGeometry.swift`；未越界改其他目录。
+- 括号配平：分区 34 个 Swift 文件复扫，`()` / `{}` / `[]` 均配平，仅 `DioramaMoteField.swift` 注释内 `[0,1)` 统计偏差（已核对为注释文本）。
+- 本机仍无法编译运行；本轮修复随 round15 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。

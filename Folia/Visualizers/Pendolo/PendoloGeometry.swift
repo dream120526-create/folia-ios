@@ -48,7 +48,7 @@ public func calculatePendoloWheelLayout(
     let activeIndex = hasActive ? targetLineIndex : -1
     let count = lines.count
 
-    let centerRef = max(0, min(count - 1, Foundation.floor(targetLineIndex >= 0 ? Double(targetLineIndex) : 0)))
+    let centerRef = max(0, min(count - 1, Int(Foundation.floor(targetLineIndex >= 0 ? Double(targetLineIndex) : 0))))
     let windowStart = max(0, centerRef - 8)
     let windowEnd = min(count - 1, centerRef + 8)
     var visualAngles: [Int: Double] = [:]
@@ -59,7 +59,7 @@ public func calculatePendoloWheelLayout(
             for index in (targetLineIndex + 1)...windowEnd {
                 let prevH = lineBlockHeights?[index - 1] ?? 0
                 let curH = lineBlockHeights?[index] ?? 0
-                let spacing = max(angleStepRad, (prevH + curH + 24) / (2 * baseRadius))
+                let spacing = max(angleStepRad, (prevH + curH + 24.0) / (2.0 * baseRadius))
                 visualAngles[index] = (visualAngles[index - 1] ?? 0) + spacing
             }
         }
@@ -67,7 +67,7 @@ public func calculatePendoloWheelLayout(
             for index in stride(from: targetLineIndex - 1, through: windowStart, by: -1) {
                 let nextH = lineBlockHeights?[index + 1] ?? 0
                 let curH = lineBlockHeights?[index] ?? 0
-                let spacing = max(angleStepRad, (nextH + curH + 24) / (2 * baseRadius))
+                let spacing = max(angleStepRad, (nextH + curH + 24.0) / (2.0 * baseRadius))
                 visualAngles[index] = (visualAngles[index + 1] ?? 0) - spacing
             }
         }
