@@ -13,7 +13,7 @@ on:
       - '.github/workflows/build-ipa.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ios-${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}
@@ -92,8 +92,22 @@ jobs:
             test.log
 
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: unsigned-ipa
           path: |
             out/*.ipa
             out/sha256.txt
+
+      # 兜底下载通道：Release 资产不占 Actions artifact 存储配额。
+      # 滚动 prerelease（ci-latest），每次构建覆盖上传。
+      - name: Publish IPA to rolling prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ci-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create ci-latest --repo "$GITHUB_REPOSITORY" \
+              --prerelease --title "CI unsigned builds" \
+              --notes "Rolling unsigned IPA from the latest successful CI build. Self-sign before installing."
+          gh release upload ci-latest out/Folia-unsigned.ipa out/sha256.txt \
+            --repo "$GITHUB_REPOSITORY" --clobber
