@@ -643,7 +643,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
 
     private func incomingTime(of deck: Deck) -> Double {
         guard let lastTime = deck.node.lastRenderTime,
-              let playerTime = deck.node.playerTime(forNodeTime: lastRenderTime) else { return 0 }
+              let playerTime = deck.node.playerTime(forNodeTime: lastTime) else { return 0 }
         return playerTime.sampleTime / playerTime.sampleRate / Double(max(0.01, _rate))
     }
 
@@ -667,7 +667,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         guard minutes > 0 else { return }
         sleepDeadline = Date().addingTimeInterval(TimeInterval(minutes) * 60)
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: sleepDeadline!)
+        let deadline = DispatchTime.now() + sleepDeadline!.timeIntervalSinceNow
+        timer.schedule(deadline: deadline)
         timer.setEventHandler { [weak self] in self?.pause() }
         timer.resume()
         sleepTimer = timer
@@ -691,7 +692,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         let deck = activeDeck
         guard deck.node.isPlaying,
               let lastTime = deck.node.lastRenderTime,
-              let playerTime = deck.node.playerTime(forNodeTime: lastRenderTime) else { return }
+              let playerTime = deck.node.playerTime(forNodeTime: lastTime) else { return }
         positionSec = playerTime.sampleTime / playerTime.sampleRate / Double(max(0.01, _rate))
         publishSnapshot()
     }

@@ -206,10 +206,21 @@
 - **解压链路改 libz**：Apple Compression 框架无裸 deflate 常量（仅 ZLIB/LZFSE/LZ4/LZMA；ZLIB 带 2 字节头 + adler32 尾，与酷狗裸 deflate 流不符）。新增系统 C 模块 target `CZlib`：
   - `Folia/Sources/CZlib/module.modulemap`：`module CZlib { header "shim.h" export * }`；`shim.h` 仅 `#include <zlib.h>`。
   - `project.yml` 新增 `CZlib`（`type: library.static`，sources `Folia/Sources/CZlib`）；Folia / FoliaWidget / FoliaTests 依赖 `CZlib`；Folia `OTHER_LDFLAGS` 追加 `-lz`（保留 `-lsqlite3`）。
-  - Swift 侧 `import CZlib`，`inflateInit2_(&stream, windowBits, ZLIB_VERSION, MemoryLayout<z_stream>.size)`：先 `windowBits=15` 解 zlib 流，失败回退 `windowBits=-15` 裸 deflate；`inflateEnd` 收尾；无进展即返回 nil，避免死循环。
+  - Swift 侧 `import CZlib`，`inflateInit2_` 解压：先 `windowBits=15` 解 zlib 流，失败回退 `windowBits=-15` 裸 deflate；`inflateEnd` 收尾；无进展即返回 nil，避免死循环。指针/版本串的最终形态见 §4.14。
 - **运算符声明拆分**：`>>>` / `>>>=` 的 `infix operator` 声明移到独立文件 `Folia/Sources/Shared/Operators.swift`；实现函数留在 `SourceCrypto.swift`。这样 SourceCrypto 编译失败时不再连带 SharedMath 等模块报「cannot find operator '>>>'」（round7 已出现该连带错）。
 - **单测覆盖**：`SourcesACryptoTests` 去除 Compression 依赖；新增两条已知 zlib/裸 deflate 黄金向量解码（zlib：`789cf348…`→`Hello zlib`；裸 deflate：`f348cdc9…`→`Hello raw deflate`）；KRC 往返改走 libz `deflateInit2_`/`deflate` 压缩。
 - **工程配置**：本轮 `project.yml` 由本分区改动（CZlib target + 依赖 + `-lz`），已用 PyYAML 解析自查：4 个 target、依赖与链接标志齐全；后续并行修改仍请主控合并。
+
+### 4.14 CI round12 修复记录（QQClient / QQModels / SourceCrypto 指针与可见性）
+- **默认参数引用内部静态属性**：`QQClient.call(module:method:param:comm:)` 默认值 `QQClient.liteComm` 被引用时，`liteComm` 必须可见；改为 `public static let liteComm`（`androidComm` 仅作实参传递，同模块内部可见即可）。
+- **对非可选 Int 强制解包**：`QQModels.mapSong` 中 `Int(Double(...) ?? 0)` 返回非可选 `Int`，去掉多余的 `?? 0` 与 `!`：`let songIdNum = numericId > 0 ? numericId : 0`。
+- **libz 指针形态修正**（round10 遗留，本轮按 CI 复核修正）：
+  - `inflateInit2_` / `inflate` / `inflateEnd` 均需 `UnsafeMutablePointer<z_stream>`，不能把 `z_stream` 值直接传入；统一经 `withUnsafeMutablePointer(to: &stream)` 包裹调用。
+  - 版本字符串改用 `zlibVersion()` 返回值（`UnsafePointer<CChar>`），不再依赖 C 宏 `ZLIB_VERSION` 在 Swift 侧的桥接可见性；`stream_size` 传 `Int32(MemoryLayout<z_stream>.size)`。
+  - `next_in` 由源字节 `[UInt8]` 经 `withUnsafeBytes` 取基址，`assumingMemoryBound(to: Bytef.self)` 后以 `UnsafeMutablePointer<Bytef>(mutating:)` 构造；`next_out` 同样按 `Bytef` 绑定。
+  - 双路径保留：先 `windowBits=15` 解 zlib 流，失败回退 `windowBits=-15` 裸 deflate；`inflateEnd` 在 `defer` 收尾；无进展返回 nil 防死循环。
+- **测试压缩辅助同步修正**：`SourcesACryptoTests.compressRawDeflate` 的 `deflateInit2_`/`deflate`/`deflateEnd` 同样改为 `withUnsafeMutablePointer` 形态，补齐 version/stream_size 实参；黄金向量与 KRC 往返口径不变。
+- 本轮未改 `project.yml`（CZlib 链接产物 `shim.c` 由主控补齐）；加解密语义不变。
 
 ## 5. 已知限制（待真机验证）
 

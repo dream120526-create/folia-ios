@@ -32,7 +32,7 @@ enum QQModels {
 
         let songMid = text(pick(item, "mid", "songmid", "qqMid"))
         let numericId = Int(Double(text(pick(item, "songid", "songId", "id"))) ?? 0)
-        let songIdNum = (numericId ?? 0) > 0 ? numericId! : 0
+        let songIdNum = numericId > 0 ? numericId : 0
 
         let albumMid = text(
             pick(album, "mid", "albummid", "albumMid") ?? pick(item, "albummid", "albumMid")

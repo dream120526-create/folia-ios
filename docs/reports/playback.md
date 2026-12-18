@@ -211,3 +211,9 @@
   2. `SignalDsp.swift` 区间夹紧处 `min`/`max` 被解析为实例成员，已限定为全局 `Swift.min`/`Swift.max`。
   3. `SignalDsp` 各处理辅助方法外层指针形参原声明为 `UnsafeMutablePointer<UnsafeMutablePointer<Float>>`，而 `buffer.floatChannelData` 外层为 `UnsafePointer<UnsafeMutablePointer<Float>>`；已统一改为 `UnsafePointer` 外层形参（内层通道指针仍可变，样本级 DSP 行为不变）。
   - 配平自查通过；改动仅限 `Folia/Playback/`，未改 `Core/`、`Sources/`，未执行 git 操作。
+- **round12（run 50373609889）**：
+  1. `PlaybackEngine.swift` 两处 `playerTime(forNodeTime:)` 误引用未声明的 `lastRenderTime`，改为使用已绑定的 `lastTime`。
+  2. 睡眠定时 `DispatchSourceTimer.schedule(deadline:)` 误传 `Date`，改为 `DispatchTime.now() + deadline.timeIntervalSinceNow` 统一 DispatchTime 口径。
+  3. `PlaybackExternalRoute.driver(for:)` 从 nonisolated 引用 `@MainActor` 隔离的 `externalPlayback`，已给该静态方法补 `@MainActor` 标注。
+  4. `PlaybackRemoteControls.swift` 快进/快退事件误用不存在的 `.seekForward/.seekBackward`；按 MediaPlayer 实际枚举 `.beginSeeking`（按压开始）判定，begin 系列语义。
+  - 配平自查通过；分区外报错（QQ/SharedMath/SourceCrypto 等）未改动。

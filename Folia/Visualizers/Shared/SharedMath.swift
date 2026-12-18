@@ -71,7 +71,7 @@ public func splitLyricGraphemes(_ text: String) -> [String] {
     for scalar in scalars {
         let scalarCategory = scalar.properties.generalCategory
         let isCombiningMark = scalarCategory == .nonspacingMark
-            || scalarCategory == .spacingCombiningMark
+            || scalarCategory == .spacingMark
             || scalarCategory == .enclosingMark
         if isCombiningMark && !current.isEmpty {
             current.append(String(scalar))

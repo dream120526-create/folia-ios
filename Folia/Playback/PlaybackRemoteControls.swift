@@ -60,7 +60,7 @@ final class PlaybackRemoteControls {
         commandCenter.seekForwardCommand.isEnabled = true
         commandCenter.seekForwardCommand.addTarget { [weak self] event in
             guard let self else { return .success }
-            let offset = (event as? MPSeekCommandEvent)?.type == .seekForward ? 15.0 : 0
+            let offset = (event as? MPSeekCommandEvent)?.type == .beginSeeking ? 15.0 : 0
             self.handlers?.seek(self.currentPosition + offset)
             return .success
         }
@@ -68,7 +68,7 @@ final class PlaybackRemoteControls {
         commandCenter.seekBackwardCommand.isEnabled = true
         commandCenter.seekBackwardCommand.addTarget { [weak self] event in
             guard let self else { return .success }
-            let offset = (event as? MPSeekCommandEvent)?.type == .seekBackward ? -15.0 : 0
+            let offset = (event as? MPSeekCommandEvent)?.type == .beginSeeking ? -15.0 : 0
             self.handlers?.seek(self.currentPosition + offset)
             return .success
         }

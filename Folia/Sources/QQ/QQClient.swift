@@ -76,7 +76,7 @@ public final class QQClient: @unchecked Sendable {
     // MARK: 预置 comm
 
     /// 精简版匿名身份（搜歌、歌词）。
-    static let liteComm: [String: Any] = [
+    public static let liteComm: [String: Any] = [
         "ct": 11, "cv": "1003006", "v": "1003006",
         "tmeAppID": "qqmusiclight", "nettype": "NETWORK_WIFI", "udid": "0", "uid": "0",
     ]

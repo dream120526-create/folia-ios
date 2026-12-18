@@ -67,28 +67,33 @@ final class SourcesACryptoTests: XCTestCase {
 
     private func compressRawDeflate(_ data: Data) -> Data? {
         var stream = z_stream()
-        guard deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) == Z_OK else {
-            return nil
+        let initErr = withUnsafeMutablePointer(to: &stream) { sp in
+            deflateInit2_(sp, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY,
+                          zlibVersion(), Int32(MemoryLayout<z_stream>.size))
         }
-        defer { deflateEnd(&stream) }
+        guard initErr == Z_OK else { return nil }
+        defer {
+            _ = withUnsafeMutablePointer(to: &stream) { deflateEnd($0) }
+        }
 
-        let srcBase: UnsafeRawPointer? = data.withUnsafeBytes { $0.baseAddress }
-        guard let srcBase else { return nil }
-        stream.next_in = UnsafeMutablePointer(mutating: srcBase)
-        stream.avail_in = uInt(data.count)
+        let srcBytes = [UInt8](data)
+        return srcBytes.withUnsafeBytes { srcRaw in
+            guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: Bytef.self) else { return nil }
+            stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcBase)
+            stream.avail_in = uInt(srcBytes.count)
 
-        var out = Data()
-        var chunk = [UInt8](repeating: 0, count: 65_536)
-        while true {
-            let outBase: UnsafeMutableRawPointer? = chunk.withUnsafeMutableBytes { $0.baseAddress }
-            guard let outBase else { return nil }
-            stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
-            stream.avail_out = uInt(chunk.count)
-            let status = deflate(&stream, Z_FINISH)
-            let produced = chunk.count - Int(stream.avail_out)
-            if produced > 0 { out.append(contentsOf: chunk[0..<produced]) }
-            if status == Z_STREAM_END { return out }
-            if status != Z_OK { return nil }
+            var out = Data()
+            var chunk = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                guard let outBase = chunk.withUnsafeMutableBytes({ $0.baseAddress }) else { return nil }
+                stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
+                stream.avail_out = uInt(chunk.count)
+                let status = withUnsafeMutablePointer(to: &stream) { deflate($0, Z_FINISH) }
+                let produced = chunk.count - Int(stream.avail_out)
+                if produced > 0 { out.append(contentsOf: chunk[0..<produced]) }
+                if status == Z_STREAM_END { return out }
+                if status != Z_OK { return nil }
+            }
         }
     }
 }

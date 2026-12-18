@@ -92,28 +92,33 @@ enum SourceCrypto {
         stream.zalloc = nil
         stream.zfree = nil
         stream.opaque = nil
-        let initErr = inflateInit2_(&stream, windowBits, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        let initErr = withUnsafeMutablePointer(to: &stream) { sp in
+            inflateInit2_(sp, windowBits, zlibVersion(), Int32(MemoryLayout<z_stream>.size))
+        }
         guard initErr == Z_OK else { return nil }
-        defer { inflateEnd(&stream) }
+        defer {
+            _ = withUnsafeMutablePointer(to: &stream) { inflateEnd($0) }
+        }
 
-        let srcBase: UnsafeRawPointer? = data.withUnsafeBytes { $0.baseAddress }
-        guard let srcBase else { return nil }
-        stream.next_in = UnsafeMutablePointer(mutating: srcBase)
-        stream.avail_in = uInt(data.count)
+        let srcBytes = [UInt8](data)
+        return srcBytes.withUnsafeBytes { srcRaw in
+            guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: Bytef.self) else { return nil }
+            stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcBase)
+            stream.avail_in = uInt(srcBytes.count)
 
-        var output = Data()
-        var chunk = [UInt8](repeating: 0, count: 65_536)
-        while true {
-            let outBase: UnsafeMutableRawPointer? = chunk.withUnsafeMutableBytes { $0.baseAddress }
-            guard let outBase else { return nil }
-            stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
-            stream.avail_out = uInt(chunk.count)
-            let status = inflate(&stream)
-            let produced = chunk.count - Int(stream.avail_out)
-            if produced > 0 { output.append(contentsOf: chunk[0..<produced]) }
-            if status == Z_STREAM_END { return output }
-            if status != Z_OK { return nil }
-            if stream.avail_out == uInt(chunk.count) { return nil } // 无进展，避免死循环
+            var output = Data()
+            var chunk = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                guard let outBase = chunk.withUnsafeMutableBytes({ $0.baseAddress }) else { return nil }
+                stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
+                stream.avail_out = uInt(chunk.count)
+                let status = withUnsafeMutablePointer(to: &stream) { inflate($0) }
+                let produced = chunk.count - Int(stream.avail_out)
+                if produced > 0 { output.append(contentsOf: chunk[0..<produced]) }
+                if status == Z_STREAM_END { return output }
+                if status != Z_OK { return nil }
+                if stream.avail_out == uInt(chunk.count) { return nil } // 无进展，避免死循环
+            }
         }
     }
 

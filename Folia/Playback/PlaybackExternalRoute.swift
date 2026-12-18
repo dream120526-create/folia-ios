@@ -7,6 +7,7 @@ import Foundation
 public enum PlaybackExternalRoute {
 
     /// 音源是否提供外部播放器；nil 表示走宿主音频引擎解码路线。
+    @MainActor
     public static func driver(for source: AudioSource?) -> ExternalPlaybackDriving? {
         source?.externalPlayback
     }
