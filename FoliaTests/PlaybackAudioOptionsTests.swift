@@ -41,15 +41,15 @@ final class PlaybackAudioOptionsTests: XCTestCase {
     }
 
     func testCrushStepsDecreaseWithAmount() {
-        XCTAssertEqual(SignalDsp.crushSteps(0), 32768)
-        XCTAssertEqual(SignalDsp.crushSteps(1), 8)
+        XCTAssertEqual(SignalDsp.crushSteps(amount: 0), 32768)
+        XCTAssertEqual(SignalDsp.crushSteps(amount: 1), 8)
     }
 
     func testSaturationCurveBounds() {
         let curve = SignalDsp.saturationCurve(amount: 0.8)
         XCTAssertTrue(curve.allSatisfy { $0 >= -1.0001 && $0 <= 1.0001 })
-        XCTAssertEqual(curve.first, -1, accuracy: 0.001)
-        XCTAssertEqual(curve.last, 1, accuracy: 0.001)
+        XCTAssertEqual(Double(curve.first ?? 0), -1, accuracy: 0.001)
+        XCTAssertEqual(Double(curve.last ?? 0), 1, accuracy: 0.001)
     }
 
     // MARK: - LRU 修剪
