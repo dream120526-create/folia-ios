@@ -1,0 +1,369 @@
+# Folia iOS 模组运行时 / 同步服务 / AI 主题配色 — 交付报告
+
+> 范围：`Folia/Mods/`、`Folia/Sync/`、`Folia/Theme/`、`FoliaTests/Mods*.swift`（及 Sync/Theme 既有测试文件）、本报告。
+> 只读约束：`Folia/Core/` 契约未改动；未执行任何 git 操作。
+> 部署目标：iOS 16.0 / Swift 5；除系统框架（JavaScriptCore、Compression、CoreImage、CoreGraphics、CoreText、CommonCrypto、AVFoundation）与后续接入的 FFmpeg 静态库外，未引入第三方库。
+
+## 1. 交付文件清单
+
+### 模组运行时 `Folia/Mods/`
+
+| 文件 | 职责 |
+| --- | --- |
+| `ModManifestValidator.swift` | `mod.json` 清单解析校验：id 正则、入口穿越/绝对路径/盘符拒绝、权限白名单、`sources` 声明、`locales` 侧车；`Any ↔ JSONValue` 桥接 |
+| `ZipArchive.swift` | 自写 ZIP 解析：EOCD → 中央目录 → 本地文件头；stored / deflate；路径穿越防护；无 CRC32 校验 |
+| `ModStorageStore.swift` | 模组 KV 存储，标准 1 MiB / 音源 16 MiB 限额，持久化 `ApplicationSupport/Mods/<id>/storage.json` |
+| `ModRegistry.swift` | 注册表集中登记（visualizer/background/layer/command/source），按 modId 摘除；命令模型导出 |
+| `DOMMirror.swift` | DOM 镜像树（节点表 + 父子关系 + 样式/属性/类） |
+| `ModRuntimeContext.swift` | 单模组 JSC 上下文：串行队列、模块系统（ESM 子集→CJS）、Promise 兜底、定时器、DOM 桥、i18n、注册表桥、net 桥、rpc 桥、ffmpeg 桥、帧监听、事件总线（类型校验/监听表/卸载 disposer/实验 opt-in）、卸载释放 |
+| `ModRenderBridge.swift` | `ModVisualizerRenderer`（`VisualizerRendering` 实现，`styleID`/`styleDisplayName`/声明式设置面板）、`ModStageView`（CADisplayLink 驱动）、`ModMirrorRenderer`（CoreText 绘制镜像树） |
+| `FFmpegBridge.swift` | 双路径媒体桥：`#if canImport(CFFmpeg)` 真 FFmpeg C API；`#else` AVFoundation 等效实现（探测 / 转码 / 抽帧） |
+| `ModRuntime.swift` | `ModRuntimeProviding` 实现：扫描 / 安装 / 启停 / 卸载 / 注册表查询；状态持久化 `state.json` |
+| `ModsBootstrap.swift` | `ModsBootstrap.bootstrap()` 装配 `AppEnvironment.shared.modRuntime` |
+
+### 同步服务 `Folia/Sync/`
+
+| 文件 | 职责 |
+| --- | --- |
+| `SyncModels.swift` | `SyncedSettingsRecord` / `SyncedDualTheme`（light + dark）/ `SyncedThemeRecord` / `SyncRemoteState` / `SyncThemeBucket` / `SyncThemeManifest` / `SyncLocalState` |
+| `SyncClient.swift` | HTTP 端点客户端；Bearer 鉴权；记录编解码桥接 |
+| `SyncService.swift` | `SyncServiceProviding` 实现：状态机、LWW 冲突裁决、断线指数退避重试、Keychain 凭据与历史明文迁移、本地状态持久化 |
+| `SyncBootstrap.swift` | `SyncBootstrap.bootstrap()` 装配 `AppEnvironment.shared.sync` |
+
+### AI 主题 `Folia/Theme/`
+
+| 文件 | 职责 |
+| --- | --- |
+| `ColorPalette.swift` | OKLab 空间 k-means 取色（5 簇 / 8 轮）；双端主题兜底生成；`DualTheme` / `LabColor` |
+| `ThemeCache.swift` | 主题缓存持久化 `ApplicationSupport/theme-cache.json` |
+| `ThemeService.swift` | `ThemeProviding` 实现：缓存 → AI 代理接口 → 封面取色兜底；手动覆盖；日光/暗色按 `daylightTheme` 选端 |
+| `ThemeBootstrap.swift` | `ThemeBootstrap.bootstrap()` 装配 `AppEnvironment.shared.themes` |
+
+### 测试 `FoliaTests/`
+
+| 文件 | 覆盖 |
+| --- | --- |
+| `ModsManifestTests.swift` | 合法清单、缺 id、非法 id、入口穿越、未知权限、folium 缺省与告警 |
+| `ZipTestBuilder.swift` | 测试用 ZIP 构造器（stored / deflate，CRC 置 0） |
+| `ModsZipTests.swift` | stored/deflate 往返、路径穿越拒绝、绝对路径拒绝、路径归一化 |
+| `ModsStorageTests.swift` | 读写/存在/删除/键、标准 1 MiB 超限、音源 16 MiB 限额 |
+| `SyncCodingTests.swift` | 设置记录 / 主题记录编解码往返、远端状态解码 |
+| `ThemePaletteTests.swift` | 主色提取、兜底主题构造、默认主题字段 |
+
+---
+
+## 2. Folium API 支持矩阵
+
+契约成员对照 `docs/folium/api.md` §FoliumClientApi（api.md:147-175）与注册表一览（api.md:193-209）。
+状态含义：**支持**（已桥接真实实现）；**豁免/占位**（桥接存在但为受限或回退实现）；**未实现**（首版不提供，原因见备注）。
+
+### 2.1 顶层成员
+
+| 上游成员 | 状态 | iOS 实现位置 / 说明 |
+| --- | --- | --- |
+| `folium.modId` | 支持 | `ModRuntimeContext.installFoliaAPI()`，取 `manifest.id` |
+| `folium.host` | 支持（静态值） | 宿主版本静态占位：`{ folium: { major: 2, minor: 2 }, folia: "0.1.0" }` |
+| `folium.env` | 支持（静态值） | `{ context: "main" }` |
+| `folium.log` (`info/warn/error`) | 支持 | 桥接 `__foliumLog` → `FoliaLog.info` |
+| `folium.registries.visualizers` | 支持 | `__foliumRegister("visualizer", def)` → `.visualizer` |
+| `folium.registries.backgrounds` | 支持 | `__foliumRegister("background", def)` → `.background` |
+| `folium.registries.layers` | 支持 | 对应上游 `stageLayers`；`__foliumRegister("layer", def)` → `.layer` |
+| `folium.registries.commands` | 支持 | `__foliumRegister("command", def)` → `.command`；命令模型 `id/label/keywords` |
+| `folium.registries.sources` | 支持 | 音源类注册；`__foliumRegister("source", def)` → `.source` |
+| `folium.registries.tunings` | 未实现 | 内置模式调参注册表，首版无对应宿主模式调参面 |
+| `folium.registries.settingsSections` | 豁免/占位 | 模组声明式 `settings` 表单已按 `FoliumSetting` schema 渲染（number/text/boolean/select/color）；独立设置分区容器首版未登记 |
+| `folium.registries.playerPanelTabs` | 未实现 | 播放器面板标签页，首版未桥接 |
+| `folium.registries.homeTabs` | 未实现 | 首页导航整页，首版未桥接 |
+| `folium.registries.progressButtons` | 未实现 | 进度条按钮槽位，首版未桥接 |
+| `folium.registries.progressLayers` | 未实现 | 进度条轨道图层，首版未桥接 |
+| `folium.registries.styles` | 未实现 | 模组 CSS 注入公开 part，首版未桥接 |
+| `folium.storage.get/set/has/delete/keys` | 支持 | `ModStorageStore`；限额对齐上游（见 §3.3） |
+| `folium.net.fetch` | 支持（受限） | 仅 http/https；方法白名单；超时/响应体限额对齐上游；需 `net.fetch` 权限（音源模组豁免）；无二进制 base64 响应模式、无会话分区 |
+| `folium.rpc.on` | 豁免/占位 | 本地监听表可注册；跨模组/宿主 RPC 首版回退 `rpc-not-found`（iOS 无 Node 主入口进程） |
+| `folium.rpc.call` | 豁免/占位 | Promise 直接 resolve `undefined`；无 Node 主入口可调用 |
+| `folium.i18n.text/key` | 支持 | 读 `locales/<lang>.json` 侧车，点分段遍历，`{{param}}` 替换；缺键返回空串 |
+| `folium.every(ms, fn)` | 支持 | `DispatchSourceTimer`，最低 16 ms；停用随上下文释放 |
+| `folium.onDispose(fn)` | 支持 | 卸载时后进先出执行 dispose 函数 |
+| `folium.events.on` | 支持（部分广播豁免） | 事件类型表对齐 `eventTypes.ts:32-57`；未知事件抛 `unknown-event:<type>`，实验事件未在 `mod.json` `experimental` 声明抛 `experimental-not-declared:<optin>`；返回 JS 闭包 disposer。已桥接宿主广播的事件与豁免清单见 §2.4 |
+| `folium.ffmpeg.probe/transcode/extractFrame` | 支持（双路径真实现） | 平台能力桥（非上游客户端 API）；`canImport(CFFmpeg)` 走完整 FFmpeg C API 链路，`#else` 走 AVFoundation 等效实现；见 §4 |
+| `folium.playback` | 未实现 | 播放状态与控制；依赖宿主播放会话，首版未桥接 |
+| `folium.ui`（toast/panel/file/embed/icon） | 未实现 | 宿主 UI 服务，首版未桥接 |
+| `folium.secrets` | 未实现 | 模组密钥字段；iOS 凭据走 Keychain，首版未开放模组 secret 读写 |
+| `folium.lyrics` | 未实现 | 歌词辅助服务，首版未桥接 |
+| `folium.theme`（getCurrent/fromColors/apply/release） | 未实现 | 模组覆盖主题写；首版主题服务由宿主 `ThemeService` 提供 |
+| `folium.account` | 未实现 | 在线音源账号状态，首版未桥接 |
+| `folium.omni` | 未实现 | 只读在线音源检索，首版未桥接 |
+| `folium.equalizer` | 未实现 | 均衡器读写，首版未桥接 |
+| `folium.visualizer` | 未实现 | 宿主歌词渲染质量/模式/调参/动感设置，首版未桥接 |
+| `folium.sources`（Folium 2 音源服务） | 未实现 | 音源适配器能力协商；首版仅保留 manifest `sources` 声明与注册表位 |
+| `folium.experimental` | 豁免/占位 | `mod.json` `experimental` 数组已解析并作为事件 opt-in 校验依据；`omni.hooks` 实验钩子管线首版不开放（未声明即抛 `experimental-not-declared`） |
+
+### 2.2 注册表条目字段映射
+
+| 上游条目 | 已读取字段 | 备注 |
+| --- | --- | --- |
+| VisualizerDef | `id`、`label`、`mount`、`settings`（声明式 schema）；`order`/`settingsPanel`/`hostLayers` 未消费 | 样式 id = `mod:<modId>:<localId>`；`styleDisplayName` 取 `label`（回退 `id`）；`mount` 由宿主在舞台视图装配时回调；`settings` 缺省返回 nil 面板 |
+| CommandDef | `id`、`label`、`keywords` | `run` 执行结果首版未回显；命令面板查询注册表 |
+| BackgroundDef | `id`、`mount` | 背景注册位保留；渲染经镜像树 |
+| StageLayerDef / LayerDef | `id`、`mount` | 图层注册位保留 |
+| SourceDef | `id`、`mount` | 音源注册位保留 |
+
+### 2.3 不支持运行的模组类型（安装即标注豁免，不执行）
+
+| 判定 | `unsupportedReason` | 依据 |
+| --- | --- | --- |
+| 仅 `main` 入口（无 `client`） | `node-entry-not-supported: 依赖 Node 主入口，iOS 暂不支持` | Node 子进程 / 文件 / 进程能力在 iOS 沙盒不可用 |
+| `main` + `client` 并存 | `node-main-unavailable: Node 主入口不可用，仅运行客户端部分` | 仅执行客户端入口，main 能力不可用 |
+| 既无 `client` 也无 `main` | `no-entry: 清单缺少 client/main 入口` | 不会运行 |
+
+依赖 WebGL / PIXI / Babylon 等 WebGL 渲染栈的模组（上游样例如 52hz 视觉器）：其视觉层使用浏览器图形栈，JSC 无 DOM 渲染面与 GL 上下文，首版不支持；这类模组即使注册成功，DOM 镜像树绘制也仅覆盖文本/容器子集。
+
+### 2.4 事件总线（`folium.events.on`）对照与豁免表
+
+事件类型表与上游 `src/mods/folium/eventTypes.ts:32-57` 逐项一致；`ModRuntimeContext` 内建 `knownEventTypes`（22 个非实验）与 `experimentalEvents`（2 个 `omni.hooks` 实验事件）。`__foliumEventsOn` 校验通过后登记监听，返回 JS 闭包 disposer（内部回调原生卸载块，可重复调用安全）。
+
+**已由宿主广播（真实现）**
+
+| 事件 | 宿主来源 |
+| --- | --- |
+| `playback.songChanged` | `playback.snapshotPublisher`，歌曲 `uid` 去重 |
+| `playback.stateChanged` | `playback.snapshotPublisher`，`isPlaying` 去重 |
+| `lyrics.loaded` | `lyrics.lyricPublisher` |
+| `theme.changed` | `themes.themePublisher` |
+
+**豁免清单（类型已注册校验，宿主暂未广播；无空占位代码，原因如下）**
+
+| 事件 | 豁免原因 |
+| --- | --- |
+| `playback.seeked` | Core 播放契约 `PlaybackControlling` 未暴露 seek 完成回调发布者；待播放引擎补 `seekPublisher` 后接入 |
+| `app.viewChanged` | iOS 导航/页面路由状态未经契约暴露；无宿主视图切换发布者 |
+| `visualizer.modeChanged` | 宿主模式切换发布者未在 `VisualizerRendering` 契约暴露 |
+| `theme.overrideChanged` | 覆盖主题变更当前仅经 `themePublisher` 合并发出，未单独区分 override 来源 |
+| `playback.likeChanged` / `volumeChanged` / `loopModeChanged` / `queueChanged` / `failed` | 对应字段/队列变更在 `PlaybackControlling` 契约中无独立发布者；需先补宿主状态流 |
+| `account.changed` | 账号服务未桥接（见 §2.1 `folium.account` 未实现），无账号状态源 |
+| `equalizer.changed` | 均衡器服务未桥接（`folium.equalizer` 未实现） |
+| `visualizer.renderQualityChanged` / `tuningChanged` / `beatEffectsChanged` / `backgroundChanged` / `animationIntensityChanged` | 视觉器设置变更发布者未在契约暴露；调参持久化走 `VisualizerTuningStore.forStyle`，变更回传待接入 |
+| `lyrics.transform`（钩子） | 需逐处理器修改同一歌词对象的流水线；当前歌词渲染链路未提供可变事件对象，钩子管线待实现 |
+| `playback.beforePlay`（钩子） | 需在播放前拦截并可变修改播放参数；播放控制入口未提供拦截点 |
+| `omni.lyricsResolved` / `omni.audioSourceResolved`（实验钩子） | 依赖音源适配器运行时与跨源解析管线；`omni.hooks` 实验通道首版不开放，未在 `mod.json` 声明时监听即抛 `experimental-not-declared` |
+
+> 说明：以上事件在 iOS 侧不保留“空回调占位”；模组 `on` 注册/校验/卸载链路完整，待宿主对应发布者补齐后，只需在 `ModRuntime.subscribeHostEvents()` 增加绑定并 `broadcast`。
+
+---
+
+## 3. 模组运行时决议
+
+### 3.1 模组视觉层形态决议
+
+上游模组视觉层实际形态为 **DOM 语义**（`document.createElement`、`style.cssText`、`textContent`、`appendChild`，样例 `mods/sample-aurora-visualizer/client.mjs`），并非 Canvas 命令式绘制。
+- 决议：JS 侧 DOM 操作经桥接同步到原生 `MirrorTree`；`ModMirrorRenderer` 用 CoreText / UIKit 按镜像树绘制。
+- 已支持 CSS 子集：文本内容、`color`、`backgroundColor`、`fontSize`、`fontWeight`、`textShadow`、水平居中、纵向堆叠。
+- 未支持：完整 flex/流式布局、背景渐变、边框/圆角/阴影盒、绝对定位、图片节点、CSS 动画/WebGL 画布。
+
+### 3.2 ZIP 解析决议
+
+- 结构：自写解析 End of Central Directory → 中央目录条目 → 本地文件头（`ZipArchive.swift`）；未引入第三方压缩库。
+- 压缩方法：`0` stored 原样；`8` deflate 走 Apple Compression 框架。
+- 解码器选型：使用 `COMPRESSION_ZLIB`。Apple 文档明确该常量编码格式为原始 DEFLATE（RFC 1951），编码器等效配置为 `deflateInit2(zstream, 5, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY)`（wbits -15，即 raw deflate），与 ZIP 条目一致；仓库内无独立 `COMPRESSION_DEFLATE` 常量。
+  - 依据：Apple Developer Documentation `COMPRESSION_ZLIB`（developer.apple.com/documentation/compression/compression_zlib）。
+- 安全：条目名归一化后拒绝 `..`、绝对路径、盘符、反斜杠；目录条目过滤。
+- 未做：CRC32 校验（解析器不校验，CRC 字段置 0；测试构造器同样置 0）。恶意/损坏归档由解压结果与落盘路径二次约束。
+- 限制：不支持 ZIP64、加密归档、数据描述符（data descriptor）写法；注释区扫描上限 64 KB。
+
+### 3.3 存储与网络限额（对齐上游 `foliumShared.json`）
+
+| 项 | 标准模组 | 音源模组 | 上游出处 |
+| --- | --- | --- | --- |
+| 存储上限 | 1,048,576 字节（1 MiB） | 16,777,216 字节（16 MiB） | `foliumShared.json:25`、`:31` |
+| net.fetch 默认超时 | 15,000 ms | 15,000 ms | `foliumShared.json:24`、`:30` |
+| net.fetch 超时上限 | 60,000 ms | 不限 | `foliumShared.json:24`、`:30` |
+| net.fetch 响应体上限 | 5,242,880 字节（5 MiB） | 不限 | `foliumShared.json:24`、`:30` |
+
+权限白名单（`ModManifestValidator.knownPermissions`）对齐 `foliumShared.json:37-74`：`filesystem.data`、`playback.read/control/queue`、`equalizer.control`、`visualizer.renderQuality/mode/tuning/beatEffects/background/animationIntensity`、`theme.write`、`render.export`、`net.fetch`、`net.embed`、`stageLayers`、`platform.netease.read/write`。
+
+### 3.4 线程与内存决议
+
+- 每模组独占一个 `JSContext` 与一条串行 `DispatchQueue`；JS 执行、定时器回调、网络回调、帧回调全部回到该队列，保证 JSContext 不被并发触碰（JSC 非线程安全）。
+- 卸载顺序：disposers（后进先出）→ 定时器取消 → rpc/帧监听清空 → 注册表摘除 → 释放 context。
+- 模块系统：ESM 子集正则转 CJS（`import default`、`import {a,b}`、`export default`、`export const/function`、`export {a,b}`）；`__foliumDefine/__foliumRequire` 注入；Promise 兜底 polyfill 注入 JSC。
+
+---
+
+## 4. FFmpeg 桥接决议（双路径）
+
+`FFmpegBridge.swift` 两条路径均为真实现，按 `canImport(CFFmpeg)` 切换：
+
+| 能力 | `#if canImport(CFFmpeg)`（设备 SDK 接入静态库后） | `#else`（模拟器 / 无产物环境） |
+| --- | --- | --- |
+| 探测 probe | `avformat_open_input` → `avformat_find_stream_info` → `av_find_best_stream` 读流类型/宽高/时长/码率 | `AVAsset.load(.duration/.tracks/.bitrate)`；`AVAssetTrack.naturalSize` |
+| 转码 transcode | 解复用 → 解码（`avcodec_alloc_context3`/`avcodec_parameters_to_context`/`avcodec_open2`）→ 音频 `swr` 重采样、视频 `sws` 缩放 → MPEG4 视频 + AAC 音频编码 → `avformat_new_stream`/`avformat_write_header`/`av_interleaved_write_frame`/`av_write_trailer` 复用；含解码器/编码器冲刷循环 | `AVAssetExportSession`，Highest/Medium/Low 预设映射，输出 MP4，`shouldOptimizeForNetworkUse` |
+| 抽帧 extractFrame | 定位帧 → `sws_scale` 转 RGB24 → MJPEG 编码器出 JPEG 字节落盘到 `Caches/Frames/` | `AVAssetImageGenerator`，`appliesPreferredTrackTransform`，零容差定位，写 JPEG 到 `Caches/Frames/` |
+
+- 静态库来源：CI `scripts/build-ffmpeg-ios.sh` 构建 FFmpeg 7.1.1 arm64 静态库（LGPL，禁 network/avdevice/securetransport/videotoolbox/audiotoolbox）；`CFFmpeg` modulemap 暴露 `avformat/avcodec/avutil/opt/imgutils/channel_layout/swresample/swscale/avfilter/buffersrc/buffersink` 头。
+- 仓库不带二进制；FFmpeg 静态库与 modulemap 由 CI 在设备 SDK 接入（`project.yml` 已预留 `SWIFT_INCLUDE_PATHS` / `HEADER_SEARCH_PATHS` / `LIBRARY_SEARCH_PATHS`，仅 `iphoneos*`）。
+- JS 侧暴露 `folium.ffmpeg.probe/transcode/extractFrame`，Promise 回调 `{ ok, result }`；失败回 `{ ok:false, error }`。
+- 注意：上游客户端 API 无 `folium.ffmpeg`；该桥是 iOS 平台能力扩展，上游渲染导出（`render.export` 权限、`api.render.exportVideo`）属 main 入口能力，首版未桥接。
+
+### 4.1 FFmpeg 路径编译期待复核风险（静态扫描未编译）
+
+本机 Windows 无 Swift 编译器，以下 FFI 点需首编确认：
+- C 宏常量（`AV_TIME_BASE`/`AV_NOPTS_VALUE`/`AVIO_FLAG_WRITE`/`SWS_BILINEAR`/`AVFMT_NOFILE`）不被 Swift 导入，已按 7.1.1 头文件定义替换为数值字面量并在代码内注释；
+- `AVChannelLayout`（7.1 新字段，旧 `channel_layout` 废弃）按 `ch_layout` 字段经 `av_channel_layout_default`/`swr_alloc_set_opts2` 操作；音频重采样输出帧的 `ch_layout` 为结构体拷贝，需确认无双重释放；
+- AAC 输出 `sample_fmt` 取编码器首选格式，回退 `AV_SAMPLE_FMT_FLTP`；`codec.pointee.sample_fmts` 为可选指针；
+- `av_packet_alloc()`/`av_frame_alloc()` 返回可选指针，分配/释放成对；`avcodec_receive_packet` 以返回值非 0 判定 EAGAIN/EOF；
+- 编码参数：视频 MPEG4、25 fps、2 Mbps；音频 AAC、128 kbps、双声道；码率/采样率可经 options 覆盖。
+
+
+---
+
+## 5. 同步协议端点对照
+
+上游服务：`sync-server/src/app.ts`（Hono，Bearer 鉴权，`app.ts:320-323`）。协议 schemaVersion = 1（`app.ts:23`），主题桶数 256（`app.ts:24`）。
+
+| 上游端点（方法 + 路径） | 上游位置 | iOS `SyncClient` 方法 | 说明 |
+| --- | --- | --- | --- |
+| `GET /health` | `app.ts:316` | `health()` | 连通性探测，返回 `{ ok, schemaVersion, backend }` |
+| `GET /state` | `app.ts:326` | `remoteState()` | 远端设置/主题时间戳与主题计数 |
+| `GET /settings` | `app.ts:342` | `getSettings()` | 拉取外观设置记录；空返回 `nil` |
+| `PUT /settings` | `app.ts:352` | `putSettings(_:)` | 推送设置记录；服务端校验 `schemaVersion` / `updatedAt` / `data` |
+| `GET /themes/manifest` | `app.ts:350` | `themeManifest()` | 桶摘要（bucketId/count/hash/updatedAt） |
+| `POST /themes/get` | `app.ts:373` | `getThemes(fingerprints:)` | 请求体 `{ fingerprints: [] }`，响应 `{ themes: [] }` |
+| `POST /themes/put` | `app.ts:388` | `putThemes(_:)` | 请求体 `{ themes: [] }` |
+| `POST /themes/bucket` | `app.ts:476` | `getThemes(bucketIds:)` | 按桶 id 批量拉取；单次上限 32 桶（`MAX_THEME_BUCKET_REQUEST_SIZE=32`），清单桶分 32 一批 |
+| `POST /themes/list` | `app.ts:496` | `listThemes(cursor:limit:)` | 游标分页全量拉取；响应 `{ themes, cursor }`，`cursor` 为末条指纹或 `null` |
+
+### 5.1 鉴权与冲突裁决
+
+- 鉴权：`Authorization: Bearer <token>`（上游 `app.ts:322`；客户端 `SyncClient.authenticatedHeaders()`）。
+- 凭据：服务器 URL 存 `AppSettings.syncServerURL`；token 存 Keychain（`sync.token`），SettingsStore 不留明文。启动时迁移历史明文 `AppSettings.syncToken` 到 Keychain 并清除明文（`SyncService.migrateLegacyToken()`）。
+- 冲突：后写赢（LWW）。服务端仅在 `excluded.updated_at >= settings.updated_at` 时写入（设置 `app.ts:364`；主题 `app.ts:423`）；客户端拉取只接受时间戳更新于本地的记录（`SyncService.isNewer(_:than:)`）。
+- 重试：`syncNow()` 最多 3 次，指数退避 1s / 2s；失败后状态置断连并保留最后成功时间戳。
+- 本地持久化：`ApplicationSupport/sync-state.json`（设置时间戳、主题记录表）。
+
+### 5.2 已桥接设置字段映射
+
+上游 `SyncedVisualSettings`（`src/services/sync/syncTypes.ts:27-76`、`settingsSnapshot.ts:33-82`）字段集很大；首版桥接子集，本地键 → 远端键：
+
+| 本地设置 | 远端 `data` 键 | 上游出处 |
+| --- | --- | --- |
+| `visualizerMode` | `visualizerMode` | `settingsSnapshot.ts:35` |
+| `showTranslation` | `showSubtitleTranslation` | `settingsSnapshot.ts:42`、`:113` |
+| `showRomanization` | `showRomanization`（本地扩展键，上游无对应） | — |
+| `lyricsFontScale` | `lyricsFontScale` | `settingsSnapshot.ts:48` |
+| `daylightTheme` | 本地扩展键（上游为 `followSystemTheme` 体系，未桥接） | — |
+| `reduceMotion` | 本地扩展键（上游无对应） | — |
+
+未桥接的上游字段：背景模式/不透明度、字幕内容模式/布局/背景、字体样式/字重/族系、视觉器调参包、各模式冻结调参、智能动感、URL 背景列表、首页布局等（`settingsSnapshot.ts:36-81` 全量清单）。
+
+### 5.3 同步记录结构对照
+
+| 上游类型 | 上游字段 | iOS 模型 |
+| --- | --- | --- |
+| `SyncedSettingsRecord`（`syncTypes.ts:78-82`） | `schemaVersion: number`、`updatedAt: string`、`data: SyncedVisualSettings` | `SyncedSettingsRecord`（`data: [String: JSONValue]`） |
+| `SyncedThemeRecord`（`syncTypes.ts:84-89`） | `fingerprint`、`theme: DualTheme`（light + dark）、`updatedAt`、`source: manual/auto/fallback/edited` | `SyncedThemeRecord`（`theme: SyncedDualTheme`，双端 `Theme`） |
+
+主题记录 `theme` 为双端 `DualTheme`（light + dark），与上游 `types.ts:147-150` 一致；`SyncService.applyThemes` 按 `updatedAt` LWW 裁决，仅接受时间戳更新于本地的记录。
+
+
+---
+
+## 6. AI 主题配色接口对照
+
+### 6.1 请求 / 响应字段
+
+上游 Web 路由：`src/services/aiText.ts:41-42`（gemini `/api/generate-theme`、openai `/api/generate-theme_openai`）；请求构造 `aiText.ts:79-85`。
+
+| 上游字段 | 出处 | iOS `ThemeService.fetchAITheme` |
+| --- | --- | --- |
+| 请求体 `lyricsText` | `api-ts/generate-theme.ts:69` | 取 `AppEnvironment.shared.lyrics?.lyric.lines.map(\.fullText).joined("\n")` 并 trim；纯音乐（`song.pureMusic ?? false`）用 `songTitle` 代替；空文本返回 nil；按服务端 `slice(0,2000)`（`:85`）截断 2000 字符 |
+| 请求体 `isPureMusic` | `generate-theme.ts:69` | `song.pureMusic ?? false` |
+| 请求体 `songTitle` | `generate-theme.ts:69` | `song.title` |
+| 响应 `light` 对象 | `generate-theme.ts:103-131` | `parseTheme(lightDict, fallbackName:)` |
+| 响应 `dark` 对象 | `generate-theme.ts:133-160` | `parseTheme(darkDict, fallbackName:)` |
+| 主题 `name` | `generate-theme.ts:107`、`:137` | `Theme.name` |
+| `backgroundColor` | `:109`、`:139` | `Theme.backgroundColor` |
+| `primaryColor` | `:110`、`:140` | `Theme.primaryColor` |
+| `accentColor` | `:111`、`:141` | `Theme.accentColor` |
+| `secondaryColor` | `:112`、`:142` | `Theme.secondaryColor` |
+| `description` | `:108`、`:138` | `Theme.description` |
+| `wordColors[{word,color}]` | `:113-124`、`:143-154` | `Theme.WordColor(word:color:)` |
+| `lyricsIcons[]` | `:125-129`、`:155-159` | `Theme.lyricsIcons` |
+| 固定 `provider` | `generate-theme.ts:177-180` | `parseTheme` 回写 `theme.provider = dict["provider"] ?? "AI"`；Gemini 路由固定 `Google Gemini`，OpenAI 兼容路由固定 `OpenAI Compatible` |
+
+端点解析：`AppSettings.aiThemeEndpoint` 非空则用配置值；缺省回退公开代理 `https://folia-site.cielaniska.top/api/generate-theme`（上游 Web 路由相对路径 `/api/generate-theme`，部署基址 `folia-site.cielaniska.top`，见 `aiText.ts:41` 与站点文档链接）。
+
+### 6.2 主题加载链（缓存 → AI → 封面兜底）
+
+上游加载链见 `src/hooks/useThemeController.ts`：缓存恢复（`:600-649`）→ AI 生成（`:732-747`）→ 封面取色兜底（`:659-660`）。
+
+| 阶段 | 上游出处 | iOS 实现 |
+| --- | --- | --- |
+| 本地缓存命中 | `themeCache.ts:16`（`dual_theme_<key>`）、`:21`（`theme_<key>` 旧版） | `ThemeCache.entry(for:)`；持久化 `theme-cache.json`；指纹取 `song.uid`，回退 `title|artistNames` 哈希 |
+| AI 代理接口 | `useThemeController.ts:744-747`；`aiText.ts:79-85` | `ThemeService.loadTheme(for:)` 第二步；失败回落兜底 |
+| 封面取色兜底 | `useThemeController.ts:659`（`extractColors(coverUrl, 5)`）；`colorExtractor.ts:87`（加权 k-means）；`coverPaletteAnalysis.ts:122` | `ColorPalette.extract(from:)`：32×32 采样 → OKLab → 5 簇 / 8 轮 k-means；`ColorPalette.theme(from:name:)` 生成双端主题 |
+| 手动覆盖 | 上游主题覆盖体系 | `ThemeService.setOverride(_:)`，覆盖优先于缓存/AI/兜底 |
+| 日光/暗色选择 | 上游 `isDaylight` 选端 | `AppSettings.daylightTheme`：`true`=浅色，`false`=暗色；`followSystemTheme` 为独立体系，首版未桥接 |
+
+### 6.3 兜底调色算法
+
+- 色彩空间：sRGB → 线性化 → OKLab（`ColorPalette.okLab` / `oklabToRgb`，矩阵对齐上游 OKLab 实现）。
+- 聚类：k-means 初始化取均匀样本，8 轮迭代；簇按人群占比排序；背景取亮度极端簇，强调色取饱和度最高簇，次要色取次大簇。
+- 无封面 / 取色失败：返回内置浅色/深色兜底主题（`ColorPalette.theme(from: [], name:)`）。
+- 与上游差异：上游封面取色为 50×50 像素 + 分箱加权 k-means++ 播种；iOS 首版为 32×32 像素 + 均匀播种 k-means，簇数 5、轮次 8；色相/人群规则对齐上游 `coverPaletteAnalysis.ts` 的亮度/饱和度/灰簇地板思路。
+
+---
+
+## 7. 验证方式
+
+### 7.1 已执行的静态自查
+
+- 括号/花括号/方括号配平扫描：先剥离 Swift 字符串字面量与注释再计数（`ModRuntimeContext.swift` 正则字面量内括号仍有少量计数噪声，代码本体已逐行核对）；本轮改动文件配平结果：paren/brace/bracket 差值均为 0。
+- 契约类型/方法名逐项对照 `Folia/Core/`：`ModRuntimeProviding`、`SyncServiceProviding`、`ThemeProviding`、`InstalledMod`、`ModManifest`、`ModCommand`、`SyncStatus`、`Theme`、`Song`、`VisualizerRendering`、`VisualizerTuningStore.forStyle`、`HTTPSession/HTTPPool`、`AppPaths`、`Keychain`、`AppSettings`、`JSONValue`。
+- 发布者均按契约暴露 `AnyPublisher`（内部 `PassthroughSubject` + `eraseToAnyPublisher()`）。
+
+### 7.2 单测覆盖（`FoliaTests/`）
+
+| 测试文件 | 用例 |
+| --- | --- |
+| `ModsManifestTests.swift` | 合法清单解析、缺 id 抛错、非法 id 抛错、入口穿越拒绝、未知权限拒绝、folium 缺省产生告警 |
+| `ModsZipTests.swift` | stored/deflate 往返解压、`../` 穿越拒绝、绝对路径/`a/../../b` 拒绝、`.` 段归一化 |
+| `ModsStorageTests.swift` | 读写/存在/删除/键枚举、标准 1 MiB 超限抛错、音源 16 MiB 限额 |
+| `SyncCodingTests.swift` | 设置记录 / 双端主题记录（`SyncedDualTheme` light+dark）JSON 编解码往返、远端状态 null 字段解码 |
+| `ThemePaletteTests.swift` | 纯色封面主色提取方向、空色板兜底双端主题、默认主题字段非空 |
+
+### 7.3 未执行的验证（环境限制）
+
+- 本机为 Windows，无 Xcode/Swift 编译器，**未做真实编译与单元测试运行**；以上测试需在 macOS + Xcode 环境 `xcodebuild test` 验证。
+- 真机/模拟器未跑：模组 JS 执行、DOM 桥渲染、网络桥、媒体桥、同步收发、AI 主题请求均需在 iOS 运行环境联调。
+- 编译期需复核的风险点（静态扫描未发现断言错误，留待首编确认）：
+  - `JSValue` 各初始化器在当前 SDK 的 Swift 签名（`object:/bool:/int32:/undefinedIn:`）；
+  - `JSContext` 内 `undefined`/`null` 取值与 `objectForKeyedSubscript` 行为；
+  - `AVAssetImageGenerator.image(at:)` 异步结果字段；
+  - FFmpeg C API 桥接：宏常量替换值、`AVChannelLayout` 结构拷贝/释放、编码器 `sample_fmt` 可选指针、packet/frame 分配释放配对（明细见 §4.1）；
+  - 测试内 `ModStorageStore` 写入 `AppPaths.mods/<id>/storage.json`，模拟器沙盒可写。
+
+---
+
+## 8. 已知限制与决议摘要
+
+### 8.1 已知限制
+
+1. **视觉器模式占位**：`VisualizerRendering.mode` 契约枚举仅 fume/classic/cadenza/partita/diorama/pendolo，无模组用例位；模组渲染器 `mode` 以 `.classic` 占位，真实身份以 `styleID="mod:<modId>:<localId>"` 与 `styleDisplayName` 为准；声明式 `settings` 表单已渲染，无 `settings` 时面板返回 `nil`。
+2. **CSS 渲染子集**：仅文本/颜色/字号/字重/阴影/居中/纵向堆叠；无完整布局引擎、渐变、边框、图片、动画。
+3. **渲染栈不兼容**：WebGL/PIXI/Babylon 类模组首版不支持；上游导出窗口不生效的注册表（settingsSections 等）在 iOS 同样不登记。
+4. **RPC 回退**：无 Node 主入口进程，跨模组/宿主 RPC 首版回退 not-found；同模组内监听表可注册。
+5. **同步字段子集**：外观设置仅桥接 §5.2 字段；主题记录已打包双端 `DualTheme`；`/themes/bucket`、`/themes/list` 已桥接（清单桶批量 + 游标分页）。
+6. **AI 入参**：`lyricsText` 取真实歌词行 `fullText` 拼接（纯音乐用标题），2000 字符截断；`provider` 已按响应回写。
+7. **FFmpeg**：真 FFmpeg 路径已按完整 avformat/avcodec/swr/sws 链路实现；本机未编译，FFI 风险点见 §4.1，设备外环境走 AVFoundation 等效实现。
+8. **模组种类标注**：安装扫描阶段 `kinds` 仅标注 source/other；视觉类条目在激活后由注册表即时查询（`modVisualizerRenderer(id:)` / `modCommands()`）。
+9. **未桥接的上游服务**：playback 控制、ui、secrets、lyrics 辅助、theme 写覆盖、account、omni、equalizer、visualizer 设置、音源适配器协商；事件总线仅 §2.4 所列 4 个通知事件已广播，其余按豁免表待宿主发布者补齐；`omni.hooks` 实验通道首版不开放。
+10. **ZIP 限制**：不校验 CRC32；不支持 ZIP64 / 加密归档 / data descriptor。
+
+### 8.2 关键决议
+
+- 运行时：单模组 JSC 单队列隔离；卸载 disposer → 定时器 → 监听 → 注册表 → 释放 context；ESM 子集转 CJS，Promise 兜底 polyfill。
+- 渲染：上游 DOM 语义 → 原生镜像树 + CoreText 绘制；不引入浏览器内核或 WebView。
+- 压缩：自写 ZIP 解析 + Compression 框架 raw deflate；不引第三方压缩库。
+- 媒体：FFmpeg/AVFoundation 双路径，CI 接入静态库后切换真 FFmpeg。
+- 同步：Bearer + Keychain 存 token；LWW 后写赢；本地状态持久化；历史明文 token 自动迁移。
+- 主题：缓存 → AI 代理 → 封面 OKLab k-means 兜底；手动覆盖优先；日光/暗色按本地 `daylightTheme` 选端。

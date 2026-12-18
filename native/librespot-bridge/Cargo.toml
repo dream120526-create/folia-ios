@@ -1,0 +1,27 @@
+[package]
+name = "folia-spotify-bridge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "C ABI bridge exposing librespot Spotify track file resolution to Folia iOS"
+license = "MIT"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# librespot 0.8.0 (published 2025-11-10) is the stable split-crate release.
+# TLS backend: rustls + ring with webpki bundled roots. Avoids the system
+# SecureTransport/native-tls stack on iOS and keeps the static self-contained.
+librespot-core = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-metadata = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hyper = { version = "1", default-features = false, features = ["http1", "http2"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "net"] }
+
+[profile.release]
+# The bridge only resolves metadata; strip symbols to keep the static lib small.
+strip = true
+opt-level = 3
+lto = "thin"

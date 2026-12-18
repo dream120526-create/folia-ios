@@ -1,0 +1,286 @@
+# Stage Visualizers B —— 云阶 / 镜台 / 时计 与播放页舞台合成
+
+- 仓库：`F:\Agent_Work\Code\Foila-ios`
+- 上游参考（只读）：`F:\Agent_Work\Code\folia-major-upstream`
+- 目标平台：iOS 16.0 / Swift 5；不引第三方库；Metal/MetalKit/CoreAnimation 系统框架
+- 范围目录：`Folia/Visualizers/Partita/`、`Folia/Visualizers/Diorama/`、`Folia/Visualizers/Pendolo/`、`Folia/Visualizers/Stage/`、`FoliaTests/`；`Folia/Core/` 契约只读，未做 git 操作
+
+---
+
+## 1. 文件清单
+
+### Folia/Visualizers/Partita/（云阶 partita）
+
+| 文件 | 职责 | 上游对照 |
+| --- | --- | --- |
+| `PartitaTuning.swift` | 调参结构、默认值、区间解析、持久化字典 | `partita/tuning.ts`、`types.ts:536-542` |
+| `PartitaLayout.swift` | 字形拆分、词级随机偏移、顺序分栏、缓存键、LRU 缓存 | `partita/partitaLayout.ts` |
+| `PartitaOverlap.swift` | 词包络 reach、词对间距、行间距消解 | `partita/partitaOverlap.ts`、`glowWordOverlap.ts` |
+| `PartitaRenderer.swift` | `VisualizerRendering` 实现、舞台视图、chunk 视图、设置面板 | `partita/VisualizerPartita.tsx`、`PartitaChunk.tsx` |
+
+### Folia/Visualizers/Diorama/（镜台 diorama）
+
+| 文件 | 职责 | 上游对照 |
+| --- | --- | --- |
+| `DioramaTuning.swift` | 调参结构、几何可见性子结构、区间钳制、默认字典 | `diorama/tuning.ts`、`types.ts:1010-1097` |
+| `DioramaBeatRipples.swift` | 节拍计数器、编队脉冲、涟漪档位、歌词起跳、包络步进 | `diorama/dioramaBeatRipples.ts` |
+| `DioramaSceneConstants.swift` | 挂载窗口、邻行透明度、雾带、生命周期、配色阻尼、跟唱上限、编队音频缩放上限 1.44 | `diorama/dioramaSceneConstants.ts`、`cameraPath.ts:764` |
+| `DioramaMoteField.swift` | 帧/三轴结构、确定性伪随机、基数反函数、微尘滑窗写入、编队点生成、家族半径/簇半径 | `diorama/dioramaMoteField.ts`、`dioramaGeometry.ts`、`cameraPath.ts` |
+| `DioramaFormation.swift` | 路径帧（turtle 平移 + 朝向）、文本放置、13 镜头权重选型去重、逐镜头编队体素规格与消解 | `diorama/cameraPath.ts:196-262,359-547,870-1010`、`dioramaGeometry.ts:28-34` |
+| `DioramaTextMeasure.swift` | CoreText 栅格字号词宽测量、分词前缀推进、px→世界单位换算 | `diorama/dioramaTextRaster.ts`、`fontStacks.ts`、`dioramaSceneLayout.ts:203` |
+| `DioramaParticleModel.swift` | 编队点云 + 微尘 + 涟漪顶点模型、配色阻尼、生命周期透明度；编队规格与词宽测量接入 | `diorama/dioramaParticleModel.ts`、`dioramaParticleMaterials.ts` |
+| `DioramaMetalView.swift` | MTKView 点精灵渲染管线、视角投影、节拍订阅 | `diorama/VisualizerDiorama.tsx` |
+| `dioramaShaders.metal` | 顶点/片元着色器（软圆点精灵） | three.js 粒子材质等价物 |
+
+### Folia/Visualizers/Pendolo/（时计 pendolo）
+
+| 文件 | 职责 | 上游对照 |
+| --- | --- | --- |
+| `PendoloTuning.swift` | 调参结构、区间钳制、装饰枚举校验、默认字典 | `pendolo/tuning.ts`、`types.ts:630-657` |
+| `PendoloMotionProfile.swift` | 强度画像表、副歌强调呈现 | `pendoloMotionProfile.ts` |
+| `PendoloGeometry.swift` | 轮心位置、擒纵弧布局、邻行透明度/缩放 | `pendoloGeometry.ts` |
+| `PendoloClockworkMotion.swift` | 摆轮相位、秒轮/传动轮弹簧仿真、节拍换向 | `pendoloClockworkMotion.ts` |
+| `PendoloColorRuns.swift` | 相邻同色字形合并为排版段 | `pendoloColorRuns.ts` |
+| `PendoloParallax.swift` | 各部件分层视差高度表 | `pendoloParallax.ts` |
+| `PendoloDialProjection.swift` | 倾斜/镜像/轮心视角/分层投影矩阵、点投影、求逆 | `pendoloDialProjection.ts` |
+| `PendoloView.swift` | 表盘/齿轮/刻度/歌词标签舞台视图、节拍订阅、封面压表盘图层、摆轮主题图标层、设置面板 | `pendolo/VisualizerPendolo.tsx`、`PendoloClockworkCanvas.tsx`、`pendoloClockworkDraw2d.ts:213-232` |
+
+### Folia/Visualizers/Stage/（舞台合成）
+
+| 文件 | 职责 | 上游对照 |
+| --- | --- | --- |
+| `StageSongHandoff.swift` | 提交闸门决策、纯器乐确认、incoming 交接纯映射、交接进度曲线 | `songHandover.ts`、`useVisualizerSongHandoff.ts`、`services/automix/handoffProgress.ts` |
+| `StageStyleTransition.swift` | 软焦点转场关键帧、已显示层状态机 | `styleTransition/softFocus.ts`、`layerTransition.ts` |
+| `StageBackgroundView.swift` | 基底色 + 封面流体层 + 对角渐变/径向光晕 + 15 形状/20 微粒/主题图标槽位 + 暗角 | `backgrounds/common/GeometricBackground.tsx`、`FluidBackground.tsx` |
+| `StageCoverImage.swift` | 封面加载/缓存；离屏烘焙低分辨率 aspectFill 裁切 + CIGaussianBlur(σ=20) + 320 宽缩放 | `backgrounds/common/FluidBackground.tsx` |
+| `StageLucideIcons.swift` | 12 个 lucide-static 0.469.0 图标注册表、按名解析回退 Star；轻量 SVG path 解析（M/L/H/V/C/S/Q/A/Z，椭圆弧采样 24 段折线） | `services/lucideIconResolver.ts`、`lucidePath2d.ts` |
+| `StageVideoLayerFrame.swift` | aspectFill 基准、平移/缩放/旋转归一化数学 | `videoLayer/VideoLayer.tsx` |
+| `StageVideoLayerView.swift` | AVPlayer 循环、手势定位、独立 opacity 层、按歌/全局持久化 | `videoLayer/VideoLayer.tsx`、`stores/useVideoLayerSettingsStore.ts` |
+| `StageInputProvider.swift` | `VisualizerInputProviding` 实现：每帧输入、handoff 订阅、seek、按当前样式 id 调参回写 | `definition.ts` VisualizerSharedProps |
+| `StageHostView.swift` | SwiftUI 宿主模型（@Published 图层、惰性建宿主视图、CADisplayLink 刷新）、层叠合成、`renderer(forStyle:)` 解析、视频层装配、真 blur 转场修饰 | `VisualizerRenderer.tsx`、`VisualizerBackdrop.tsx` |
+| `PlayerStageView.swift` | 固定契约 `PlayerStageView: View`（UI 模块直接嵌用） | 播放页舞台 |
+| `StageVisualizersBootstrap.swift` | 三套渲染器注册入口 | `VisualizersBootstrap` |
+| `StageColor.swift` | Color↔UIColor 桥接、Binding 回调扩展 | — |
+
+### FoliaTests/
+
+| 文件 | 覆盖 |
+| --- | --- |
+| `StagePartitaLayoutTests.swift` | 顺序分栏数量与确定性、错落钳制/有序、防重叠间距非负、词包络随缩放单调 |
+| `StageVideoLayerFrameTests.swift` | aspectFill 缩放、基准变换、平移往返、缩放下限、旋转累加 |
+| `StageHandoffMappingTests.swift` | progressSince、交接进度边界/单调/crossover 对齐、提交闸门决策、纯器乐确认 |
+| `StageVideoLayerPersistenceTests.swift` | VideoLayerConfig / 按歌字典 Codable 往返、全局默认禁用 |
+| `StageDioramaFormationTests.swift` | 镜头选型确定性、跨行不重复、13 镜头编队体素非空且合法、路径帧计数推进、文本放置有界 |
+| `StageDioramaTextMeasureTests.swift` | 空串为零、拉丁/CJK 宽度为正且单调、前缀宽度不超总量、分词单元前缀推进有序 |
+| `StageHandoffIncomingTests.swift` | incoming 标题/艺术家/封面/主题/歌词/进度/行下标映射；同首（repeat-one）返回 nil；进度钳制 0..1 |
+| `StageLucideIconTests.swift` | 未命中回退 Star、注册表图标路径非空、circle 元素保留、路径按目标矩形缩放 |
+
+---
+
+## 2. 三套动画逐参数对照
+
+### 2.1 云阶 Partita
+
+| 参数 / 算法 | 上游位置（文件:行） | iOS 位置 |
+| --- | --- | --- |
+| 引导线开关 `showGuideLines` | `types.ts:537` | `PartitaTuning.swift`、`PartitaRenderer.swift` 设置面板 |
+| 语义排版 `useSemanticLayout` | `types.ts:538` | 同上 |
+| 错落区间 `staggerMin/Max` | `types.ts:539-540`；钳制 `partitaLayout.ts:83-94` | `PartitaTuningResolver.resolve` |
+| 防重叠 `avoidOverlap` | `types.ts:541` | 同上 |
+| 错落钳制 0…180、两端交换有序 | `partitaLayout.ts:85-91` | `PartitaTuningResolver.resolve` |
+| 字形拆分（Character 字形簇） | `partitaLayout.ts:71-77` | `partitaSplitGraphemes` |
+| 词级随机偏移（sin 哈希种子） | `partitaLayout.ts:97-125` | `buildPartitaWordConfigs` |
+| 混沌/平静/普通 的散布与旋转基准 | `partitaLayout.ts:103-108` | `buildPartitaWordConfigs` |
+| 顺序分栏：行数、chunk 长度不均、钳制 | `partitaLayout.ts:139-192` | `buildPartitaSequentialLayout` |
+| chunk 位置错落、缩放、旋转、marginBottom | `partitaLayout.ts:194-249` | `buildPartitaSequentialLayout` |
+| 视角透视 720/1000、列距 2rem | `partitaLayout.ts:244-247` | `PartitaSequentialLayout.perspective/columnGapRem` |
+| 缓存键构成（语义/字号桶/错落/引导线） | `partitaLayout.ts:278-291` | `buildPartitaLayoutCacheKey` |
+| LRU 缓存上限 48 | `partitaLayout.ts:59` | `PartitaLayoutCache` |
+| 行高系数 1.22 | `glowWordOverlap.ts:8` | `partitaGlowWordLineHeight` |
+| 活动态缩放 1.4 | `glowWordOverlap.ts:14` | `glowWordActiveScale` |
+| 包络 reach（活动 + 经过态采样 8 段） | `glowWordOverlap.ts:66-77` | `getGlowWordReach` |
+| 词对间距（朝对方伸出量） | `glowWordOverlap.ts:96-109` | `getGlowWordPairGap` |
+| 词距 0.8rem / 呼吸 0.05em / 行内填充 0.2rem | `partitaOverlap.ts:11-23` | `PartitaOverlap.swift` 常量 |
+| 行包络（turn 分量） | `partitaOverlap.ts:34-69` | `rowReach` |
+| 行间距消解（下一行为参照） | `partitaOverlap.ts:71-102` | `getPartitaOverlapSpacing` |
+| 容器浮动距离/周期/缓动 | `VisualizerPartita.tsx:157-177` | `partitaFloatConfig` + `applyFloatAnimation` |
+| 词着色（wordColors 命中，回退 accent） | `resolveWordColor` | `partitaResolveWordColor` |
+| 点击行 seek | `entry.tsx` `seeksOnLineClick` | `StageInputProvider.seekToLyric` |
+| 跟随切歌交接 | `entry.tsx` `followsSongHandoff` | `VisualizerMode.followsSongHandoff`（partita=true） |
+
+### 2.2 镜台 Diorama
+
+| 参数 / 算法 | 上游位置（文件:行） | iOS 位置 |
+| --- | --- | --- |
+| 运镜速度 `cameraSpeed` 0.55…1.85 | `tuning.ts:17` | `DioramaTuningResolver.resolve` |
+| 动效幅度 `motionAmount` 0.4…1.6 | `tuning.ts:18` | 同上 |
+| 音频响应 `audioReactivity` 0…1.5 | `tuning.ts:19` | 同上 |
+| 几何可见性（enabled/mode/strands/blobs/ribbons/rings） | `types.ts:1010-1024` | `DioramaGeometryVisibility` |
+| 粒子密度 96…1536 步 24 | `types.ts:1035-1040` | `DioramaLimits.particleDensity*` |
+| 粒子缩放 0.65…1.60 步 0.05 | `types.ts:1042-1046` | `DioramaLimits.particleScale*` |
+| 粒子辉光开关/强度 0.1…1.5 | `types.ts:1047-1051` | 同上 |
+| 显示粒子 `showParticles` | `types.ts:1052` | `DioramaTuning.showParticles` |
+| 微尘圆周 4…48 步 2 / 径向 1…4 步 1 | `types.ts:1053-1058` | `DioramaLimits.mote*` |
+| 普通辉光 / 灵魂出窍 / 渐变跟唱 / 关键字着色开关与强度 | `types.ts:1060-1097` | `DioramaTuning` 对应字段 |
+| 节拍涟漪强度 1.6 / 重拍 2.2 | `dioramaBeatRipples.ts:31-32` | `dioramaBeatRippleStrength` / `dioramaDownbeatRippleStrength` |
+| 节拍计数器（轻拍/重拍、同步态） | `dioramaBeatRipples.ts:34-41,55-66` | `DioramaBeatCounter` / `stepDioramaBeatCounter` |
+| 编队脉冲（呼吸）上限 1.44 | `cameraPath.ts:764`；`dioramaBeatRipples.ts:74-77` | `dioramaParticleAudioScaleMax` / `resolveDioramaBeatClusterPulse` |
+| 涟漪档位（0 低频 / 1 中频） | `dioramaBeatRipples.ts:92-102` | `resolveDioramaBeatRipple` |
+| 歌词起跳 0.25 / 重拍 0.4 / 上限 0.8 | `dioramaBeatRipples.ts:110-117` | `resolveDioramaLyricHop` |
+| 挂载窗口 前 3 / 后 2；出站 前 1 / 后 2；廊式 前 7 / 后 6 | `dioramaSceneConstants.ts:9-26` | `DioramaSceneConstants.swift` |
+| 邻行透明度表 | `dioramaSceneConstants.ts:33-40` | `resolveDioramaNeighborLineOpacity` |
+| 出站行透明度 | `dioramaSceneConstants.ts:45-46` | `resolveDioramaOutgoingLineOpacity` |
+| 字号 0.62 / 取景宽 0.72 / 最小适配 0.28 / 角度弧度 | `dioramaSceneConstants.ts:50-57` | `DioramaSceneConstants.swift` |
+| 雾带 12…30；近距溶解 2.0→0.9；远距生命周期 32→40 | `dioramaSceneConstants.ts:60-75` | 同上 |
+| 配色阻尼率 1.2/s | `dioramaSceneConstants.ts:80` | `dioramaColorDampRate` |
+| 跟唱不透明度 0.92 / 未唱 0.5 / 辉光上限 0.9 | `dioramaSceneConstants.ts:84-87` | 同上 |
+| 灵魂出窍参数（抬升/膨胀/交接 0.5s） | `dioramaSceneConstants.ts:92-100` | 同上 |
+| 渐变跟唱 hold 0.35s / trail 1.8s | `dioramaSceneConstants.ts:114-115` | 同上 |
+| 微尘壳半径 2.4 / 跨度 5.2 / 垂直压扁 0.64 | `dioramaMoteField.ts:75-77` | `DioramaMoteField.swift` 私有常量 |
+| 微尘窗口 后 2 / 前 5 / 共 8 | `dioramaMoteField.ts:36-38` | `dioramaMoteLinesBehind/Ahead/WindowLines` |
+| 槽位环取模 | `dioramaMoteField.ts:67-69` | `dioramaMoteSlot` |
+| 黄金角铺陈 + 基数反函数 + 确定性种子 | `dioramaMoteField.ts:122-164` | `writeDioramaMoteLine` |
+| 编队家族半径 box 0.5 / sphere 0.74 / cone 0.68 / torus 0.9 | `dioramaGeometry.ts:28-34` | `dioramaFamilyRadius` |
+| 编队锚点半径（含拉伸与脉冲上限） | `dioramaGeometry.ts:27-38` | `dioramaClusterRadius` |
+| 路径帧 buildPath/getFrame（turtle 位置 + 右/上/前三轴 + 偏航俯仰翻滚，越界钳首尾帧） | `cameraPath.ts:196-239` | `buildDioramaPath` / `getDioramaFrame` |
+| 文本放置（沿帧右/上轴偏移 + 翻滚 + 偏航，随 weaveScale 收窄） | `cameraPath.ts:243-262` | `getDioramaTextPlacement` |
+| 13 镜头枚举：pushIn/pullBack/orbit/track/crane/hold/swell/spiral/pendulum/flyby/arc/float/glide | `cameraPath.ts:359-366` | `DioramaShot`（`CaseIterable` 顺序一致） |
+| 镜头权重：副歌/词数/长音/断奏/段落起始 + calm·normal·chaotic 子模式 | `cameraPath.ts:400-504` | `dioramaShotWeights` |
+| 加权抽取 + 与前两个镜头去重 | `cameraPath.ts:506-547` | `weightedPick` / `basePick` / `getDioramaShot` |
+| 逐镜头编队体素规格（kind/r/u/d/scale/stretchY/upright/colorSlot/layer） | `cameraPath.ts:870-1010` | `buildDioramaFormation` / `DioramaFormationSpec` |
+| 消解顺序：分离（六轮推开，深度兜底 ≥1）→ 导轨 → 文本 → 导轨 → 文本 | `cameraPath.ts:793-858,1006-1010` | `separateSpecs` / `enforceRailClearance` / `enforceTextClearance` |
+| 文本安全带横向 5.2 / 纵向 1.4；导轨下限 2.8 + 半径 | `cameraPath.ts:830-858` | `textClearLateral` / `textClearVertical` |
+| 词宽测量：栅格字号 128、默认字重 700（主题 fontWeight 钳 100..900） | `dioramaTextRaster.ts:22-23` | `dioramaRasterFontPx` / `resolvedFontWeight` |
+| 主题字体栈：fontStyle 回落 sans/serif/mono；自定义 fontFamily/fontFamilyStack 前置去重 | `fontStacks.ts:21-25,99-108` | `builtinFontFamilies` / `dioramaThemeFontFamilies` |
+| 推进宽度测量（CoreText `CTLineGetTypographicBounds`）+ 分词前缀定位 | `dioramaTextRaster.ts` measureDioramaText / layoutDioramaActiveUnits | `dioramaMeasureTextWidth` / `dioramaMeasureActiveUnits` |
+| px → 世界单位 = 行字号 0.62 / 128 | `dioramaSceneLayout.ts:203` | `dioramaWorldPerPx` |
+| 确定性 seededUnit / hashSeed | `cameraPath.ts:100-113` | `dioramaSeededUnit` / `dioramaHashSeed` |
+
+### 2.3 时计 Pendolo
+
+| 参数 / 算法 | 上游位置（文件:行） | iOS 位置 |
+| --- | --- | --- |
+| 弧线半径 0.25…0.80 | `tuning.ts:17`；`types.ts:631` | `PendoloTuningResolver.resolve` |
+| 弧线角度 40…160 | `tuning.ts:18`；`types.ts:632` | 同上 |
+| 轮心 X -0.30…0.50 / 轮心 Y 0.20…0.80 | `tuning.ts:19-20`；`types.ts:633-634` | 同上 |
+| 擒纵弹性 0.5…2.0 | `tuning.ts:21`；`types.ts:635` | 同上 |
+| 活动句缩放 1.00…1.60 | `tuning.ts:22`；`types.ts:636` | 同上 |
+| 齿轮装饰 none/subtle/full | `tuning.ts:23`；`types.ts:637` | `PendoloGearDecor` |
+| 中心渐变 / 封面压表盘 / 线条辉光 / 镜像 | `types.ts:638-641` | `PendoloTuning` 对应字段 |
+| 倾斜 ±70° / 倾斜轴向 ±90° | `tuning.ts:24-25`；`types.ts:642-643` | 同上 |
+| 分层视差 0…2 | `tuning.ts:26`；`types.ts:644` | 同上 |
+| 轮心视角开关 / 高度 0.4…3 / 后退 0.2…3 | `tuning.ts:27-29`；`types.ts:645-647`；`dialProjection.ts:67-71` | 同上 |
+| 强度画像（平静/普通/混沌 9 项乘数） | `pendoloMotionProfile.ts:17-51` | `resolvePendoloMotionProfile` |
+| 副歌强调呈现（混色/光环/辉光/时长） | `pendoloMotionProfile.ts:70-84` | `resolvePendoloChorusPresentation` |
+| 镜像轮心 X | `pendoloGeometry.ts:20-24` | `resolvePendoloWheelCenterX` |
+| 擒纵弧布局（活动句角度 0、间距下限、±90° 裁窗、透明度/缩放） | `pendoloGeometry.ts:29-124` | `calculatePendoloWheelLayout` |
+| 齿轮齿数 传动 24 / 秒轮 15 | `pendoloClockworkMotion.ts:68-69` | 私有常量 |
+| 节拍齿轮刚度 260 / 阻尼 19；摆轮基幅 0.25 / 增益 0.6 / 刚度 140 / 阻尼 9 | `pendoloClockworkMotion.ts:70-81` | 私有常量 |
+| 贝斯归一化（0…1 / 0…255） | `pendoloClockworkMotion.ts:84-87` | `normalizePendoloBass` |
+| 擒纵步进（相位、秒轮、传动轮、摆轮换向） | `pendoloClockworkMotion.ts:93-168` | `stepPendoloClockworkMotion` |
+| 封面压表盘：圆内裁切（半径 baseRadius×0.88），alpha 0.42 ×（full 1.0 / 其余 0.6）；镜像时封面翻回 | `pendoloClockworkDraw2d.ts:213-232` | `updateCoverAndBalance` |
+| 摆轮主题图标：取 `theme.lyricsIcons[0]`，未命中回退 Star；位置 center+side×0.2R、y−0.75R，半径 0.28R | `VisualizerPendolo.tsx:510-516` | `updateCoverAndBalance` |
+| 配色分段合并 | `pendoloColorRuns.ts:12-29` | `buildPendoloColorRuns` |
+| 分层高度表（表盘 0 / 太阳 0.09 / 秒轮 0.1 / 传动 0.14 / 摆轮 0.2 / 歌词层 0.1 / 叠加层 0.02 / 齿厚 0.025） | `pendoloParallax.ts:17-38,57-66` | `PendoloParallax.swift` |
+| 倾斜投影 3×3 单应（Rodrigues + 透视） | `pendoloDialProjection.ts:32-64` | `buildPendoloTiltProjection` |
+| 轮心视角投影 | `pendoloDialProjection.ts:89-125` | `buildPendoloHubViewProjection` |
+| 镜像列取反 | `pendoloDialProjection.ts:128-141` | `buildPendoloDialProjection` |
+| 分层视差投影 | `pendoloDialProjection.ts:147-163` | `buildPendoloLayerProjection` |
+| 点投影（齐次除法 / 透视缩放） | `pendoloDialProjection.ts:166-179` | `projectPendoloDialPoint` |
+| 3×3 求逆（奇异返回单位阵） | `pendoloDialProjection.ts:182-195` | `invertPendoloProjectionMatrix` |
+
+---
+
+## 3. WebGL / three.js → Metal / CoreAnimation 移植决议
+
+1. **渲染后端**：镜台、时计以 MetalKit（`MTKView`）+ 自研点精灵/形状层为主；iOS 侧无 three.js 场景图，编队/齿轮/刻度由 CPU 按上游确定性算法生成顶点与路径，逐帧交给 GPU 合成。
+2. **着色器**：`dioramaShaders.metal` 对应上游粒子材质：顶点传入位置/颜色/尺寸/透明度，片元按到精灵中心距离做软圆羽化（上游辉光材质等价 2D 衰减）；未使用纹理采样。
+3. **相机与投影**：镜台视角投影在 `DioramaMetalView.dioramaMVP` 内用透视矩阵 + 沿飞行轴平移实现，退避距离 5.2（上游 `DIORAMA_HERO_DISTANCE`）；时计表盘 3×3 单应矩阵逐字投影，倾斜/镜像/轮心视角/分层视差与上游 `dialProjection.ts` 同构。
+4. **节拍来源**：上游 `beatImpact/downbeatImpact`（含 htdemucs 鼓 stem 与 beatAccents 低鼓占比）在 iOS 由 Core `BeatEvent`（`timeSec/strength/isDownbeat`）等效喂入；涟漪档位、脉冲、起跳、齿轮换向的算法分支保留，强度取事件 strength。
+5. **配色**：上游配色按 1.2/s 指数平滑追目标；iOS 在模型内对 primary/accent/secondary 做同率阻尼后再写入顶点。
+6. **性能**：粒子数随密度上限 1536 自适应（编队点云 + 微尘滑窗 + 涟漪环）；MTKView 帧率跟随 `UIScreen.maximumFramesPerSecond`；未砍视觉特征。120Hz 掉帧率 <1% 的目标需在真机测量（本机 Windows 无法编译运行）。
+7. **模糊转场（真模糊）**：上游 `filter: blur(8px)`；iOS 走 SwiftUI `.blur(radius:)` GPU 加速实现，不再以透明度/缩放等价。离开层 360ms 缓出（`cubic-bezier(0.4,0,1,1)`）、blur 8px、scale 1.02；进入层延迟 80ms、520ms 缓入（`cubic-bezier(0.16,1,0.3,1)`）、blur 8px、scale 1.02；关键帧数值对齐 `softFocus.ts:6-18`。
+
+---
+
+## 4. 舞台合成实现说明
+
+### 4.1 层叠顺序（`StageHostView`）
+
+1. 背景层 `StageBackgroundView`：主题基底色 → 封面模糊流体层 → 对角主副色 overlay 渐变 → 径向光晕 → 几何形状/主题图标/微粒 → 暗角。
+2. 视频背景层 `StageVideoLayerView`：本地视频循环，手势定位，歌词叠在其上。
+3. 渲染器容器：当前样式的 `VisualizerRendering` 视图；样式切换走软焦点转场。
+4. 转场覆盖：离开层淡出/模糊/缩放，进入层延迟 80ms 模糊落定。
+
+宿主为 SwiftUI `StageHostView` + `StageHostModel`（`@Published` 图层、惰性建宿主视图、`CADisplayLink` 刷新）；`PlayerStageView` 直接嵌入。样式解析用 `AppSettings.visualizerMode`（String）→ `renderer(forStyle:)`：内置按 rawValue 命中，否则查模组注册表（模组 styleID 形如 `"mod:<modId>:<styleId>"`），使模组注册的歌词样式也能被舞台渲染；调参回写走 `forStyle` 字符串键接口。内置六套行为不变。
+
+### 4.2 背景语义（对齐 `backgrounds/definition.ts`）
+
+- 三套动画共用 common 背景：基底 `theme.backgroundColor`；几何形状 15 个、微粒 20 个，由 seed 确定性铺陈。
+- 形状类型 circle/square/triangle/cross 分别对应 bass/lowMid/mid/treble 频段；图标槽位已接入 `StageLucideResolver`：主题 `lyricsIcons` 按名解析（kebab 化、空格转连字符），空名或未命中回退 Star；图标按 vocal 频段缩放。
+- 频段缩放：iOS 把频段能量 0…1 线性映射到缩放 [0.95, 1.45]（上游 `useTransform` 基准为 [10,200] 同区间）；形状与图标逐帧跟随频段。
+- 封面流体层 `StageCoverImageLoader`：远程/本地封面加载缓存；离屏烘焙低分辨率 aspectFill 裁切 + `CIGaussianBlur(σ=40/2=20)` + 320 宽缩放，1.5 放大交显示层完成，避免逐帧跑 CIFilter；背景色兜底 0.8 透明度。
+- 暗角：径向渐变透明 40% → 黑 0.6；可由背景配置关闭。
+- fume 模式按其 tuning `disableGeometricBackground`（默认 true）关闭几何形状；其他模式保持开启。
+
+### 4.3 视频背景层交互
+
+- **基准铺满**：`StageVideoLayerGeometry.aspectFillScale` 取宽/高铺满比的较大值，保证不出现上下大黑边；不做自动裁切，用户可在铺满基准上手动调整。
+- **手势**：单指拖动改中心归一化偏移（-1…1 乘半宽/半高）；双指捏合改缩放（下限 0.2）；双指旋转改弧度。三轴增量独立累加。内部帧字段命名 `videoFrame`（不遮蔽 `UIView.frame`）。
+- **独立透明度**：`configure(videoPath:enabled:opacity:persistence:)` 接收 `opacity:`，独立 `layerOpacity` 写入 `playerLayer.opacity`，与开关/帧变换互不影响。
+- **持久化**：先查按歌表 `videoLayerPerSong[song.uid]`，命中则写回按歌；否则写全局 `videoLayerGlobal`。配置含 `enabled/videoPath/frame/opacity/muted`，Codable 往返有单测覆盖。
+- **播放**：`AVPlayer` 循环（`actionAtItemEnd = .none`，播完回零重播），静音；文件不存在时静默退化为无视频层。
+- **关闭**：`VideoLayerConfig.enabled = false` 时整层隐藏。
+
+### 4.4 样式转场与切歌 handoff
+
+- **转场关键帧**（`softFocus.ts`）：离开层 opacity 0 / blur 8px / scale 1.02，时长 360ms，缓出 `cubic-bezier(0.4,0,1,1)`；进入层同起点，延迟 80ms，时长 520ms，缓入 `cubic-bezier(0.16,1,0.3,1)`；模糊由 SwiftUI `.blur(radius:)` GPU 完成。
+- **已显示层状态机**（`layerTransition.ts` `nextShownLayers`）：最多挂两层；离开层压在旧层上、新层压在离开层上；新变更替换等待中的变更；回调掉过后旧层立即移除。
+- **incoming 轨道交接**：`StageInputProvider` 把 `playback as? PlaybackHandoffProviding` 订阅 `handoffPublisher`，缓存 `handoff`；纯函数 `stageBuildIncomingHandoff(currentSeed:handoff:theme:)` 组装 `SongHandoff`——incoming 标题/艺术家/封面/主题/歌词/当前时间/行下标/进度（钳制 0..1）。当前歌与 incoming 同一首（repeat-one）按上游语义返回 nil。
+- **提交闸门**（`songHandover.ts`）：同一首歌词变了就地提交；新歌词未到先观察；纯器乐以播放进度 ≥2s 或挂钟宽限 8s 确认；空签名不视为内容变化。
+- **交接进度**（`handoffProgress.ts`）：`progressSince` 从中途跟随仍走完整曲线；`mapTrackHandoffProgress` 按 crossover 对齐 50%，再经 smoothstep；crossover 落在端点时退回线性。
+
+---
+
+## 5. 豁免项与已知限制
+
+1. **Pendolo 鼓 stem（任务书指定豁免）**：上游 `usePendoloBeatFx.ts` 依赖 htdemucs 鼓 stem 的鼓点/低鼓强度；iOS 无该 stem，改用 Core `BeatEvent` 的 downbeat 等效驱动摆轮换向与齿轮对位。其余参数（齿数、刚度、阻尼、摆轮基幅/增益、画像乘数、投影矩阵）逐一对照上游。
+2. **Diorama 节拍附属信号**：上游 `beatAccents` 低鼓占比、`beatImpact/downbeatImpact` 乘算在 iOS 以事件 strength 近似；涟漪档位选择与包络步进算法保留。
+3. **Metal 管线待真机校验**：本机 Windows 无法编译；顶点描述符、点精灵尺寸、混合状态、`device.makeDefaultLibrary()` 空安全、`preferredFramesPerSecond` 在 iOS 16 的可用性，在首次真机构建时需按 MTKView 反馈核对（着色器源码与顶点结构已对齐）。
+4. **语义分词 helper 不在本目录**：上游 `buildPostLyricLayoutUnits` 的 CJK 语义分词由 Lyrics 模块提供；iOS 以 `LyricWord` 作为排版单位，词边界折叠进闸门签名。
+5. **图标覆盖范围**：iOS 只打包 12 个 lucide-static 0.469.0 图标（star/flower/heart/moon/sun/music/sparkles/cloud-rain/umbrella/smile/leaf/store）；主题 `lyricsIcons` 命不中其余 slug 时回退 Star。
+6. **Diorama 模型 seed**：当前实现 seed 在模型 init 固定，未按新歌重建（编队确定性由 seed + 行号派生；新歌切换时模型重建路径待真机首构建核对）。
+7. **频段缩放基准差异**：上游 `useTransform` 基准 [10,200]，iOS 频段值已归一化 0..1，映射到同区间 [0.95,1.45]；观感等价，数值基准不同。
+8. **SVG 解析保真度**：路径解析器支持 M/L/H/V/C/S/Q/A/Z，椭圆弧采样 24 段折线；相对三次贝塞尔/S 命令的控制点按绝对坐标处理，注册表内路径以绝对坐标为主，相对命令的控制点保真度有限。
+9. **文件收录**：新增 `.swift`/`.metal` 由 XcodeGen 目录 glob 自动收录（`project.yml` app target sources `- Folia`，测试 target `- FoliaTests`）；首构建需核对目标文件未被遗漏。
+
+---
+
+## 6. 验证方式
+
+### 6.1 自动化单测（`FoliaTests/`）
+
+- `StagePartitaLayoutTests`：分栏数量 ≤ 词数且非空；同输入布局确定；错落越界钳到 0/180 且两端有序；防重叠间距非负；词包络随缩放单调增大。
+- `StageVideoLayerFrameTests`：aspectFill 在同比例/宽视口/高视口下取值正确；基准变换中心落在视口中心；平移归一化往返一致；捏合下限 0.2；旋转累加。
+- `StageHandoffMappingTests`：`progressSince` 起点 1 返回 1；进度曲线边界 [0,1] 且单调；50% 对齐 crossover；闸门四种决策（就地提交/观察/新歌提交/等待）；纯器乐确认（播放时长 / 宽限两路）。
+- `StageVideoLayerPersistenceTests`：配置与按歌字典 Codable 往返一致；全局默认禁用。
+- `StageDioramaFormationTests`：同种子同镜头选型确定；跨行镜头不重复；13 镜头编队体素均非空且家族合法；路径帧计数正确、位置逐帧推进；文本放置偏移有界。
+- `StageDioramaTextMeasureTests`：空串宽度为零；拉丁/CJK 宽度为正且长串大于短串；前缀宽度不超整行；分词单元前缀推进单调有序。
+- `StageHandoffIncomingTests`：incoming 标题/艺术家/封面/主题/歌词/进度/行下标正确映射；同首（repeat-one）交接返回 nil；溢出进度钳到 1。
+- `StageLucideIconTests`：未命中图标名回退 Star；12 个注册表图标路径非空；flower/music 的 circle 元素保留；路径按目标矩形等比缩放。
+
+### 6.2 人工验证清单（真机）
+
+1. 启动后调用 `StageVisualizersBootstrap.bootstrap()`，注册表含 partita/diorama/pendolo。
+2. 三套模式各切歌、暂停、拖动进度条：歌词时钟、当前行高亮、邻行淡出、颗粒/齿轮节奏与上游观感一致。
+3. 视频背景：开启后铺满无黑边；拖动/捏合/旋转生效；按歌调整切歌保留、全局调整同步；关闭后隐藏；透明度随配置独立变化。
+4. 模式切换：旧层淡出模糊缩放、新层延迟落定；快速来回切换不残留旧 WebGL/Metal 层；模组注册样式同样可被舞台解析渲染。
+5. 切歌交接：crossfade 期间 incoming 标题/封面/主题/歌词跟随；单曲循环不触发双标题；提交闸门在歌词加载间隙不弹空词。
+6. 性能：120Hz 下掉帧率 <1%；密度上限内编队/微尘不卡顿；暂停时动画停在当前帧。
+
+### 6.3 编译自查
+
+- 新增 Swift 文件括号/花括号/方括号逐文件配平；`DioramaMoteField.swift` 注释内 `[0,1)` 造成的统计偏差已核对为注释文本，代码结构平衡。
+- 仅使用系统框架：Foundation / SwiftUI / UIKit / QuartzCore / Metal / MetalKit / AVFoundation / Combine / simd / CoreGraphics / CoreText。
+- 新 API 按 iOS 16.0 门禁；未引入第三方依赖。
+- 本机 Windows 无法编译运行；Metal 管线与单测在真机/Xcode 首构建时复核。

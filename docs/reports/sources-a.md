@@ -1,0 +1,209 @@
+# Folia iOS 音源模块交付报告（Sources A：本地 / Navidrome / 酷狗 / QQ）
+
+- 范围：`Folia/Sources/Local/`、`Folia/Sources/Navidrome/`、`Folia/Sources/Kugou/`、`Folia/Sources/QQ/`、`Folia/Sources/Shared/`（共享加密/JSON 辅助）、`Folia/Sources/BuiltinSourcesBootstrap.swift`、`FoliaTests/SourcesA*.swift`、本报告；未改动 `Folia/Core/` 契约，未执行任何 git 操作。
+- 部署目标：iOS 16.0 / Swift 5；除系统框架（CommonCrypto / Compression / SQLite3 C API / Security）外未引入第三方库。
+- 编译环境说明：本机为 Windows，无法编译 Swift；「验证方式」中涉及真机/网络行为的条目均标注「待真机验证」。纯逻辑（签名、加密、索引、id 口径、Subsonic 参数、KRC/QRC 解密）已由单测覆盖。
+
+## 1. 文件清单
+
+| 文件 | 职责 |
+| --- | --- |
+| `Folia/Sources/Shared/SourceCrypto.swift` | 共享加密：MD5/SHA256、KRC 解密（XOR + zlib）、QRC 手写 3DES/DES 解密、zlib/raw deflate 解压、hex 解析、随机串 |
+| `Folia/Sources/Shared/SourceHTTP.swift` | 共享 JSON 取值（dict/array/string/int/double/node）、HTTP→SourceError 映射、查询串拼装；失败抛错，不吞成 nil |
+| `Folia/Sources/Local/LocalTrack.swift` | 本地曲库持久化记录（Codable/Hashable/Sendable） |
+| `Folia/Sources/Local/LocalIndexStore.swift` | SQLite3 索引：`tracks` 表 + `tokens` 倒排表；全量重建/upsert/交集搜索；按文件夹/专辑/歌手分组；分词（拉丁按词、CJK 单字 + 二元组） |
+| `Folia/Sources/Local/LocalMetadataReader.swift` | AVFoundation 读取标签/封面/内嵌歌词；音频后缀判定；同名 `.lrc` 侧车定位 |
+| `Folia/Sources/Local/LocalLibraryStore.swift` | `@MainActor ObservableObject`：`@Published songs`、`importFiles(urls:) async`、`rescan()`、分组浏览、搜索、曲目回查；导入复制到 `AppPaths.localMusic`，封面落 `imageCache` |
+| `Folia/Sources/Local/LocalAudioSource.swift` | `LocalAudioSource`：本地文件直链；侧车/内嵌歌词交 `LyricTextParser`；专辑/歌手浏览 |
+| `Folia/Sources/Navidrome/NavidromeClient.swift` | Subsonic 1.16.1 客户端：`u/t/s/v/c/f` 参数、token=md5(password+salt)；搜索/专辑/歌手/歌单/收藏/流/封面/歌词；专用 URLSession + 定向自签信任代理（仅配置主机、开关开启时接受自签）；serverURL 存 `AppSettings.navidromeServerURL`，账号密码/会话存 Keychain |
+| `Folia/Sources/Navidrome/NavidromeSource.swift` | `NavidromeAudioSource`：歌曲/专辑/歌手/歌单/收藏/日推(random)/红心/封面映射；结构化歌词直构 `LyricData`，普通歌词交解析器；加歌单；移除/建歌单抛 notAvailable |
+| `Folia/Sources/Kugou/KugouCrypto.swift` | 酷狗签名/设备标识：安卓/网页/匿名搜索 MD5 签名、trackKey、mid/dfid 生成 |
+| `Folia/Sources/Kugou/KugouClient.swift` | 直连网关客户端：鉴权搜索 / 匿名 v2 兜底、播放流、歌词检索/下载、用户歌单、歌单曲目/详情、日推、扫码 key/轮询；专辑/歌手信息与单曲（mobilecdn 公开 GET）；歌单加歌、建歌单写接口；凭据 Keychain |
+| `Folia/Sources/Kugou/KugouModels.swift` | 响应归一化：递归解包歌曲数组、hash/封面/歌手/歌单映射；歌曲 id=大写 hash，`lyricIds["kugou"]=hash` |
+| `Folia/Sources/Kugou/KugouQRLoginSession.swift` | `KugouQRLoginSession`：扫码 key 生成 + 轮询状态（0 过期 / 1 待扫 / 2 待确认 / 4 成功） |
+| `Folia/Sources/Kugou/KugouSource.swift` | `KugouAudioSource`：搜索/回查缓存/播放流/KRC 歌词/歌单/收藏（按名匹配）/日推；专辑详情、歌手单曲；歌单加歌、建歌单；删歌单曲目/删除歌单/红心抛 notAvailable（AES+RSA 包裹未移植） |
+| `Folia/Sources/QQ/QQClient.swift` | musicu.fcg 客户端：通用 `call(module:method:param:comm:)`；精简匿名 comm / 安卓 comm；Cookie/会话 Keychain |
+| `Folia/Sources/QQ/QQModels.swift` | 归一化：songmid/数字 songid/歌手/专辑/封面/歌单映射；`song.id=songmid`，`publicId=数字 songid`，`lyricIds["qq"]=songmid` |
+| `Folia/Sources/QQ/QQSource.swift` | `QQAudioSource`：搜索/详情回查/GetVkey 播放流/QRC 歌词/自建歌单/我喜欢/每日推荐(202)/红心读写/歌单增删；ptlogin2 网页扫码 + Cookie 登录；专辑/歌手/建歌单抛 notAvailable |
+| `Folia/Sources/QQ/QQPtlLoginSession.swift` | `QQPtlLoginSession`：ptqrshow 取二维码/qrsig → ptqrlogin 轮询（ptqrtoken=hash33(qrsig,0)）→ check_sig/login_jump/authorize 换 code → musicu QQLogin 换 musickey/musicid；MQTT 常驻链路豁免 |
+| `Folia/Sources/BuiltinSourcesBootstrap.swift` | `enum BuiltinSourcesBootstrap { @MainActor static func bootstrap() }`：向 `SourceRegistry.shared` 注册本地/Navidrome/酷狗/QQ |
+| `FoliaTests/SourcesACryptoTests.swift` | MD5/SHA256 向量、hex 解析、KRC 往返、QRC 固定向量解密 |
+| `FoliaTests/SourcesASignatureTests.swift` | 酷狗三类签名、trackKey、mid/dfid 形状 |
+| `FoliaTests/SourcesAIndexTests.swift` | 本地分词 + SQLite 倒排交集 + 分组统计 |
+| `FoliaTests/SourcesASubsonicTests.swift` | Subsonic token 派生、`v/c/f` 口径、salt 格式、流/封面直链 |
+| `FoliaTests/SourcesAIdMappingTests.swift` | 酷狗大写 hash、QQ songmid/publicId/lyricIds 口径映射 |
+| `FoliaTests/SourcesAQrLoginTests.swift` | QQ ptuiCB 参数解析、转义还原、ptqrtoken/webGtk hash33 口径与截断 |
+| `FoliaTests/SourcesAQrLoginTests.swift` | ptuiCB 单引号参数解析与转义、ptqrtoken/webGtk 的 hash33 口径与掩码 |
+
+## 2. 能力矩阵
+
+能力族对齐 Core `SourceCapabilities` 与上游 `docs/folium/sources.md` §3：`search / songs / playbackAudio / lyrics / auth / library / catalog / recommendations / mutations / covers / crossSourceLyrics`。
+
+### 2.1 本地（`local`）
+
+| 能力 | 状态 | 说明 / 代码位置 |
+| --- | --- | --- |
+| search | ✅ 支持 | `LocalAudioSource.search` → `LocalLibraryStore.searchSongs` → 倒排交集 |
+| songs | ✅ 支持 | `song(id:)` 回查本地曲目 |
+| playbackAudio | ✅ 支持 | 沙盒文件直链；MIME 按后缀判定 |
+| lyrics | ✅ 支持 | 同名 `.lrc` 侧车优先，其次内嵌歌词；交 `LyricTextParser` |
+| auth | ❌ 不支持 | 本地曲库无账号体系 |
+| library | ✅ 支持 | 文件夹 / 专辑 / 歌手浏览分组（`LocalLibraryStore.folderGroups/albumGroups/artistGroups`） |
+| catalog | ✅ 支持 | 专辑、歌手曲目列表 |
+| recommendations | ❌ 不支持 | 本地无推荐源 |
+| mutations | ❌ 不支持 | 导入/扫描由 UI 桥与文件系统完成，音源侧不提供红心/歌单写 |
+| covers | ✅ 支持 | 封面缓存文件名，直链 `imageCache/local/` |
+| crossSourceLyrics | ❌ 不支持 | 未声明跨源配歌词 |
+
+### 2.2 Navidrome（`navidrome`）
+
+| 能力 | 状态 | 说明 / 代码位置 |
+| --- | --- | --- |
+| search | ✅ 支持 | `search3`，歌曲/专辑/歌手一并返回 |
+| songs | ✅ 支持 | `getSong` 回查；`data.navidromeId` 留服务端 id |
+| playbackAudio | ✅ 支持 | `/rest/stream`，`format`：低/高码率 mp3，无损不传 format 由服务端直出 |
+| lyrics | ✅ 支持 | 优先 `getLyricsBySongId` 结构化歌词直构 `LyricData`；其次 `getLyrics` 原文交解析器 |
+| auth | ✅ 支持 | `serverURL` + 账号密码；`login(username:password:serverURL:)` 校验后落 Keychain；专用会话可对配置主机接受自签证书（开关默认关，见 §4.9） |
+| library | ✅ 支持 | 用户歌单、收藏（starred2）、红心（star/unstar）、红心状态 |
+| catalog | ✅ 支持 | 专辑详情、歌手详情及其曲目 |
+| recommendations | ✅ 支持 | `getAlbumList2(type=random)` 随机曲目 |
+| mutations | ⚠️ 部分 | 红心、向已有歌单加歌（`updatePlaylist`）；移除曲目、新建歌单抛 notAvailable（需按歌曲序号/创建接口，本轮未开放） |
+| covers | ✅ 支持 | `getCoverArt` 稳定直链（带认证参数） |
+| crossSourceLyrics | ❌ 不支持 | 未声明 |
+
+### 2.3 酷狗（`kugou`）
+
+| 能力 | 状态 | 说明 / 代码位置 |
+| --- | --- | --- |
+| search | ✅ 支持 | 鉴权 `/v3/search/song`；失败回退匿名 v2 `/v2/search/song`（签名对齐上游） |
+| songs | ✅ 支持 | 近期结果按 hash 缓存回查；详情回查走缓存 |
+| playbackAudio | ✅ 支持 | `/v5/url`（128/320/flac/super 档位）；兜底旧版 `m.kugou.com/app/i/getSongInfo.php`；空地址抛 vipRequired |
+| lyrics | ✅ 支持 | 检索 → 下载；`contenttype=0` 为 KRC：base64 → 跳 4 字节头 → XOR 16 字节密钥 → zlib 解压，交解析器 |
+| auth | ✅ 支持 | 扫码（`KugouQRLoginSession`）+ Cookie；token/userid/dfid/cookie 存 Keychain |
+| library | ✅ 支持 | 用户自建歌单；收藏按「我喜欢/收藏/喜欢」名称匹配定位 |
+| catalog | ✅ 支持 | 专辑信息/曲目（`mobilecdn.kugou.com/api/v3/album/info·song`）、歌手信息/单曲（`/api/v3/singer/info·song`）；老版公开 GET 端点，字段以真机回包为准 |
+| recommendations | ✅ 支持 | 日推 `everyday_song_recommend` |
+| mutations | ⚠️ 部分 | 歌单加歌（`/v6/add_song`）、建歌单（`/v5/add_list`）已实现；删歌单曲目、删除歌单、红心走 `playlistAesEncrypt + rsaEncrypt2` 加密包裹，本轮未移植（见 §4.10）；写操作依赖有效会话 |
+| covers | ✅ 支持 | 封面 URL 归一化（`kgimg` 占位、协议补全） |
+| crossSourceLyrics | ❌ 不支持 | 未声明 |
+
+### 2.4 QQ 音乐（`qq`）
+
+| 能力 | 状态 | 说明 / 代码位置 |
+| --- | --- | --- |
+| search | ✅ 支持 | `music.search.SearchCgiService / DoSearchForQQMusicLite`（精简匿名 comm） |
+| songs | ✅ 支持 | 详情 `music.pf_song_detail_svr / get_song_detail_yqq`；近期缓存回查 |
+| playbackAudio | ✅ 支持 | `music.vkey.GetVkey / UrlGetVkey`；文件名规则 128→M500 / 320→M800 / flac→F000 / ape→A000 / m4a→C400；`purl` 空抛 vipRequired |
+| lyrics | ✅ 支持 | `PlayLyricInfo`；十六进制密文 → 手写 3DES 解密 → zlib 解压，交解析器 |
+| auth | ✅ 支持 | ptlogin2 网页扫码（`QQPtlLoginSession`，轮询 ptqrlogin）+ Cookie 粘贴兜底；换到的 `musickey/musicid` 落成 `uin/qm_keyst/qqmusic_key` 会话 Cookie，存 Keychain；QIMEI 设备引导未移植，被风控拦截时抛 authRequired（见 §4.6） |
+| library | ✅ 支持 | 自建歌单 `PlaylistBaseRead/GetPlaylistByUin`；「我喜欢」目录 dirId=201，按名匹配定位 |
+| catalog | ⚠️ 部分 | 专辑/歌手详情需歌手/专辑 mid 直连，本轮抛 notAvailable |
+| recommendations | ✅ 支持 | 每日推荐 `aiDissInfo / uniform_get_Dissinfo`（dirid=202, optype=3） |
+| mutations | ⚠️ 部分 | 红心读写（`SongFavRead/IsSongFanByMid`、`PlaylistDetailWrite/AddSonglist·DelSonglist`，dirId=201）；歌单加/删曲目；新建歌单抛 notAvailable。写操作依赖有效会话 Cookie |
+| covers | ✅ 支持 | 封面 `y.gtimg.cn` 规则归一化 |
+| crossSourceLyrics | ❌ 不支持 | 未声明 |
+
+## 3. 验证方式
+
+### 3.1 单测（已落盘，待 Xcode 编译运行）
+
+| 测试文件 | 覆盖点 |
+| --- | --- |
+| `SourcesACryptoTests` | MD5 已知向量（`abc` / 空串）、SHA256 向量、hex 解析非法拒绝；KRC 自造明文往返（压缩→XOR→base64→解密还原）；QRC 上游固定向量密文→明文（含小写/空白容差）；空/非法密文拒绝 |
+| `SourcesASignatureTests` | 酷狗安卓/网页/匿名搜索签名与 MD5 拼装一致；trackKey 向量；mid 32 位、dfid 24 位形状 |
+| `SourcesAIndexTests` | 拉丁分词、CJK 单字 + 二元组、标点拆分；标题+艺人交集搜索；分组统计计数 |
+| `SourcesASubsonicTests` | token=md5(password+salt)；`v=1.16.1 / c=Folia / f=json`；salt 16 位十六进制；stream/coverArt 直链含 id 与 format/size |
+| `SourcesAIdMappingTests` | 酷狗 id/lyricId 大写；QQ `id=songmid`、`publicId=数字 songid`、`lyricIds["qq"]=songmid`、`data.songId`；歌单摘要映射；无 mid 曲目回退 |
+
+### 3.2 待真机 / 网络验证（Windows 无法编译，需 Xcode + 设备）
+
+1. **编译安装**：XcodeGen 生成工程，连接真机构建；启动后 `SourceRegistry.shared.sources` 含四个音源 id。
+2. **本地**：批量导入音频 → 标签/封面/侧车歌词读取；重启后曲库索引保留；搜索常用中文/英文曲目；按文件夹/专辑/歌手浏览。
+3. **Navidrome**：填服务器地址 + 账号密码登录；搜索、专辑/歌手、歌单、收藏、起播、歌词、封面；自签证书场景见 §4.9。
+4. **酷狗**：匿名搜索起播；专辑/歌手曲目列表；扫码或 Cookie 登录后读歌单/收藏、加歌、建歌单；KRC 逐字歌词；会员/版权曲目确认抛 vipRequired。
+5. **QQ**：匿名搜索起播；ptlogin2 扫码或 Cookie 登录后读歌单/我喜欢/日推；QRC 歌词；红心/歌单增删；会员曲目确认抛 vipRequired。
+6. **抓包核对**：各音源请求头 UA/Cookie/Referer；限流(429)/鉴权失败(401/403)映射为 SourceError，未被吞成空结果。
+
+## 4. 决议记录（含依据）
+
+### 4.1 本地索引选型：SQLite3 + 自建倒排，不引第三方
+- 曲目持久化在 SQLite3 `tracks` 表，倒排 `tokens(token, track_id, field)`；查询分词后取交集（AND），命中走等值索引，不做全表扫描。
+- 分词：拉丁按词；CJK 按单字 + 相邻二元组（提升中文短语召回）；查询词同口径分词。
+- 目标：10 万首规模搜索 <200ms；系统 SQLite3 C API，无第三方依赖。工程在 `project.yml` 显式加 `-lsqlite3`（`OTHER_LDFLAGS`）；CommonCrypto/Compression 随 SDK，无需额外链接。
+- 依据：上游本地索引思路见 `src/utils/localLibraryIndex.ts`、`localMetadataWorkerClient.ts`（`F:\Agent_Work\Code\folia-major-upstream\src\utils\`）；倒排/分词为本工程自行决议。
+
+### 4.2 失败语义：「确实没有」与「没问到」分开
+- 确实没有 → 返回 nil / 空页；请求失败、超时、限流、解析失败、鉴权失效 → 抛 `SourceError`（network / invalidResponse / rateLimited / authRequired / vipRequired 等），不吞成 nil 或空页。
+- HTTP 错误映射见 `SourceHTTPError.make`：401/403→authRequired，429→rateLimited，404→notAvailable，其余→network；JSON 解析失败→invalidResponse。
+- 依据：`docs/folium/sources.md` §3「没有和没问到分开答」；Core `SourceError` 契约。
+
+### 4.3 凭据口径：一律 Keychain
+- cookie / token / 密码 / 账号会话全部存 Keychain（`Keychain.set/get/setJSON/getJSON`）；禁止硬编码、禁止 UserDefaults 存凭据。本地历史/索引不含敏感信息，按契约落文件/UserDefaults。
+- 依据：Core `Settings.swift` Keychain 段；任务红线。
+
+### 4.4 Navidrome：Subsonic 认证与空结果口径
+- 认证：`token = md5(password + salt)`，salt 每次请求 8 字节随机 → 16 位十六进制；参数 `u/t/s/v=1.16.1/c=Folia/f=json`。
+- 服务端明确空结果返回 nil/空；鉴权失败/限流/解析失败抛错。上游 `navidromeService.ts` 中部分兜底吞错行为不照搬（红线：不许吞成 nil）。
+- 依据：Subsonic API 文档 http://www.subsonic.org/pages/api.jsp ；上游 `src/services/navidromeService.ts`、`appNavidromeLyrics.ts`。
+
+### 4.5 酷狗 / QQ：直连公开端点，iOS 无 Node 运行时
+- 上游桌面/网页版经本地/Node 包后端（KuGouMusicApi、`@yakult-green-tea/qq-music-api`）转发；iOS 无 Node，本轮改为直连平台公开端点，复用上游核实过的模块/参数/签名。
+- **酷狗**：网关 `gateway.kugou.com` + `x-router` 模块路由；平台 lite（appid=3116、clientver=11440、盐 `LnT6xpN3khm36zse0QzvmgTZ3waWdRSA`）；签名仅 MD5，未发现 AES/RSA 包裹 GET/JSON-POST 路由。匿名兜底走 `complexsearch.kugou.com/v2/search/song`。
+- **QQ**：`u.y.qq.com/cgi-bin/musicu.fcg`，POST JSON，`comm` 分精简匿名 / 安卓两套；搜歌/歌词走匿名，播放走 `GetVkey`。
+- 依据：
+  - KuGouMusicApi v1.6.0（路由/签名/参数）：https://github.com/MakcRe/KuGouMusicApi
+  - QQ API 包 3.3.9（musicu 模块表、文件名规则、GetVkey、歌词参数）：https://registry.npmjs.org/@yakult-green-tea/qq-music-api/-/qq-music-api-3.3.9.tgz
+  - 上游部署与登录约束：`docs/qq-music-deployment.md`、`docs/ku-go-api-docs.md`（`F:\Agent_Work\Code\folia-major-upstream\docs\`）
+
+### 4.6 QQ 扫码登录：ptlogin2 网页 HTTP 轮询（MQTT 链路豁免）
+- 上游三种扫码（微信/QQ/QQ 音乐 App）中，MQTT WebSocket 常驻连接 + ptlogin/QIMEI 设备引导这一路按任务要求**豁免**（iOS 端不常驻 MQTT 通道，上游依赖服务端透传扫码状态）。
+- 本轮实现公开 web 协议：`xui.ptlogin2.qq.com/ssl/ptqrshow` 取二维码 PNG 与 `qrsig`（Set-Cookie）；`/ssl/ptqrlogin` 轮询，`ptqrtoken = hash33(qrsig, 0)`（初值 0，`result += (result<<5)+charCode`，按 `0x7fffffff` 截断）；状态码 66 待扫 / 67 已扫 / 65 过期 / 0 确认。确认后沿 `check_sig → login_jump → authorize` 换 `code`（authorize 用不跟随重定向会话读 302 Location；`g_tk=hash33(p_skey,5381)`），再 POST musicu `QQConnectLogin.LoginServer/QQLogin` 换 `musickey/musicid`，落成会话 Cookie 存 Keychain。
+- **未覆盖风险**：QIMEI 设备指纹/引导未移植；若 ptlogin 风控要求设备校验，扫码确认可能在 authorize/QQLogin 阶段被拒，此时抛 `authRequired`，不伪造成功；Cookie 粘贴登录仍是兜底。
+- 依据：上游 QQ 包 `services/auth/ptlogin.js`（端点/参数/状态码/hash33/兑换链）、`musicuProtocol.js`（会话 Cookie 拼装）、`clientProfiles.js`（WEB_ANONYMOUS_COMM、g_tk 算法）；上游部署说明 `docs/qq-music-deployment.md`（MQTT 约束）。
+
+### 4.7 歌曲 id 口径（对齐上游 §6 保底表）
+
+| 平台 | `Song.id` | `publicId` | `lyricIds` | `data` 留档 |
+| --- | --- | --- | --- | --- |
+| `kugou` | 歌曲 hash（**大写**） | — | `{ "kugou": <hash> }` | `hash` / `albumAudioId` / `mixSongId` / `albumId` |
+| `qq` | songmid（上游未给 songmid 的歌用数字 songid） | 数字 songid 文本（songmid 存在时） | `{ "qq": <songmid> }` | `songId`（数字）/ `songMid` / `albumMid` / `mediaMid` |
+| `local` | 相对路径 md5 | — | — | `localPath` |
+| `navidrome` | 服务端歌曲 id | — | — | `navidromeId` / `path` / `bitRate` / `suffix` / `coverArt` |
+
+- 依据：`docs/folium/sources.md` §6「接管网易云、QQ 音乐、酷狗：和匿名保底对齐」id 表；Core `Models.Song` 注释。
+
+### 4.8 歌词解密与解析边界
+- 音源只负责：KRC（base64→跳头→XOR→zlib）、QRC（hex→手写 3DES→zlib）还原成明文文本；LRC/增强 LRC/KRC/QRC/YRC/TTML 格式识别与解析一律交并行模块交付的 `LyricTextParser.parse(_:)`。
+- 解密实现对齐上游 `packages/folium-source-kit/src/krcDecrypt.ts`、`qrcDecrypt.ts`（DES S-box/置换逐位移植，未猜签名）；QRC 固定向量见单测。
+- 依据：上游 `qrcDecrypt.ts` / `krcDecrypt.ts`；`Folia/Lyrics/LyricTextParser.swift` 固定契约。
+
+### 4.9 自签证书（Navidrome）：定向信任，不全局关 TLS 校验
+- NavidromeClient 使用专用 URLSession，代理 `NavidromeTrustDelegate` 仅在 **开关打开** 且 **主机与 `AppSettings.navidromeServerURL` 解析出的主机一致** 时，把叶子证书加入自定义锚点后重新评估，接受自签证书；其余主机、开关关闭时一律走系统默认校验。**未在客户端关闭全局 TLS 校验**。
+- 开关键 `navidrome.allowSelfSigned`（`SettingKey<Bool>`，默认 `false`）；因 `Folia/Core/` 契约只读，该键声明在音源模块 `NavidromeSettings`，未并入 Core `AppSettings`。
+- 边界：`streamURL`/`coverArtURL` 是交给播放层/图片加载器打开的直链，其 TLS 校验不走本代理；自签场景下播放流/封面可能仍需宿主侧配置 ATS 或同样的信任代理，本轮如实标注。
+- 依据：Apple URLSession 文档 https://developer.apple.com/documentation/foundation/urlsession ；`SecTrustSetAnchorCertificates / SecTrustCopyCertificateChain` Security 框架；任务「不确定的 API/加密算法必须核实」要求。
+
+### 4.10 写操作 / 风控边界
+- 酷狗/QQ 的登录态读写、收藏红心、歌单增删部分依赖会话 Cookie + 设备指纹/风控（如酷狗 SSA 验证码、QQ QIMEI 引导）。本轮：能直连公开 musicu/Subsonic 端点的只读与已核实写入已实现；依赖未移植风控链路的写操作抛 `SourceError(.notAvailable, ...)`，不伪造成功。
+- **酷狗写接口依据**：上游 `module/playlist_add.js`（`/cloudlist.service/v5/add_list`）、`playlist_tracks_add.js`（`/cloudlist.service/v6/add_song`）为 JSON-POST + 会话 `userid/token`，本轮按现有网关签名移植；`playlist_del.js` 对请求体做 `playlistAesEncrypt` 包裹并以 `rsaEncrypt2` 二次加密，删歌单曲目同属加密包裹路径，本轮未移植 AES/RSA 加密工具链，故删除歌单/删曲目/红心抛 notAvailable。
+- **酷狗 catalog 依据**：上游 `album_detail.js/album_songs.js/artist_detail.js/artist_audios.js` 走 openapi `encryptType:'android'` 体加密；本工程未移植该体加密，故专辑/歌手改走老版公开 `mobilecdn.kugou.com/api/v3/{album,singer}/{info,song}` GET 接口（参考 winterssy/music-get 酷狗 provider 与公开博客接口梳理），回包字段以真机抓包为准。
+- 未开放目录：QQ 专辑/歌手详情；酷狗删歌单曲目/删除歌单/红心；QQ/Navidrome 新建歌单；Navidrome 移除曲目。
+
+### 4.11 工程配置变更（由主控合并，避免并行覆盖）
+- `project.yml` 为支持本地 SQLite3 倒排索引，在 Folia target 的 `OTHER_LDFLAGS` 加入 `-lsqlite3`；该改动属工程级配置，**后续并行任务若修改 `project.yml`，请由主控统一合并**，避免各分支互相覆盖链接标志/源目录。
+
+## 5. 已知限制（待真机验证）
+
+1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。
+2. **网络路径待真机抓包**：搜索/播放/歌词/歌单的真实回包字段以真机为准；归一化已做递归解包与多候选取值，若上游字段变更需补映射。
+3. **登录态写操作**：QQ 红心/歌单增删、酷狗收藏依赖有效 Cookie；失效时上游返回鉴权错误，本轮映射为 authRequired；设备指纹与风控引导未移植。
+4. **封面**：在线封面取 `y.gtimg.cn / kgimg.com / getCoverArt` 规则；本地封面缓存命中规则待真机核对；大图/多档尺寸未按 `size` 精细缩放。
+5. **本地扫描规模**：增量扫描按文件大小/修改时间判断变更；十万首规模的扫描耗时与内存需真机压测；侧车 `.lrc` 仅按同目录同名匹配。
+6. **音质档位**：酷狗 super/QQ hires/dolby 映射已预留，匿名/会员曲目多数回退到可用档位；实际可播档位以 `purl`/`url` 为准。
+7. **QR 登录**：酷狗、QQ 均实现扫码会话；QQ 走 ptlogin2 网页轮询，QIMEI 设备引导未移植，风控拦截时回退 Cookie；Navidrome 走账号密码。
+8. **跨源歌词匹配**：四个音源均未声明 `crossSourceLyrics`；本地歌配在线信息/歌词的兜底由宿主/其它模块处理。
+
+### 建议首次真机回归
+1. XcodeGen 生成工程，链接 `-lsqlite3`（已写入 `project.yml`），构建到设备。
+2. 依次验证：本地导入→搜索→起播→歌词；Navidrome 登录→搜索→起播；酷狗匿名搜索起播→登录读歌单；QQ 搜索起播→Cookie 登录读歌单/日推。
+3. 抓包核对请求头与错误映射；记录会员/版权曲目是否抛 vipRequired，限流是否抛 rateLimited。

@@ -1,0 +1,242 @@
+# Folia iOS 音源 B 组交付报告（netease / bodian / ytm / spotify / appleMusic）
+
+- 范围：`Folia/Sources/Netease/`、`Folia/Sources/Bodian/`、`Folia/Sources/YTM/`、`Folia/Sources/Spotify/`、`Folia/Sources/AppleMusic/`、`Folia/Sources/OnlineSourcesBootstrap.swift`、`FoliaTests/SourcesB*.swift`、本报告；未改动 `Folia/Core/` 契约与其它目录，未执行任何 git 操作。
+- 部署目标：iOS 16.0 / Swift 5 语言模式；除系统框架（Foundation / CommonCrypto / Security / MusicKit / WebKit）外未引入第三方库。
+- 编译环境说明：本机为 Windows，无法编译 Swift；纯逻辑（加密、签名、PKCE、请求构造、id 映射、错误码映射、CTR 计数器与解密往返）已由单测覆盖，网络行为均标注「待真机/CI macOS runner 验证」。
+- 语义红线落实：确实没有 → 返回 nil / 空页；失败/超时/限流/解析失败 → throw `SourceError`；凭据（Cookie / token / 设备标识）一律 Keychain，禁止硬编码；无占位与假数据。
+
+## 1. 文件清单
+
+| 文件 | 职责 |
+| --- | --- |
+| `Folia/Sources/Netease/NeteaseCrypto.swift` | weapi（两轮 AES-128-CBC + RSA-PKCS1 v1.5）/ eapi（AES-128-ECB 三段式）加解密；MD5；RSA 公钥 DER 构造；Data 十六进制辅助 |
+| `Folia/Sources/Netease/NeteaseSession.swift` | Keychain 会话：Cookie 字典 + 账户；cookieHeader / csrfToken / Set-Cookie 合并 |
+| `Folia/Sources/Netease/NeteaseAPI.swift` | weapi/eapi 请求封装；搜索/详情/播放流/歌词/日推/歌单/收藏/红心/账号；手机号密码（md5）/扫码轮询；错误码映射 |
+| `Folia/Sources/Netease/NeteaseSource.swift` | `AudioSource` 实现 + `NeteaseQRLoginSession`；歌曲/账号归一化；音质档位映射 |
+| `Folia/Sources/Bodian/BodianCrypto.swift` | Kuwo 协议 MD5 与桌面签名；设备标识持久化；AWLRC 逐字时间对解码 / 纯行剥离 |
+| `Folia/Sources/Bodian/BodianSession.swift` | Keychain 会话：uid / token / 用户资料 |
+| `Folia/Sources/Bodian/BodianAPI.swift` | 端点调用（签名/分页/目录/歌词/播放/收藏/歌单/扫码）；错误码映射（407 / 11012 / 20018） |
+| `Folia/Sources/Bodian/BodianSource.swift` | `AudioSource` 实现 + `BodianQRLoginSession`；歌曲/合集归一化 |
+| `Folia/Sources/YTM/YTMSession.swift` | Keychain 网页 Cookie 会话 |
+| `Folia/Sources/YTM/YTMClient.swift` | InnerTube `WEB_REMIX` 客户端；context client 字段；search/browse/next/player/accounts_list；错误映射 |
+| `Folia/Sources/YTM/YTMParse.swift` | 递归遍历渲染器；歌曲行/合集卡片/封面/时长/歌词 browseId/TTML 转 LRC/播放格式提取 |
+| `Folia/Sources/YTM/YTMSource.swift` | `AudioSource` 实现；收藏/歌单/专辑/艺人/日推/红心/歌单改动 |
+| `Folia/Sources/Spotify/SpotifyPKCE.swift` | OAuth 2.0 PKCE（RFC 7636）：64 字节随机 verifier / S256 challenge / base64url |
+| `Folia/Sources/Spotify/SpotifyConstants.swift` | 端点、clientId/redirect、scope、pathfinder 查询哈希表、改动哈希表、限额与音频常量（IV/Ogg lead/TTL/档位） |
+| `Folia/Sources/Spotify/SpotifySession.swift` | Keychain 会话：access/refresh token、过期时间、账户资料、套餐结论（premium/planKnown）；isExpiring |
+| `Folia/Sources/Spotify/SpotifyClient.swift` | 授权 URL / code 换 token / 续期落盘；pathfinder v2 query/change；spclient GET/POST；账号套餐读取；HTTP 错误映射 |
+| `Folia/Sources/Spotify/SpotifyNormalize.swift` | id/uri/封面/艺人/歌曲/合集归一化；LRC 时间戳；专辑字段对齐 `albumOfTrack` |
+| `Folia/Sources/Spotify/SpotifyAudio.swift` | 桥 C ABI 调用层（`#if canImport(CSpotifyBridge)`）；AES-128-CTR 计数器与解密；解析条目；Range 取流/解密辅助（见 §4.1） |
+| `Folia/Sources/Spotify/SpotifySource.swift` | `AudioSource` 实现 + `SpotifyOAuthSession`；搜索 walk 去重、详情、资料库、歌单/专辑/艺人、红心、歌单改动、color-lyrics 歌词、桥取址音频流 |
+| `Folia/Sources/AppleMusic/AppleMusicSession.swift` | Keychain 会话：developerToken / musicUserToken / storefront / 账户；webChannelReady |
+| `Folia/Sources/AppleMusic/AppleMusicAPI.swift` | Apple Music Web API 客户端；目录/资料库/歌单/歌词/红心；归一化；401/403 分类 |
+| `Folia/Sources/AppleMusic/AppleMusicKitAdapter.swift` | MusicKit 适配器（`#if canImport(MusicKit)` 门禁）：授权状态、请求授权、ApplicationMusicPlayer 播放（签名环境增强） |
+| `Folia/Sources/AppleMusic/AppleMusicCompanionDriver.swift` | WKWebView companion 驱动：持久化 `WKWebsiteDataStore`；隐藏 WebView 加载店铺区；页内 MusicKit JS 控制 play/pause/resume/seek/setVolume/status；实现 `ExternalPlaybackDriving` |
+| `Folia/Sources/AppleMusic/AppleMusicSource.swift` | `AudioSource` 实现；双通道判定与路由；`externalPlayback` 暴露 companion 驱动；令牌对解析；资料库/收藏/歌单/红心/歌单改动；TTML 歌词 |
+| `Folia/Sources/OnlineSourcesBootstrap.swift` | `enum OnlineSourcesBootstrap { @MainActor static func bootstrap() }`：向 `SourceRegistry.shared` 注册五音源 |
+| `FoliaTests/SourcesBCryptoTests.swift` | 加密/摘要/签名/PKCE/CTR 向量单测 |
+| `FoliaTests/SourcesBRequestTests.swift` | 请求构造、id 映射、归一化单测 |
+| `FoliaTests/SourcesBSessionTests.swift` | 会话失效判定、错误码映射、会话过期与套餐语义单测 |
+| `FoliaTests/SpotifyBridgeResolutionTests.swift` | librespot 桥 JSON 契约纯逻辑测试（成功/失败解析、32 位 hex 密钥校验、质量档位映射） |
+
+## 2. 能力矩阵（音源 → 代码位置 → 验证方式）
+
+### 2.1 网易云（id=`netease`）
+
+| 能力 | 状态 | 代码位置 | 验证方式 |
+| --- | --- | --- | --- |
+| 搜索 | ✅ | `NeteaseAPI.search` → `NeteaseSource.search` | 单测 `testNeteaseSongIdMapping`；待真机验证：关键词返回歌曲页，分页 hasMore |
+| 歌曲详情 | ✅ | `NeteaseAPI.songDetail` → `NeteaseSource.song(id:)` | 单测归一化；待真机验证：id 取详情字段完整 |
+| 播放流（128k / 320k / 无损） | ✅ | `NeteaseAPI.songURLs`；`NeteaseSource.audioStream`；档位 `NeteaseQuality` | 待真机验证：三档可取流；首选档下架自动降级标准档；fee=1 抛 vipRequired，下架抛 copyrightBlocked |
+| 歌词（含逐字） | ✅ | `NeteaseAPI.lyrics`；`LyricTextParser().parse(raw)` | 待真机验证：返回 LRC/增强 LRC；无歌词返回 nil |
+| 歌单 | ✅ | `NeteaseAPI.playlistDetail` / `userPlaylists`；`NeteaseSource.playlist` / `userPlaylists` | 待真机验证：我的歌单、歌单内曲目 |
+| 收藏 / 红心 | ✅ | `NeteaseAPI.setLike`；`NeteaseSource.setLiked` / `favoriteSongs` / `isLiked` | 待真机验证：红心标记与收藏列表一致 |
+| 日推 | ✅ | `NeteaseAPI.recommendSongs`；`NeteaseSource.dailyRecommendations` | 待真机验证：登录后返回每日推荐池 |
+| 登录：手机号密码（md5） | ✅ | `NeteaseAPI.loginCellphone`；`NeteaseSource.login(username:password:)` | 单测 md5 向量；待真机验证：密码 md5 提交后回填账户 |
+| 登录：扫码 | ✅ | `NeteaseQRLoginSession`；`qrUnikey` / `qrLoginPoll`（801/802/800/200） | 待真机验证：二维码扫码、已扫待确认、过期、确认四态 |
+| 账号资料 | ✅ | `NeteaseAPI.accountDetail`；`NeteaseSource.account(from:)` | 待真机验证：昵称/头像回填 |
+
+### 2.2 波点（id=`bodian`）
+
+| 能力 | 状态 | 代码位置 | 验证方式 |
+| --- | --- | --- | --- |
+| 搜索 | ✅ | `BodianAPI.search`；`BodianSource.search` | 单测 `testBodianSongIdMapping`；待真机验证：关键词返回列表 |
+| 歌曲详情 | ✅ | `BodianAPI.songDetail`；`BodianSource.song(id:)` | 待真机验证：info 字段完整 |
+| 播放流（标准/极高/无损） | ✅ | `BodianAPI.audio`；`BodianSource.audioStream`；格式 128kmp3/320kmp3/2000kflac | 待真机验证：三档取流；试听片段（status=3）返回 audition 起止；status=7 抛 vipRequired |
+| 歌词（AWLRC 逐字） | ✅ | `BodianAPI.lyrics`；`BodianCrypto.decodeWordTiming` / `plainLyrics`；`LyricTextParser` | 单测 `testBodianPlainLyricsStripsMarks` / `testBodianWordTimingDecodes`；待真机验证：逐字时间对换算正确 |
+| 歌单 / 专辑 / 艺人 | ✅ | `BodianAPI.playlist*` / `album*` / `artist*`；`BodianSource` 对应方法 | 待真机验证：合集曲目、专辑、艺人热门 |
+| 收藏 / 红心 | ✅ | `BodianAPI.likedSongs` / `likeSong`；`BodianSource.setLiked` / `favoriteSongs` / `isLiked` | 待真机验证：收藏列表与红心一致 |
+| 日推 | ✅ | `BodianAPI.personalFm`；`BodianSource.dailyRecommendations` | 待真机验证：推荐曲目池 |
+| 歌单改动 | ✅ 加歌 / 删歌 | `BodianAPI.playlistTracksAdd` / `Delete`；`BodianSource.addSongs` / `removeSongs` | 待真机验证：加入/移除歌单曲目 |
+| 登录：扫码 | ✅ | `BodianQRLoginSession`；`qrKey` / `qrStatus` / `qrConfirm`（1/2/3） | 待真机验证：待扫、过期、已确认三态 |
+| 新建歌单 | ❌ 客观不支持 | `BodianSource.createPlaylist` 抛 notAvailable | 上游库未提供新建端点；如实记录 |
+
+### 2.3 YouTube Music（id=`ytm`）
+
+| 能力 | 状态 | 代码位置 | 验证方式 |
+| --- | --- | --- | --- |
+| 搜索 | ✅ | `YTMClient.search`；`YTMSource.search` | 单测 context 字段 / 歌曲行解析；待真机验证：关键词返回歌曲 |
+| 歌曲详情 | ✅ | `YTMClient.player`；`YTMSource.song(id:)` | 待真机验证：videoDetails 标题/艺人/时长 |
+| 播放流（itag 音质映射） | ✅* | `YTMParse.formats`；`YTMSource.audioStream`（audio-only 优先，低码率/高码率选取） | 单测 `testYTMFormatsExtraction`；待真机验证：格式可取流（限制见 §4.3） |
+| 歌词 | ✅ | `YTMClient.next` / `browse`；`YTMParse.lyricsBrowseId` / `lrcFromLyricsPage`；`LyricTextParser` | 待真机验证：歌词页识别、TTML/定时行转 LRC；无歌词返回 nil |
+| 歌单 / 收藏 | ✅ | `YTMClient.browse`；`YTMSource.userPlaylists` / `favoriteSongs` / `playlist` | 待真机验证：收藏歌单、自建歌单曲目 |
+| 专辑 / 艺人 / 日推 | ✅ | `YTMSource.album` / `artistTopSongs` / `dailyRecommendations` | 待真机验证：browseId 目录内容 |
+| 红心 / 歌单改动 | ✅ | `YTMClient.request(endpoint: "like" / "playlist/modify")`；`YTMSource.setLiked` / `addSongs` / `removeSongs` | 待真机验证：点赞与歌单增删生效 |
+| 登录：网页 Cookie | ✅ | `YTMSession`；`YTMSource.login(cookie:)` / `accountFromServer` | 待真机验证：Cookie 注入后账号接口回填 |
+| 新建歌单 | ❌ 未实现 | `YTMSource.createPlaylist` 抛 notAvailable | InnerTube 新建歌单端点未在本交付范围内核实；如实记录 |
+
+### 2.4 Spotify（id=`spotify`）
+
+> 上游公开 Web API 对该登录从第一个请求起一律 429（README 实测），本音源**不调用** `api.spotify.com`。目录/搜索/资料库/改动走 pathfinder v2 持久化查询；歌词/电台/套餐/建歌单走 spclient；播放经 Rust librespot 桥取址，宿主侧解密。
+
+| 能力 | 状态 | 代码位置 | 验证方式 |
+| --- | --- | --- | --- |
+| 搜索 | ✅ | `searchTracks` 持久化查询（walk 去重，单页 50、上限 300 行）；`SpotifySource.search` | 单测归一化；待真机验证：关键词返回曲目、分页去重 |
+| 歌曲详情 | ✅ | `getTrack` 查询；`SpotifySource.song(id:)`（firstArtist + otherArtists 合并） | 待真机验证：元数据完整 |
+| 目录 / 专辑 / 艺人 | ✅ | `getAlbum` / `queryArtistOverview`；`SpotifySource.album` / `artistTopSongs` | 待真机验证：专辑曲目、艺人热门 |
+| 资料库 / 收藏 / 红心 | ✅ | `fetchLibraryTracks`；`addToLibrary`/`removeFromLibrary`；`areEntitiesInLibrary`；`SpotifySource.favoriteSongs` / `setLiked` / `isLiked` | 单测套餐语义；待真机验证：收藏列表与 liked 判定一致 |
+| 歌单 | ✅ | `libraryV3` / `fetchPlaylist`；`SpotifySource.userPlaylists` / `playlist`（`liked` 虚拟歌单） | 待真机验证：歌单与曲目 |
+| 歌单改动 | ✅ 加歌 / 删歌 / 建歌单 | 改前整份读回校验 `canEditItems`；`addToPlaylist`/`removeFromPlaylist`；spclient `/playlist/v2/playlist` 建单后 `addItemsToRootlist`；`SpotifySource.addSongs` / `removeSongs` / `createPlaylist` | 待真机验证：歌单增删与新建生效；单次 ≤100 首 |
+| 日推 | ✅ | `browsePage`（Made For You）识别每日混歌单 `37i9dQZF1E3*`；`SpotifySource.dailyRecommendations` | 待真机验证：每日混歌单曲目；未识别到返回空池 |
+| 歌词（行同步） | ✅ | spclient `/color-lyrics/v2/track/{id}`，带头 `app-platform: WebPlayer`；`LINE_SYNCED` 才给时间；`SpotifySource.lyrics` / `lyricsCrossSource` | 待真机验证：行同步歌词；无同步时间返回 nil 交跨源匹配 |
+| 播放流（160 / 320 kbps Ogg Vorbis） | ✅* | 桥 C ABI `folia_sp_init/resolve/free/shutdown`；`SpotifyAudioResolver` / `SpotifyAudioEntry` / `SpotifyAudioCipher`；`SpotifySource.audioStream` | 单测 CTR 计数器/密钥/往返；待 CI 链桥后真机验证：取址、解密、Ogg 帧头；AVAssetResourceLoader scheme 注册属 Core Playback 集成（见 §5.1） |
+| 套餐判定 | ✅ | `/melody/v1/product_state`；仅 `premium == false && planKnown` 才拒播（映射 `.vipRequired`）；套餐读失败沿用已存值，不把付费记成免费 | 单测 `testSpotifyPlanSemantics`；待真机验证：免费账号拒播、付费账号可取流 |
+| 登录：OAuth PKCE 浏览器授权 | ✅ | `SpotifyClient.authorizeURL` / `exchange` / `refresh`；`SpotifyOAuthSession.complete(code:)`；WKWebView 拦截 `http://127.0.0.1:5588/login` 拿 code（不用 NWListener） | 单测授权 URL / PKCE RFC 向量；待真机验证：回跳拦截、换 token、临期续期、`invalid_grant` 清登录 |
+
+### 2.5 Apple Music（id=`appleMusic`）双通道
+
+| 能力 | 状态 | 代码位置 | 验证方式 |
+| --- | --- | --- | --- |
+| 通道判定 | ✅ | `AppleMusicSource.channel`：MusicKit 授权 → MusicKit；否则网页令牌/店铺区就绪 → companion；否则 needsConfiguration | 单测 `testAppleMusicSessionChannelReadiness`；待真机验证：无权限时通道隐藏/降级 |
+| 外部播放（companion 兜底） | ✅* | `AppleMusicCompanionDriver`：持久化 `WKWebsiteDataStore`；隐藏 WebView 加载 `music.apple.com/<storefront>/`；页内 MusicKit JS `setQueue({song,startPlaying:false,startTime})` → `play()`；`pause/play/seekToTime/volume`；`status()` 读 `nowPlayingItem`/`isPlaying`/`currentPlaybackTime`/`durationInMillis`；`externalPlayback` 暴露驱动 | 待真机验证：companion 通道起播、暂停/继续/seek/音量跟随、500ms 轮询状态；限制见 §4.2 |
+| 目录搜索 | ✅ | `AppleMusicAPI.search`；`AppleMusicSource.search` | 单测 catalog/library id 映射；待真机验证：关键词返回歌曲 |
+| 歌曲详情 | ✅ | `AppleMusicAPI.song(id:storefront:)`；`AppleMusicSource.song(id:)` | 待真机验证：目录/上传曲字段完整 |
+| 资料库歌曲 / 专辑 / 歌单 | ✅ | `/me/library/songs`、`/me/library/albums`、`/me/library/playlists`、`/me/library/playlists/{id}/tracks`；`AppleMusicSource` 对应方法 | 待真机验证：资料库内容与歌单曲目 |
+| 歌词（TTML） | ✅ | `/catalog/{storefront}/songs/{id}/syllable-lyrics`（attributes.ttml）；`LyricTextParser` | 待真机验证：TTML 解析；无歌词返回 nil |
+| 收藏 / 红心 | ✅ | `/me/favorites`（`ids[songs]` / `ids[library-songs]`）；上传曲失败回退 `/me/ratings/library-songs/{id}`；`AppleMusicSource.setLiked` / `isLiked` | 待真机验证：目录曲与上传曲红心标记 |
+| 歌单改动 | ✅ 加歌 / 删歌 | `/me/library/playlists/{id}/tracks`（POST/DELETE）；`AppleMusicSource.addSongs` / `removeSongs` | 待真机验证：歌单增删生效 |
+| 新建歌单 | ✅ | `/me/library/playlists`；`AppleMusicSource.createPlaylist` | 待真机验证：创建返回歌单 id |
+| 播放（MusicKit 通道） | ✅* | `AppleMusicKitAdapter.play(catalogId:)`：`MusicCatalogResourceRequest<Song>` → `ApplicationMusicPlayer.shared.queue = [song]` → `play()` | 待真机验证：授权后曲目入队出声；签名环境增强 |
+| 播放流（公开直链） | ❌ DRM | `AppleMusicSource.audioStream` 抛 notAvailable；MusicKit/companion 通道交应用内播放器 | Apple DRM 曲目不暴露可直接播放的 URL；如实记录 |
+| 登录：companion 网页会话 | ✅ | 可见 WKWebView 走 Apple 官方网页登录（账号密码，像桌面端）；cookie 持久化到共享数据 store；`AppleMusicCompanionLoginSession.complete()` 读店铺区与账号落会话 | 待真机验证：登录后账号/店铺区回填；music-user-token 提取途径见 §5.2 |
+| 会话失效 | ✅ | 401 → `SourceError(.authRequired)`；storefront 403 → `regionBlocked`；其它 403 不判会话失效 | 单测 `testAppleMusicHTTPErrorMapping` |
+
+## 3. 单测覆盖
+
+| 测试文件 | 覆盖点 |
+| --- | --- |
+| `SourcesBCryptoTests.swift` | 网易云 MD5 标准向量；eapi 加密/解包往返；weapi 打包字段与 base64/RSA hex；常量长度；波点 MD5、签名确定性与 body 敏感性、AWLRC 标记剥离与逐字解码；Spotify PKCE RFC 7636 Appendix B 向量；base64url 字符表；Spotify AES-128-CTR 偏移 0 计数器=IV、跨块进位、密钥长度校验、解密往返 |
+| `SourcesBRequestTests.swift` | YTM context client 字段；YTM 歌曲行 videoId 映射；格式提取与时长解析；Spotify 授权 URL 全参数与 challenge；Spotify 歌曲归一化（`albumOfTrack`/封面/艺人/`data.spotifyId`）；歌单归一化（id/封面/creator/曲目数）；LRC 时间戳；网易云十进制 id；波点数字 id 与 freeSign；Apple Music 令牌对解析；catalog catalogId 优先、library `i.` 前缀保留 |
+| `SourcesBSessionTests.swift` | 网易云 301/-401/-460 → authRequired、512 → regionBlocked、408/500 → network；波点 11012/407/20018/其它；YTM 401/403/429/5xx；Spotify 401/403/404/429/5xx 映射、会话过期判定、套餐三态语义（nil/免费/付费）；Apple Music 401/403/429/5xx；网页通道令牌就绪判定 |
+| `SpotifyBridgeResolutionTests.swift` | 桥 JSON 成功/失败解析；32 位 hex 密钥校验；质量档位映射（0=160，1=320）；离线可跑，不链接原生静态库 |
+
+## 4. 技术决议记录
+
+### 4.1 Spotify：pathfinder v2 持久化查询 + spclient + librespot 桥取址，宿主 AES-128-CTR 解密
+
+**背景修正**：上游 README 实测公开 Web API 对该登录从第一个请求起一律 429；真实链路是 Spotify 自家应用用的两个无公开文档服务。第一版按 Web API 实现的目录/搜索/资料库/改动已废弃并整体替换。
+
+**链路分工**：
+
+1. **OAuth PKCE 登录**：授权 `accounts.spotify.com/authorize`，令牌 `accounts.spotify.com/api/token`；公开桌面客户端身份 `65b708073fc0480ea92a077233ca87bd`（开源播放器共用注册身份，属公开标识而非密钥），回跳 `http://127.0.0.1:5588/login`。iOS 端 WKWebView 加载授权页并拦截该回跳拿 code，不用 NWListener；authorization code + PKCE（S256，无客户端密钥）。access token 1 小时过期、到期前 60 秒续期；401 续期后重试一次；`invalid_grant`（授权被撤销或过六个月）清 Keychain 并报 authRequired；refresh token 失效需重登。
+2. **目录 / 搜索 / 资料库 / 改动**：`api-partner.spotify.com/pathfinder/v2/query`，持久化查询按 `operationName + sha256Hash` 发 `extensions.persistedQuery`。查询名/哈希表与改动哈希表以 `spotifyApiBridge.cjs` 为准（见 `SpotifyConstants.queries` / `changes`），不凭记忆重建。
+   - 搜索 walk：`searchTerm/offset/limit(≤50)/includePreReleases:false/numberOfTopResults:20/includeAudiobooks:true/includeAuthors:false`；响应 `searchV2.tracksV2.items[].item.data`；按 id 去重，整页非歌当作到头，上限 300 行。
+   - 资料库收藏：`fetchLibraryTracks {offset, limit}`，响应 `me.library.tracks.items[].track._uri/.data`；`liked` 为虚拟歌单。
+   - 歌单：`libraryV3 {filters:['Playlists'], order:null, textFilter:'', features:[], limit, offset, flatten:true, expandedFolders:[], folderUri:null, includeFoldersWhenFlattening:true}`；`fetchPlaylist {uri, offset, limit, enableWatchFeedEntrypoint:false}`，响应 `playlistV2.content.items[].itemV2.data`、`content.totalCount`、`ownerV2.data`。
+   - 改动：歌/专辑 `addToLibrary/removeFromLibrary {libraryItemUris:[uri]}`；歌单订阅 `addItemsToRootlist/removeItemsFromRootlist {uris:[uri]}`；歌单曲目增删 `addToPlaylist {playlistItemUris, playlistUri, newPosition:{moveType:'BOTTOM_OF_PLAYLIST', fromUid:null}}` / `removeFromPlaylist {playlistUri, uids}`；单次 ≤100 首。改歌单前必须整份读回：`canEditItems` 否/读不全/无 uid 行一律拒绝改动（防重复添加或漏删）。
+   - 新建歌单：spclient POST `/playlist/v2/playlist?format=json`，body `{ops:[{kind:'UPDATE_LIST_ATTRIBUTES', updateListAttributes:{newAttributes:{values:{name}}}}]}`；成功后 `addItemsToRootlist {uris:[made.uri]}`；名字 ≤100 字。
+3. **歌词 / 电台 / 套餐**：spclient。
+   - 歌词：`GET /color-lyrics/v2/track/{id}?format=json&vocalRemoval=false&market=from_token`，**必须带头 `app-platform: WebPlayer`**（否则 400）；响应 `lyrics.lines[].startTimeMs/words`，`syncType === 'LINE_SYNCED'` 才算有时间；无时间当作没有交跨源匹配；原始行交 `LyricTextParser`，本批不内作词法解析。
+   - 电台：`/inspiredby-mix/v2/seed_to_playlist/spotify:track:{id}?response-format=json`，取 `mediaItems[0].uri`（本批未接电台入口）。
+   - 套餐：`GET /melody/v1/product_state?market=from_token`；`catalogue==='premium' || product==='premium'` 为付费。只有本次运行亲口答过免费（`premium == false && planKnown`）才拒播；套餐读失败沿用已存值，不把付费账号记成免费；免费账号要歌前按 30s 重读套餐。
+4. **播放（桥取址 + 宿主解密）**：Rust librespot 桥（另一代理在 `native/librespot-bridge/` 构建，本目录不动）C ABI 固定：
+   - `folia_sp_init(oauth_token) -> Int32`（0 成功）；
+   - `folia_sp_resolve(track_id, quality 0=160/1=320) -> JSON C 串 {"url","key"(hex),"size"} 或 {"error"}`；
+   - `folia_sp_free`；`folia_sp_shutdown`。
+   - Swift 侧 `#if canImport(CSpotifyBridge)` 调用；模拟器/无模块时 `audioStream` 抛 notAvailable 并说明。解析条目缓存 10 分钟；CDN 地址 10 分钟时效，401/403/404/410 重新 resolve；必须 206，Content-Range 起始须匹配请求起始；长度从 Content-Range `/(\d+)$/` 取。
+   - 解密：AES-128-CTR，IV 为上游 `audio.cjs` 固定值 `72e067fbddcbcf77ebe8bc643f630d93`（**非全零**，与任务简报口径不同，以上游文件为准）；计数器可从任意字节偏移起算，先对齐到 16 字节块边界；密钥为 32 位小写 hex 解码。Ogg 开头 167 字节（0xa7）Spotify 自有页跳过；MP3 skip 0。
+   - locate 失败分类：`track is unavailable` / `no audio files available` / `failed to load audio item` → notAvailable；拒钥 → unavailable；其它桥错误 → network。
+   - 音质仅 standard/high 两档 Ogg Vorbis：160 / 320 kbit/s；无损未接。
+
+**已知缺口**：AVAssetResourceLoader 自定义 scheme 的注册属 Core Playback 集成（见 §5.1）；电台入口未接；专辑/艺人分页按上游行数上限裁剪；桥 JSON 暂未带 `format` 字段（见 `spotify-bridge.md` R6），本侧默认按 Ogg Vorbis 处理。
+
+### 4.2 Apple Music：WKWebView companion 外部播放路线（DRM 在 WebView 内解）
+
+**通道优先级**（`AppleMusicSource.channel`）：
+
+1. **MusicKit 通道（签名环境增强）**：编译期 `#if canImport(MusicKit)` 门禁；运行时 `MusicAuthorization.currentStatus == .authorized` 即启用，播放走 `ApplicationMusicPlayer`。原生通道保留为增强项，不兜底。
+2. **companion 兜底通道**：MusicKit 未授权（或编译期无 MusicKit）时，隐藏 WKWebView 加载 `music.apple.com/<storefront>/`，页内 MusicKit JS 驱动播放，实现 `ExternalPlaybackDriving`；DRM 在 WebView 内解，宿主不做音频解码。
+3. **未配置隐藏**：未授权且网页会话缺失时，`availability = .needsConfiguration(...)`；能力集合不声明 `playbackAudio`。
+
+**companion 驱动实现**（`AppleMusicCompanionDriver`，对齐上游 `companionRequests.cjs` readFromPage）：
+
+- **会话持久化**：`WKWebsiteDataStore(forIdentifier:)` 持久化数据 store；可见登录 WebView 与隐藏 companion WebView 共用同一 store，cookie 不随会话丢失。`mediaTypesRequiringUserActionForPlayback = []`。
+- **控制指令**（`callAsyncJavaScript`，`.page` 世界，参数以 JSON 注入）：
+  - 起播：`await mk.setQueue({song: catalogId, startPlaying: false, startTime: startSec}); await mk.play();`
+  - 暂停：`mk.pause()`；继续：`mk.play()`；seek：`mk.seekToTime(seconds)`；音量：`mk.volume = volume`（0…1，页面播放器自持电平，不走宿主增益）。
+  - 状态：`item = mk.nowPlayingItem`；`catalogId = item.attributes.playParams.catalogId || item.id`；`isPlaying = mk.isPlaying === true`；`positionSec = mk.currentPlaybackTime`；`durationSec = item.attributes.durationInMillis / 1000`。宿主每 500ms 轮询 `status()`。
+  - 账号/店铺区：`mk.api.v3.music('v1/me/social-profile')`（无资料时以 `mk.musicUserToken` 兜底标识，SHA-256 后入库）；`mk.api.v3.music('v1/me/storefront')` 取店铺区。
+- **目录 / 资料库 / 歌词 / 红心 / 歌单改动**：保留 Web API（`api.music.apple.com`，`Authorization: Bearer <developer JWT>` + `Music-User-Token: <music-user-token>`）。TTML 原样交宿主 `LyricTextParser` 解析。
+- **登录**：可见 WKWebView 走 Apple 官方网页登录（账号密码，像桌面端）；完成后 `AppleMusicCompanionLoginSession.complete()` 读店铺区与账号落会话。
+
+**令牌获取途径（仓库不带凭据）**：
+
+- **Developer token**：ES256 JWT，由 Apple Developer 账号签发（.p8 私钥、Team ID、Key ID，exp ≤ 180 天）；需宿主在配置/Keychain 注入，客户端不从代码生成私钥。
+- **Music-user-token**：MusicKit 授权后由框架托管；companion 网页会话下从页内读取（途径见 §5.2）。
+- **会话失效处理**：Web API 返回 401 → `SourceError(.authRequired)`；店铺区/权益受限 403 → `regionBlocked`；其余 403 不判会话失效（对齐上游 companionRequests 判定口径）。
+
+**播放限制**：Apple 曲目为 DRM 流，MusicKit/companion 不对外暴露可直接播放的公开直链；`audioStream` 不返回 URL，两条通道分别由 `ApplicationMusicPlayer` 与 WebView 内部播放。该限制在矩阵 §2.5 与 §5 如实标注。
+
+**依据**：
+
+- MusicKit 概览（授权、目录搜索、令牌自动托管）：https://developer.apple.com/documentation/musickit
+- User Authentication for MusicKit（Music-User-Token 头、平台自动托管）：https://developer.apple.com/documentation/applemusicapi/user-authentication-for-musickit
+- ApplicationMusicPlayer 队列与播放（论坛采纳答复）：https://developer.apple.com/forums/thread/725098
+- MusicUserTokenProvider（iOS 15+，取用户令牌）：https://developer.apple.com/documentation/musickit/musicusertokenprovider
+
+### 4.3 网易云：上游 external 标记下的自行实现
+
+- 上游已将 netease 标记为 external（第三方模组 folium-netease 接管，见上游 `electron/modSystem/builtinSources.cjs` 受信表注释）；iOS 仍需可搜可播，按 NeteaseCloudMusicApi 公开协议自行实现，未拷贝上游私有逻辑。
+- **weapi**：JSON → AES-128-CBC（key=`0CoJUm6Qyw8W8jud`，iv=`0102030405060708`）→ 随机 16 位会话密钥二次 AES-128-CBC → base64；会话密钥 RSA-PKCS1 v1.5 加密后反转字节流输出 hex（encSecKey）。
+- **eapi**：明文 `path + sep + body + sep + md5("nobody"+path+"use"+body+"md5forencrypt")`，sep=`-36cd479b6b5-`，AES-128-ECB（key=`e82ckenh8dichen8`）后 hex 大写。
+- 登录：手机号密码先 md5 提交；扫码申请 unikey 后轮询状态（801 待扫 / 802 已扫 / 800 过期 / 200 确认）。歌曲 id 为数字 id 十进制文本。
+- 依据：Binaryify/NeteaseCloudMusicApi 公开协议（weapi/eapi 加密方案）：https://github.com/Binaryify/NeteaseCloudMusicApi
+
+### 4.4 波点：上游库移植
+
+- 端点与签名对齐第三方库 Mintcolour/bodian-music-api（只读参考）：API `https://bd-api.kuwo.cn`，歌词 `https://mlyric.kuwo.cn`；seed=`kuwotest` + 查询串字母数字排序，body 非空追加 md5(body+"kuwotest")，sign=md5(seed+path)。
+- 错误码：407 地区限制、11012 登录失效、20018 不可播放；扫码 qrCode key → 状态（1 待扫 / 2 过期 / 3 确认）→ `users/login`（authType=10）。
+- 音质：standard mp3 128kmp3 / high mp3 320kmp3 / lossless flac 2000kflac；歌词 AWLRC 八进制 factors 换算逐字起止。
+- 依据：https://github.com/Mintcolour/bodian-music-api
+
+### 4.5 YTM：InnerTube WEB_REMIX 内部 API
+
+- 端点 `https://music.youtube.com/youtubei/v1/<endpoint>?prettyPrint=false`；context.client = `{clientName: "WEB_REMIX", clientVersion: "1.20260707.12.00", hl: "zh-CN", timeZone: "UTC", utcOffsetMinutes: 0}`；头 `X-YouTube-Client-Name: 67`、`X-YouTube-Client-Version`、Origin/Cookie。
+- 登录走网页 Cookie 会话；收藏歌单 browseId `FEmusic_liked_playlist`，自建歌单 `FEmusic_liked_playlists`，主页 `FEmusic_home`。
+- 格式选取：`streamingData.adaptiveFormats[]`（formatId/url/mimeType/bitrate），audio-only 优先；低码率/高码率按档位选取。
+- 依据：yt-dlp `yt_dlp/extractor/youtube/_base.py`（INNERTUBE_CLIENTS 常量）：https://github.com/yt-dlp/yt-dlp
+
+## 5. 已知限制（如实记录）
+
+### 5.1 Spotify 播放链路待接 Core Playback 集成
+
+- 本批交付：桥调用层、AES-128-CTR 计数器/解密、解析条目（url/key/size/format/bitrate/时效）、Range 取流与解密辅助（`SpotifyAudioLoader.loadRange`）。
+- **未交付**：AVAssetResourceLoader 自定义 scheme（`folia-spotify://audio/<id>`）的注册、AVAsset 装载与解密帧喂给播放引擎；该接线属 Core Playback 集成，需在引擎侧确认 loader 钩子后再接。`audioStream` 当前返回带自定义 scheme 与时效的 `AudioStream`，条目由 resolver 按曲目/档位缓存供 loader 取用。
+- 桥 JSON 暂未带 `format` 字段（R6）；默认 Ogg Vorbis，首块探测出 OggS 帧头后跳 167 字节。真机解密首字节能否识别 OggS/MP3 帧头待 CI 链桥后验证。
+- 429 映射偏差：上游 `errors.cjs` 将 429 归为 network（ASKED_TO_WAIT）；本实现按 Core 既有约定映射为 `.rateLimited`。若需与上游严格对齐，改 `SpotifyClient.mapHTTPError` 429 分支即可。
+- 免费账号拒播映射：上游答复 subscription-required；本实现映射为 `.vipRequired`（Core 无专门订阅码）。
+
+### 5.2 Apple Music companion 会话待核实项
+
+- **music-user-token 提取途径**：companion 驱动经页内 `mk.musicUserToken` 取兜底标识；Web API 目录/资料库读取所需的 `Music-User-Token` 头，其从 companion 会话（cookie/页内字段）提取的具体途径需回上游 `companionRequests.cjs` accountStatus 分支与 `companionStorefront.cjs` 核实，真机验证前不臆测。
+- Developer token 需宿主配置注入（.p8 签发），缺失时通道为 notConfigured；仓库不带凭据。
+- companion WebView 在后台/锁屏的播放跟随、远程命令与曲末推进，依赖 Core Playback 外部路线集成，待真机验证。
+
+### 5.3 其余限制
+
+1. **YTM 直链可能被拒**：无 poToken / 播放器 JS 解密时，googlevideo 直链可能返回 403；`audioStream` 在此场景抛 notAvailable，需在真机验证格式可用性，必要时补 poToken 流程。
+2. **Apple Music 无公开直链**：DRM 曲目由 MusicKit/companion 内部播放；网页通道不可播流。
+3. **波点新建歌单**：上游库未提供新建端点，`createPlaylist` 抛 notAvailable。
+4. **YTM 新建歌单**：未在本交付范围核实端点，`createPlaylist` 抛 notAvailable。
+5. **编译未在本机执行**：Windows 无 Swift 工具链；以上代码待 CI macOS runner 编译与单测验证。MusicKit 适配器与 WebKit 驱动中涉及的框架 API 名称以编译期为准；若框架版本签名有差异，按编译错误微调（不改变通道判定与职责划分）。
+6. **歌词解析**：原始文本统一交并行交付的 `LyricTextParser().parse(raw)`（自动识别 LRC/增强 LRC/QRC XML/TTML）；本批代码不内作词法解析。

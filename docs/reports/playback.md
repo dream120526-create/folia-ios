@@ -1,0 +1,179 @@
+# Folia iOS 播放内核模块交付报告
+
+- 范围：`Folia/Playback/`、`FoliaWidget/`、`FoliaTests/Playback*.swift`、本报告；未改动 `Folia/Core/` 与其它目录，未执行任何 git 操作。
+- 部署目标：iOS 16.0 / Swift 5 语言模式；除系统框架外未引入第三方库。
+- 编译环境说明：本机为 Windows，无法编译 Swift；下列「验证方式」中凡涉及真机/设备行为的条目均标注「待真机验证」并给出步骤。纯逻辑已由单测覆盖。
+
+## 1. 文件清单
+
+| 文件 | 职责 |
+| --- | --- |
+| `Folia/Playback/PlaybackEngine.swift` | 播放内核：双 AVAudioPlayerNode 架构、crossfade、倍速/音量/循环/shuffle、队列推进、睡眠定时、远程/本地装载、网络恢复、后台会话与远程命令挂接、Activity 触发；实现 `PlaybackHandoffProviding`（crossfade 期间发布交接状态） |
+| `Folia/Playback/RecentPlayHistory.swift` | 最近播放历史：`@MainActor` 单例，去重置顶、上限 200，UserDefaults/JSON 持久化 |
+| `Folia/Playback/PlaybackExternalRoute.swift` | 外部播放路线纯逻辑：音源驱动选取、状态归属校验、状态映射、曲末判定 |
+| `Folia/Playback/PlaybackQueue.swift` | 队列纯逻辑：增删移动跳播；循环 off/all/one 与 shuffle 下的下一曲/上一曲选择 |
+| `Folia/Playback/CrossfadeCurve.swift` | 等功率（equal-power）crossfade 增益曲线；过渡时长收敛区间 |
+| `Folia/Playback/AudioStreamResolver.swift` | 播放源解析：本地文件直定位；远程流经 `SourceRegistry` 取流；过期重取；AVURLAsset 请求头选项装配 |
+| `Folia/Playback/RemoteStreamDecoder.swift` | 远程流解码：AVAssetReader → Float32 非交错 PCM 缓冲，供给播放器节点 |
+| `Folia/Playback/PlaybackRemoteControls.swift` | MPNowPlayingInfoCenter 锁屏信息 + MPRemoteCommandCenter 播放/暂停/上下曲/seek/进度条命令 |
+| `Folia/Playback/PlaybackSession.swift` | AVAudioSession（.playback）、来电中断、耳机拔出、NWPathMonitor 网络监听 |
+| `Folia/Playback/AnalysisBands.swift` | 频段 bin 映射纯逻辑、频段能量/频谱快照；节拍跟踪状态机（onset 检测 + downbeat） |
+| `Folia/Playback/AudioAnalysisProvider.swift` | `AudioAnalysisProviding` 实现：vDSP FFT、功率、频段/频谱、beat/downbeat 事件发布 |
+| `Folia/Playback/PlaybackActivityManager.swift` | Live Activity 生命周期：request / update / end，切歌重建 |
+| `Folia/Playback/PlaybackBootstrap.swift` | `PlaybackBootstrap.bootstrap()`：预热最近播放历史与输出路由，装配 `AppEnvironment.playback` 与 `.analysis` |
+| `Folia/Playback/PlaybackSettings.swift` | 模块私有设置键（EQ 开关/预放大/五段增益、缓存上限 MB、自动跳过）与五段频段表 |
+| `Folia/Playback/AudioEqualizer.swift` | EQ 纯逻辑：增益归一化；`AVAudioUnitEQ` 节点配置（预放大 → 全局增益，五段 → 频段参数） |
+| `Folia/Playback/PlaybackFailurePolicy.swift` | 失败分类与动作纯逻辑：可重试延迟、账号不可播、需停下处理 |
+| `Folia/Playback/SongCacheStore.swift` | 歌曲缓存：Caches/Songs 落盘、LRU 修剪、用量发布、`clear()` 清除接口 |
+| `Folia/Playback/CacheEvictionPolicy.swift` | LRU 淘汰纯逻辑（最久未用优先，上限内保留） |
+| `Folia/Playback/AudioOutputRouter.swift` | 当前音频输出端口暴露；`routeChangeNotification` 监听并刷新 |
+| `FoliaWidget/FoliaWidgetBundle.swift` | ActivityConfiguration：锁屏卡片 + 灵动岛 expanded / compact / minimal 三块视图 |
+| `FoliaTests/PlaybackQueueTests.swift` | 队列变更、循环/shuffle 语义单测 |
+| `FoliaTests/PlaybackCurveTests.swift` | crossfade 曲线、时长收敛、频段映射、节拍检测单测 |
+| `FoliaTests/RecentHistoryTests.swift` | 历史去重置顶、200 上限、跨实例持久化、删除/清空单测 |
+| `FoliaTests/PlaybackExternalRouteTests.swift` | 外部路线选取、归属校验、状态映射、曲末判定单测 |
+| `FoliaTests/PlaybackAudioOptionsTests.swift` | EQ 增益归一化/夹紧、LRU 淘汰顺序、失败重试/跳过/停下策略单测 |
+
+## 2. 需求条目 → 代码位置 → 验证方式
+
+| # | 需求条目 | 代码位置 | 验证方式 |
+| --- | --- | --- | --- |
+| 1 | `PlaybackEngine` 实现 `PlaybackControlling` 协议 | `PlaybackEngine.swift`（`final class PlaybackEngine: PlaybackControlling`） | 编译期类型检查；待真机验证：调用 `AppEnvironment.shared.playback.play(songs:startAt:)` 后快照随播放更新 |
+| 2 | 双 AVAudioPlayerNode 架构，crossfade 自动过渡（秒数可配） | `PlaybackEngine.swift`：`Deck`（node + AVAudioUnitTimePitch）、`crossfade(to:)`；曲线 `CrossfadeCurve.swift`；时长收敛对齐上游 | 单测 `testEqualPowerEndpoints` / `testEqualPowerMidpointUnity` / `testClampCrossfadeSeconds`；待真机验证：切换下一曲时听感无明显顿挫、新旧曲音量过渡平滑 |
+| 3 | 倍速 0.25–2、音量 0–1、循环 off/all/one、shuffle | 引擎属性 `rate`/`volume`/`repeatMode`/`shuffleEnabled`；队列选择 `PlaybackQueue.swift` | 单测覆盖队列选择语义；待真机验证：倍率切换音高保持、循环到队尾行为、shuffle 不连续重复当前曲 |
+| 4 | 队列增删移动跳播 | `appendToQueue` / `insertNext` / `removeFromQueue` / `moveInQueue` / `clearQueue` / `jump(to:)`；`PlaybackQueue.swift` | 单测 `testAppendAndCurrentIndex`、`testInsertNextInsertsAfterCurrent`、`testRemoveBeforeCurrentShiftsIndex`、`testMoveReorders`、`testClearEmptiesQueue`、`testJumpValidIndex` |
+| 5 | 睡眠定时（`AppSettings.sleepTimerMinutes`） | `rescheduleSleepTimer()`；设置变更订阅；到期 `pause()` | 待真机验证：设定 1 分钟，到点自动暂停；设 0 取消；设置页修改时长即时重排 |
+| 6 | 远程流 URL + headers（Referer/Cookie/UA）；本地文件直播；流过期重新取 | `AudioStreamResolver.swift`：`resolve` / `assetOptions` / `localFileURL`；过期重取分支 | 单测未覆盖网络路径；待真机验证：带 Referer/Cookie 的音源可起播；过期签名流重新取流；本地文件直接播放 |
+| 7 | 弱网断网恢复：NWPathMonitor 监听，恢复 2 秒内自动续播；缓冲状态 `isBuffering` | `PlaybackSession.swift` 监听回调；引擎 `retryAfterNetworkRestore()`；快照 `isBuffering` | 待真机验证：飞行模式 → 恢复网络，约 2 秒内自动续播；断网期间快照 `isBuffering=true` |
+| 8 | 后台播放：.playback；NowPlaying（封面/时长/进度/倍速）+ 远程命令；中断与拔线处理 | `PlaybackSession.swift`、`PlaybackRemoteControls.swift`；引擎挂接 | 待真机验证：锁屏/控制中心显示曲目与进度；播放/暂停/上下曲/进度条可用；来电后按 shouldResume 恢复；拔耳机暂停 |
+| 9 | Live Activity / 灵动岛：锁屏卡片 + 三块视图；遵守 §6 红线 | `FoliaWidgetBundle.swift`；生命周期 `PlaybackActivityManager.swift` | 待真机验证：锁屏卡片与灵动岛显示标题/艺人/进度；前台起播触发 request；切歌重建；背景 tint 非 clear；胶囊仅 SF Symbol |
+| 10 | `AudioAnalysisProviding`：vDSP FFT，五频段归一化、spectrum bins、audioPower、beat/downbeat | `AudioAnalysisProvider.swift`、`AnalysisBands.swift` | 单测 `testBinIndexMapping`、`testSnapshotSpectrumLengthAndBands`、`testBeatTrackerEmitsBeatAndDownbeat`、`testBeatTrackerSuppressesRapidSuccession`；待真机验证：播放音乐时频段/功率/节拍事件随声音起伏 |
+| 11 | 60Hz 更新，主线程不阻塞 | `AudioAnalysisProvider.process`：后台队列计算，主线程发布；tap 回调仅拷贝单声道样本 | 待真机验证：播放页滑动/动画不掉帧；分析负载在后台队列 |
+| 12 | `enum PlaybackBootstrap { @MainActor static func bootstrap() }` 装配 | `PlaybackBootstrap.swift` | 编译期检查；待真机验证：启动后 `AppEnvironment.shared.playback` / `.analysis` 非空 |
+| 13 | `PlaybackHandoffProviding`：crossfade 混合期间发布 `incomingSong`、`progress`（0..1 与增益曲线同步）、`incomingCurrentTime`；结束/取消发 nil | `PlaybackEngine.swift`：`handoffPublisher` / `handoff` / `publishHandoff`；协议 `PlaybackHandoffProviding` | 编译期类型检查；待真机验证：crossfade 期间 Stage 侧订阅到 handoff 进度推进，混合结束或中断后 handoff 为 nil；`incomingLyrics`/`incomingTheme` 暂为 nil（Stage 自行加载） |
+| 14 | 最近播放历史持久化：去重上限 200，跨启动保留；`RecentPlayHistory.shared` 供 UI 渲染 | `RecentPlayHistory.swift`；引擎成功出声时 `record(_:)`；`PlaybackBootstrap` 预热 | 单测 `testRecordDedupeMovesToFront`、`testRecordCapsAt200`、`testPersistsAcrossInstances`、`testRemoveAndClear`；待真机验证：杀进程重启后最近列表仍在 |
+| 15 | 外部播放路线：音源提供 `externalPlayback` 时不走音频引擎解码，驱动 `ExternalPlaybackDriving`；500ms 轮询 `status()` 映射快照；音量/seek/暂停/继续转发；曲末推进下一首；无 crossfade；切普通音源 `stop()`；handoff 恒 nil | `PlaybackEngine.swift`：`externalPlayer`/`externalPollTask`/`isExternalRoute`/`startExternalRoute`/`stopExternalRoute`；纯逻辑 `PlaybackExternalRoute.swift` | 单测路线选取/归属/映射/曲末；待真机验证：Apple Music 兜底通道起播、锁屏与远程命令跟随、曲末自动切歌、切回普通音源外部播放器已停 |
+| 16 | 均衡器：`AVAudioUnitEQ` 接入增益链；五段频段/增益/预放大；设置键 `audio.eq.enabled` / `audio.eq.preamp` / `audio.eq.gains`（bass/lowMid/mid/vocal/treble），经 `changePublisher` 即时生效；external 路线不作用 EQ | `AudioEqualizer.swift`、`PlaybackSettings.swift`；引擎 `eqNode` 接入 pitch→EQ→混音，`applyEqualizer()` 订阅 | 单测 `testNormalizedGainsClampAndOrder` / `testNormalizedGainsMissingKeyZero` / `testNormalizedGainsNonFiniteFallsBackZero`；待真机验证：开关切换与拖动增益条即时听到音色变化；外部路线不经 EQ 节点 |
+| 17 | 失败自动跳过：取流/解码失败按策略重试（网络 1s→3s）、账号不可播可跳过下一首、需停下处理不静默卡死 | `PlaybackFailurePolicy.swift`；引擎 `handleLoadFailure` | 单测 `testNetworkRetriesThenStops` / `testUnplayableSkipsOnlyWhenEnabled` / `testRegionAndCopyrightCountAsUnplayable` / `testAuthStopsRegardlessOfSkipSetting` / `testInvalidResponseStopsWithoutRetry`；待真机验证：断网后自动重试恢复，受限曲在自动跳过开启时切下一首 |
+| 18 | 歌曲缓存：非 DRM 流边播边落盘到 Caches/Songs；完整落盘后同曲再播走本地文件；容量上限可配（`audio.cacheLimitMB`，0=不限）+ LRU 修剪；`clear()` 清除接口；DRM/external 不缓存 | `SongCacheStore.swift`、`CacheEvictionPolicy.swift`；引擎缓存命中优先、远程成功后后台下载 | 单测 LRU 淘汰顺序/上限内保留/不限容量；待真机验证：第二遍播放命中本地缓存、超上限淘汰最旧、清除后用量归零 |
+| 19 | 输出设备：暴露当前音频路由信息供 UI 显示；路由切换监听并入中断处理 | `AudioOutputRouter.swift`（`shared`，`currentOutput`）；引擎 bootstrap 预热；会话中断/拔线回调挂接 | 待真机验证：插拔耳机/扬声器切换后 `currentOutput` 刷新；中断与拔线暂停行为正常 |
+
+## 3. 技术决议记录
+
+### 3.1 双节点 + 倍速节点选型
+- 架构：两个 `AVAudioPlayerNode` 分别接各自的 `AVAudioUnitTimePitch`，再汇入主混音；crossfade 通过节点 `volume` 等功率曲线交替升降。
+- 倍速不用 `AVAudioPlayerNode.rate`：节点本身无可用的公开 rate 控制；`AVAudioUnitVarispeed` 变速同时改音高，而 `AVAudioUnitTimePitch` 可独立调速率与音高（`pitch=0` 保持原音高），符合音乐播放场景。
+- 依据：
+  - AVAudioPlayerNode 文档（volume/pan 来自 AVAudioMixing，无公开 rate）：https://developer.apple.com/documentation/avfaudio/avaudioplayernode
+  - AVAudioUnitTimePitch（rate / pitch 独立可调）：https://developer.apple.com/documentation/avfaudio/avaudiounittimepitch
+  - AVAudioUnitVarispeed（变速连带变音高）：https://developer.apple.com/documentation/avfaudio/avaudiounitvarispeed
+
+### 3.2 等功率 crossfade 曲线
+- 旧曲 `cos(p·π/2)` 淡出、新曲 `sin(p·π/2)` 淡入；中点两路 √2/2，平方和为 1，合成 RMS 不塌。对齐上游 `services/automix/crossfadePlanner.ts` 的 equal-power 策略。
+- 时长区间：最小 1s、最大 25s（对齐上游 `CROSSFADE_MIN_SEC=1`、`CROSSFADE_MAX_SEC=AUTOMIX_MAX_OVERLAP_SEC=25`）；0 表示关闭。非有限值按关闭处理（本工程契约：0 = off），与上游默认 5s 的兜底不同。
+
+### 3.3 远程流解码路径
+- 本地文件：`AVAudioFile(forReading:)` 直接 `scheduleSegment`。
+- 远程流：`AVAssetReader` + `AVAssetReaderTrackOutput`，输出设置固定 Float32 / 非交错 / 44.1kHz / 立体声，逐缓冲 `scheduleBuffer` 到播放器节点。
+- 请求头：公开选项仅 `AVURLAssetHTTPUserAgentKey`、`AVURLAssetHTTPCookiesKey`、`AVURLAssetOverrideMIMETypeKey`、`AVURLAssetPreferPreciseDurationAndTimingKey`；`Referer` 等其余头放入未文档化键 `AVURLAssetHTTPHeaderFieldsKey`。
+  - 依据：Apple 官方选项列表 https://developer.apple.com/documentation/avfoundation/avurlasset-initialization-options
+  - 该键**非公开支持**：Apple 论坛明确「`AVURLAssetHTTPHeaderFieldsKey` is not a supported API, so you should not use it」，自定义头的官方替代是 `AVAssetResourceLoader`（自定义 scheme 委托加载）。https://forums.developer.apple.com/forums/thread/20421
+  - 本工程为个人签名安装包，暂用该私有键兜底；App Store 上架前需迁移到 AVAssetResourceLoader（见已知限制）。
+
+### 3.4 音频会话与远程命令
+- 会话：`setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])`，长音频路由与系统音乐/播客一致。
+- 中断：监听 `interruptionNotification`，`.began` 暂停；`.ended` 且 `shouldResume` 恢复。
+- 路由：`routeChangeNotification`，`.oldDeviceUnavailable`（耳机拔出）暂停。
+- 远程命令：播放/暂停/切换/上下曲/进度条；快进快退 ±15s。
+- 依据：AVAudioSession 路由策略 https://developer.apple.com/documentation/avfaudio/avaudiosession/routesharingpolicy-swift.enum
+
+### 3.5 Live Activity 合规（指南 §6）
+- `ContentState` 全字段 Codable+Hashable（`Shared/FoliaActivityAttributes.swift`，只读未改）；后续新增字段一律可选带默认值。
+- `request` 仅在前台由引擎触发；数据全走 ContentState，不依赖 App Group；背景 tint 用 `Color.black.opacity(0.12)`，未用 clear；胶囊内只用 SF Symbol，不放产品图。
+- API：`Activity.request(attributes:content:pushType:)`、`activity.update(_:)`、`activity.end(_:dismissalPolicy:)`；ActivityKit 能力 iOS 16.1+，代码以 `@available(iOS 16.1, *)` 与 `#available` 门禁。
+- 依据：https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities
+
+### 3.6 频段划分与节拍语义
+- 频段按 Core 契约：bass 20–150Hz / lowMid 150–400 / mid 400–1200 / vocal 1000–3500 / treble 3500+；bin 频率 `f = i·fs/N`。
+- 节拍：能量通量 onset 检测；强度下限 0.35（对齐上游 `BEAT_FX_WEAK_BEAT_FLOOR`）；最小间隔 0.25s；4/4 拍每 4 拍首拍为 downbeat。事件字段 `timeSec / strength / isDownbeat` 对齐上游 `beatFx/clock.ts`。
+- 分析在后台队列计算，结果经主线程发布，避免阻塞 UI。
+
+### 3.7 装配
+- `PlaybackBootstrap.bootstrap()` 创建引擎与分析提供者，互相挂接后写入 `AppEnvironment`；未触碰 `Folia/Core/` 契约定义。
+
+### 3.8 切歌交接（PlaybackHandoff）
+- 引擎额外实现 `PlaybackHandoffProviding`：`handoffPublisher` 为 `CurrentValueSubject<PlaybackHandoff?, Never>`，无 crossfade 时恒 nil。
+- 混合开始时以 progress=0 发布；crossfade 定时器 0.05s 节拍内随等功率曲线同步刷新 `progress` 与 `incomingCurrentTime`（目标节点 playerTime）；混合结束、加载失败或被新重载打断时发 nil。
+- `incomingLyrics` / `incomingTheme` 暂置 nil：歌词与主题由 Stage/主题层按歌曲自行加载，本模块不越界装配；后续可在引擎挂接歌词/主题提供者后回填。
+- 协议为可选实现：消费方以 `playback as? PlaybackHandoffProviding` 取用，无 crossfade 路径不产生交接事件。
+
+### 3.9 最近播放历史持久化
+- `RecentPlayHistory` 为 `@MainActor final class` 单例（`shared`），`@Published` 暴露 `songs`，首条为最近播放。
+- 去重以 `Song.uid`（`source:id`）为准；重复记录置顶；上限 200，超出丢弃最旧；JSON 编码后存 UserDefaults（`playback.recentHistory`），启动时解码回填。
+- 持久化用 UserDefaults 而非 Keychain：历史不含凭据/敏感信息，符合 Keychain 仅存凭据的红线。引擎在曲目成功加载出声时记录；重复播放同一首仅置顶不堆积。
+
+### 3.10 外部播放路线（ExternalPlaybackDriving）
+- 路线选择：`SourceRegistry.activeSource(song.source)?.externalPlayback` 非 nil 即走外部路线；宿主不做音频解码，由音源自带播放器（如 Apple Music WKWebView companion）出声，引擎跟随其时钟。
+- 状态同步：每 500ms 轮询 `status()`，经 `PlaybackExternalRoute` 映射为 `positionSec/durationSec/isPlaying`；`songId` 兼容歌曲 id 与 `uid`，未给 id 不校验；归属不符沿用兜底值。
+- 转发动作：暂停/继续/seek/音量直接转发给外部播放器；锁屏信息与远程命令照常由 `publishSnapshot` 推送。
+- 曲末：`!isPlaying && position ≥ duration − 0.5s` 判定结束，推进队列下一首。
+- 路线边界：外部路线不做 crossfade（外部播放不经增益节点，对齐上游）；handoff 恒 nil；切到普通音源时 `stop()` 外部播放器并取消轮询；同一音源连播复用驱动，不重复 stop。
+- 协议为可选能力：未实现 `externalPlayback` 的音源走既有本地/远程解码路线，两条路线互不影响。
+
+### 3.11 均衡器（五段）
+- 链路：两个 Deck 的 `AVAudioUnitTimePitch` 汇入共享 `AVAudioUnitEQ`，再进主混音；EQ 节点在图中常驻，关闭时 `bypass=true`，不切线。
+- 频段与上游五段划分对齐：bass 20–150→100Hz（低架）、lowMid 150–400→250Hz、mid 400–1200→800Hz、vocal 1000–3500→2000Hz、treble 3500+→8000Hz（高架）；带宽 1.0 倍频程。
+- 增益夹紧 ±12dB（对齐上游 `AUDIO_EQUALIZER_MIN/MAX_GAIN_DB`），非有限值回 0；预放大写入 `globalGain`，同样夹紧 ±12dB。
+- 设置键：`audio.eq.enabled`（Bool，默认关）、`audio.eq.preamp`（Double dB）、`audio.eq.gains`（`[String:Double]`，键 bass/lowMid/mid/vocal/treble）；`changePublisher` 监听后即时重配节点。
+- 换算说明：上游 10 段（31/62/125/250/500/1k/2k/4k/8k/16k）按频段归并到本工程五段；中心频点取段内代表值，未做 10→5 的增益加权平均。
+- 外部播放路线不经本引擎增益链，EQ 自然不作用于外部播放器（对齐上游：外部播放不走宿主音频图）。
+
+### 3.12 失败处理状态机
+- 分类对齐上游 `CASES`：`network`/`unknown` 可重试；`vipRequired`/`regionBlocked`/`copyrightBlocked` 账号不可播；`authRequired`/`notConfigured`/`rateLimited`/`invalidResponse`/`notAvailable` 停下处理。
+- 重试延迟：网络问题 1.0s → 3.0s；其余可重试 1.0s；次数耗尽后停下。
+- 账号不可播：仅当「无法播放时自动跳过」开启才跳下一首，否则停下；登录/未配置类始终停下，不自动跳（下一首同样放不了）。
+- 纯逻辑在 `PlaybackFailurePolicy`，引擎只负责调度重试 Task、跳过下一首或停下；失败不静默卡死。
+
+### 3.13 歌曲缓存与 LRU 修剪
+- 目录 `Caches/Songs`；清单 `manifest.json` 记录每条 `lastAccess` 与字节数；缓存键 `Song.uid`。
+- 命中优先：重载前先查缓存文件，存在则本地回放；远程流成功起播后后台 `downloadTask` 落盘，失败不留半成品。
+- 上限：`audio.cacheLimitMB`（默认 5120MB=5GB），0=不限；写入后按最久未用优先淘汰，直到总用量回到上限内。
+- 清除：`SongCacheStore.clear()` 删目录与清单，用量归零；`usedBytes` 发布给设置页。
+- DRM / external 路线不进入缓存：外部播放器自带出声，宿主不落盘；判 DRM 依赖音源走 external 路线，当前未对远程流再做 DRM 探测。
+
+### 3.14 输出路由
+- `AudioOutputRouter.shared` 暴露 `currentOutput`（端口名 + 端口类型原始值）；监听 `AVAudioSession.routeChangeNotification` 刷新。
+- 中断/拔线仍由 `PlaybackSession` 回调挂接暂停；路由信息为只读展示，不在宿主侧强制选设备（iOS 输出设备选择由系统会话管理）。
+
+## 4. 已知限制（待真机验证）
+
+1. **远程流解码链路待真机验证**：AVAssetReader → PCM 缓冲的格式搬移、缓冲喂入节奏、seek 行为需在设备上验证；当前远程 seek 采用整曲重载，未做断点续播。
+2. **私有请求头键待真机验证**：`AVURLAssetHTTPHeaderFieldsKey` 在当前 iOS 版本是否透传 Referer/Cookie 需抓包确认；若失效，官方替代为 AVAssetResourceLoader 自定义 scheme 委托。
+3. **封面 artwork 暂未接入**：锁屏/活动封面当前传 `nil`；封面 URL 取图与缓存属 UI/主题层后续工作。
+4. **节拍检测为 onset 启发式**：未做节拍网格对齐与 BPM 估计；复杂曲风下 downbeat 可能偏移。
+5. **缓冲水位**：远程节点未做自适应缓冲深度；弱网下可能出现欠载，需真机压测后调整。
+6. **性能目标待真机压测**：切歌无明显顿挫、播放页常驻内存 ≤150MB、连续播放 2 小时无崩溃无泄漏，均需在设备上验证（Instrument：内存 / 泄漏 / 帧率 / 音频 Render 回调）。
+7. **Handoff 歌词/主题暂为 nil**：`incomingLyrics`/`incomingTheme` 未回填，Stage 自行加载；待歌词/主题提供者挂接后可由引擎在混合期发布。
+8. **历史持久化规模**：单条 Song 含 `data` 私有 JSON，200 条上限下 UserDefaults 体量可控；若后续曲目元数据增大，需评估迁移到独立 JSON 文件。
+9. **外部路线轮询粒度**：状态按 500ms 轮询，进度粒度与外部播放器自身时钟绑定；弱网或 companion 页面卡顿下位置/曲末判定可能滞后，需真机压测。外部驱动（Apple Music WKWebView）属后续音源模块实现，本模块仅留驱动接口与转发链路。
+10. **EQ 频段归并**：上游 10 段归并到五段，中心频点为代表值，未做 10→5 增益加权；频段带宽固定 1.0 倍频程，未暴露给 UI。
+11. **缓存落盘时机**：远程流边播边下载，未做播放结束后补全未播片段；若中途切歌，半成品文件被丢弃。缓存未校验内容哈希，仅按 uid 与文件存在性判断命中。
+12. **失败重试无冷却清单**：未实现上游按音源的 `retry-later`/5xx 冷却（`onlineRequestCooldown`）；当前重试只针对当前曲目，不跨音源记录退让时长。
+
+### 真机验证步骤建议
+1. **编译安装**：XcodeGen 生成工程，连接真机构建并运行；确认启动后 `AppEnvironment.shared.playback`、`.analysis` 非空。
+2. **本地播放**：导入本地音乐 → 起播，验证进度/暂停/继续/上下曲/seek/循环/shuffle。
+3. **远程播放**：登录已配置音源 → 搜索起播；抓包确认 Referer/Cookie/UA 已带上；记录弱网/断网恢复行为。
+4. **后台与远程控制**：锁屏与控制中心核对曲目信息、远程命令；来电、拔耳机各测一次。
+5. **Live Activity**：前台起播后查看锁屏卡片与灵动岛三态；切歌、暂停、退出各观察一次。
+6. **分析可视化**：播放音乐观察频段/功率/节拍事件；长时间播放观察内存与稳定性。
+
+## 5. 单测覆盖
+
+| 测试文件 | 覆盖点 |
+| --- | --- |
+| `PlaybackQueueTests.swift` | 追加/插队/删除/移动/清空/跳播；repeat off 队尾停止、all 循环、one 单曲循环；上一曲边界；shuffle 不重复当前曲 |
+| `PlaybackCurveTests.swift` | 等功率曲线端点与中点平方和；余量衰减边部为 1；时长收敛（含非有限值）；bin 频率映射；空幅度能量为 0；频谱长度与频段范围；节拍命中/downbeat/快速连续抑制 |
+| `PlaybackAudioOptionsTests.swift` | EQ 增益夹紧/缺键补零/非有限回 0；LRU 淘汰最久未用、上限内保留、不限容量；失败网络重试两次后停下、不可播按开关跳过、登录类始终停下、非法响应不重试 |
+
+> 未覆盖：AVFoundation/AVAudioEngine/网络/ActivityKit 等设备相关路径，按「待真机验证」处理。

@@ -1,0 +1,123 @@
+import Foundation
+
+/// YTM 内部 JSON 取值辅助
+enum YTMJSON {
+    static func object(_ any: Any?) -> [String: Any] { any as? [String: Any] ?? [:] }
+    static func array(_ any: Any?) -> [Any] { any as? [Any] ?? [] }
+    static func string(_ any: Any?) -> String {
+        if let s = any as? String { return s }
+        if let n = any as? NSNumber { return n.stringValue }
+        return ""
+    }
+    static func int(_ any: Any?) -> Int? {
+        if let n = any as? Int { return n }
+        if let n = any as? NSNumber { return n.intValue }
+        if let s = any as? String { return Int(s) }
+        return nil
+    }
+    static func double(_ any: Any?) -> Double? {
+        if let n = any as? Double { return n }
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let s = any as? String { return Double(s) }
+        return nil
+    }
+}
+
+/// YouTube Music InnerTube 客户端（WEB_REMIX）。
+/// 端点结构对齐上游 sources/ytm/main/ytmApiBridge.cjs：music.youtube.com/youtubei/v1/<op>。
+final class YTMClient {
+    let origin = "https://music.youtube.com"
+    private let session: HTTPSession
+    private let clientVersion = "1.20260707.12.00"
+
+    init(session: HTTPSession = HTTPSession(name: "ytm", defaultHeaders: [
+        "Origin": "https://music.youtube.com",
+        "Referer": "https://music.youtube.com/",
+        "Content-Type": "application/json",
+        "X-YouTube-Client-Name": "67",
+    ])) {
+        self.session = session
+    }
+
+    // MARK: InnerTube 请求
+
+    static func contextBody(clientVersion: String) -> [String: Any] {
+        [
+            "context": [
+                "client": [
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": clientVersion,
+                    "hl": "zh-CN",
+                    "timeZone": "UTC",
+                    "utcOffsetMinutes": 0,
+                ],
+            ],
+        ]
+    }
+
+    func request(endpoint: String, extra: [String: Any]) async throws -> [String: Any] {
+        var body = Self.contextBody(clientVersion: clientVersion)
+        for (k, v) in extra { body[k] = v }
+        var headers: [String: String] = [
+            "X-YouTube-Client-Version": clientVersion,
+        ]
+        if let cookie = YTMSession.load()?.cookie, !cookie.isEmpty {
+            headers["Cookie"] = cookie
+        }
+        let response: HTTPResponse
+        do {
+            response = try await session.postJSON(origin + "/youtubei/v1/" + endpoint,
+                                                  json: body, headers: headers)
+        } catch {
+            throw Self.mapHTTPError(error)
+        }
+        let json: [String: Any]
+        do { json = try response.json() as? [String: Any] ?? [:] }
+        catch { throw SourceError(.invalidResponse, "YouTube Music 响应解析失败") }
+        if let error = json["error"] as? [String: Any],
+           let code = YTMJSON.int(error["code"]) {
+            if code == 401 || code == 403 { throw SourceError(.authRequired, "YouTube Music 登录态已失效", httpStatus: code) }
+            throw SourceError(.invalidResponse, "YouTube Music 请求被拒绝（code \(code)）", httpStatus: code)
+        }
+        return json
+    }
+
+    static func mapHTTPError(_ error: Error) -> SourceError {
+        if let http = error as? HTTPError {
+            switch http {
+            case .badStatus(let status, _):
+                switch status {
+                case 401, 403: return SourceError(.authRequired, "YouTube Music 登录态已失效", httpStatus: status)
+                case 429: return SourceError(.rateLimited, "YouTube Music 请求过于频繁", httpStatus: status)
+                case 500...599: return SourceError(.network, "YouTube Music 服务暂不可用", httpStatus: status)
+                default: return SourceError(.invalidResponse, "YouTube Music 请求失败", httpStatus: status)
+                }
+            case .transport(let underlying): return SourceError(.network, underlying.localizedDescription)
+            case .invalidURL(let url): return SourceError(.invalidResponse, "YouTube Music 地址无效: \(url)")
+            }
+        }
+        return SourceError(.unknown, error.localizedDescription)
+    }
+
+    // MARK: 业务端点
+
+    func search(query: String) async throws -> [String: Any] {
+        try await request(endpoint: "search", extra: ["query": query])
+    }
+
+    func browse(browseId: String) async throws -> [String: Any] {
+        try await request(endpoint: "browse", extra: ["browseId": browseId])
+    }
+
+    func next(videoId: String) async throws -> [String: Any] {
+        try await request(endpoint: "next", extra: ["videoId": videoId])
+    }
+
+    func player(videoId: String) async throws -> [String: Any] {
+        try await request(endpoint: "player", extra: ["videoId": videoId])
+    }
+
+    func accountsList() async throws -> [String: Any] {
+        try await request(endpoint: "account/accounts_list", extra: [:])
+    }
+}

@@ -1,0 +1,208 @@
+import Foundation
+
+/// YouTube Music 音源（id="ytm"）。InnerTube WEB_REMIX 内部 API；搜索 / 目录 / 播放流（itag 映射）/
+/// 歌词 / 歌单；登录走网页 Cookie 会话（Keychain）。无 poToken/播放器解密时直链可能被拒，
+/// 该限制在报告中如实记录。
+final class YTMSource: AudioSource {
+    let id = "ytm"
+    let displayName = "YouTube Music"
+    let markGlyph = "Y"
+    let markColorHex = "#FF0000"
+    let capabilities: SourceCapabilities = [.search, .songs, .playbackAudio, .lyrics, .auth, .library, .catalog, .recommendations, .mutations]
+    let supportedQualities: [AudioQuality] = [.low128, .high320, .lossless]
+
+    private let client: YTMClient
+    private var likedIds: Set<String> = []
+
+    init(client: YTMClient = YTMClient()) {
+        self.client = client
+    }
+
+    // MARK: 账号
+
+    var currentAccount: UserAccount? { YTMSession.load()?.account }
+    var authMethods: [AuthMethod] { [.webCookie] }
+
+    func login(username: String, password: String, serverURL: String?) async throws -> UserAccount {
+        throw SourceError(.notAvailable, "YouTube Music 不支持账号密码登录")
+    }
+
+    func login(cookie: String) async throws -> UserAccount {
+        let trimmed = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw SourceError(.invalidResponse, "Cookie 为空") }
+        var session = YTMSession(cookie: trimmed, account: nil)
+        session.save()
+        let account = try await accountFromServer()
+        session.account = account
+        session.save()
+        return account
+    }
+
+    func logout() async {
+        YTMSession.clear()
+        likedIds.removeAll()
+    }
+
+    private func accountFromServer() async throws -> UserAccount {
+        let json = try await client.accountsList()
+        var accountName = ""
+        var accountId = ""
+        YTMParse.walk(json) { renderer, key in
+            guard key == "accountItem" || key == "account" else { return }
+            let nameObj = YTMJSON.object(renderer["accountName"])
+            accountName = YTMJSON.string(nameObj["runs"]).isEmpty ? YTMJSON.string(nameObj["simpleText"]) : accountName
+            accountId = YTMJSON.string(renderer["channelId"])
+        }
+        if accountName.isEmpty {
+            // 兜底：读取首个 run 文本
+            YTMParse.walk(json) { _, key in
+                if key == "runs", accountName.isEmpty {
+                    let arr = YTMJSON.array(json[key])
+                    if let first = arr.first { accountName = YTMJSON.string(YTMJSON.object(first)["text"]) }
+                }
+            }
+        }
+        guard !accountId.isEmpty else { throw SourceError(.authRequired, "YouTube Music 会话无效") }
+        return UserAccount(id: accountId, nickname: accountName.isEmpty ? "YouTube Music" : accountName)
+    }
+
+    // MARK: 搜索 / 详情
+
+    func search(keyword: String, page: Int, pageSize: Int) async throws -> SearchPage {
+        let json = try await client.search(query: keyword)
+        let songs = YTMParse.collectSongs(in: json)
+        let start = min(max(0, page) * pageSize, songs.count)
+        let slice = Array(songs[start..<min(start + pageSize, songs.count)])
+        return SearchPage(songs: slice, total: songs.count, hasMore: start + pageSize < songs.count)
+    }
+
+    func song(id: String) async throws -> Song? {
+        guard !id.isEmpty else { return nil }
+        let json = try await client.player(videoId: id)
+        let details = YTMJSON.object(json["videoDetails"])
+        let title = YTMJSON.string(details["title"])
+        guard !title.isEmpty else { return nil }
+        let author = YTMJSON.string(details["author"])
+        let artist = ArtistRef(id: YTMJSON.string(details["channelId"]), name: author)
+        let lengthSec = YTMJSON.int(details["lengthSeconds"])
+        var song = Song(source: "ytm", id: id, title: title, artists: [artist],
+                        album: nil, durationMs: lengthSec.map { $0 * 1000 },
+                        lyricIds: ["ytm": id], data: ["videoId": .string(id)])
+        song.publicId = id
+        return song
+    }
+
+    // MARK: 播放流
+
+    func audioStream(for song: Song, quality: AudioQuality) async throws -> AudioStream {
+        let json = try await client.player(videoId: song.id)
+        let formats = YTMParse.formats(from: json)
+        guard !formats.isEmpty else {
+            throw SourceError(.notAvailable, "YouTube Music 未返回可播放格式（可能需要 poToken 或会员）")
+        }
+        let audioOnly = formats.filter { $0.audioOnly }
+        let pool = audioOnly.isEmpty ? formats : audioOnly
+        let selected: YTMFormat?
+        switch quality {
+        case .low128: selected = pool.min(by: { $0.bitrate < $1.bitrate })
+        case .high320, .lossless, .hires, .dolby: selected = pool.max(by: { $0.bitrate < $1.bitrate })
+        }
+        guard let format = selected, let url = URL(string: format.url) else {
+            throw SourceError(.notAvailable, "YouTube Music 未选出可播放格式")
+        }
+        let audioQuality: AudioQuality
+        switch quality {
+        case .low128: audioQuality = .low128
+        case .high320: audioQuality = .high320
+        case .lossless, .hires, .dolby: audioQuality = .lossless
+        }
+        var headers: [String: String] = ["Referer": "https://music.youtube.com/"]
+        if let cookie = YTMSession.load()?.cookie, !cookie.isEmpty { headers["Cookie"] = cookie }
+        return AudioStream(url: url, quality: audioQuality,
+                           bitrateKbps: format.bitrate > 0 ? format.bitrate / 1000 : nil,
+                           mimeType: format.mimeType.isEmpty ? nil : format.mimeType,
+                           headers: headers)
+    }
+
+    // MARK: 歌词
+
+    func lyrics(for song: Song) async throws -> LyricData? {
+        let nextJson = try await client.next(videoId: song.id)
+        guard let browseId = YTMParse.lyricsBrowseId(from: nextJson) else { return nil }
+        let page = try await client.browse(browseId: browseId)
+        guard let raw = YTMParse.lrcFromLyricsPage(page), !raw.isEmpty else { return nil }
+        return LyricTextParser().parse(raw)
+    }
+
+    // MARK: 目录 / 收藏 / 歌单 / 专辑 / 日推
+
+    func favoriteSongs() async throws -> [Song] {
+        let json = try await client.browse(browseId: "FEmusic_liked_playlist")
+        let songs = YTMParse.collectSongs(in: json)
+        likedIds = Set(songs.map(\.id))
+        return songs
+    }
+
+    func userPlaylists() async throws -> [PlaylistSummary] {
+        let json = try await client.browse(browseId: "FEmusic_liked_playlists")
+        return YTMParse.collectionCards(in: json)
+    }
+
+    func playlist(id: String) async throws -> PlaylistDetail {
+        let browseId = id.hasPrefix("VL") ? id : "VL" + id
+        let json = try await client.browse(browseId: browseId)
+        let songs = YTMParse.collectSongs(in: json)
+        let cards = YTMParse.collectionCards(in: json)
+        let summary = cards.first ?? PlaylistSummary(source: "ytm", id: browseId, name: "歌单")
+        return PlaylistDetail(summary: summary, songs: songs)
+    }
+
+    func album(id: String) async throws -> PlaylistDetail {
+        let json = try await client.browse(browseId: id)
+        let songs = YTMParse.collectSongs(in: json)
+        let cards = YTMParse.collectionCards(in: json)
+        let summary = cards.first ?? PlaylistSummary(source: "ytm", id: id, name: "专辑")
+        return PlaylistDetail(summary: summary, songs: songs)
+    }
+
+    func artistTopSongs(id: String) async throws -> [Song] {
+        let json = try await client.browse(browseId: id)
+        return YTMParse.collectSongs(in: json)
+    }
+
+    func dailyRecommendations() async throws -> [Song] {
+        let json = try await client.browse(browseId: "FEmusic_home")
+        return YTMParse.collectSongs(in: json)
+    }
+
+    // MARK: 红心 / 歌单改动
+
+    func setLiked(song: Song, liked: Bool) async throws {
+        let status = liked ? "LIKE" : "INDIFFERENT"
+        _ = try await client.request(endpoint: "like", extra: ["videoId": song.id, "status": status])
+        if liked { likedIds.insert(song.id) } else { likedIds.remove(song.id) }
+    }
+
+    func isLiked(song: Song) async throws -> Bool {
+        if likedIds.contains(song.id) { return true }
+        let _ = try await favoriteSongs()
+        return likedIds.contains(song.id)
+    }
+
+    func addSongs(_ songs: [Song], toPlaylist id: String) async throws {
+        let videoIds = songs.map(\.id)
+        guard !videoIds.isEmpty else { throw SourceError(.invalidResponse, "曲目 id 为空") }
+        _ = try await client.request(endpoint: "playlist/modify",
+                                     extra: ["playlistId": id, "videoIds": videoIds])
+    }
+
+    func removeSongs(_ songIds: [String], fromPlaylist id: String) async throws {
+        guard !songIds.isEmpty else { throw SourceError(.invalidResponse, "曲目 id 为空") }
+        _ = try await client.request(endpoint: "playlist/modify",
+                                     extra: ["playlistId": id, "removedVideoIds": songIds])
+    }
+
+    func createPlaylist(name: String) async throws -> PlaylistSummary {
+        throw SourceError(.notAvailable, "YouTube Music 暂不支持在客户端内新建歌单")
+    }
+}

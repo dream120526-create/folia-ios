@@ -1,0 +1,272 @@
+import Foundation
+import Combine
+import SwiftUI
+
+// MARK: - 本地曲库存储（ObservableObject；UI 桥 LibraryBridge 直接持有本类型）
+// 契约（对齐任务书）：
+//  - @Published songs：曲库歌曲发布。
+//  - importFiles(urls:) async：批量导入音频（安全作用域书签/目录读取）。
+//  - rescan()：后台扫描增量更新（新增 / 变更 / 移除）。
+
+@MainActor
+public final class LocalLibraryStore: ObservableObject {
+
+    @Published public private(set) var songs: [Song] = []
+
+    private let index: LocalIndexStore
+    private var tracks: [String: LocalTrack] = [:]
+    private let queue = DispatchQueue(label: "folia.local.scan")
+
+    public init() {
+        let dbURL = AppPaths.applicationSupport.appendingPathComponent("LocalLibrary.sqlite", isDirectory: false)
+        index = LocalIndexStore(dbPath: dbURL)
+        try? index.open()
+        reload()
+    }
+
+    // MARK: 浏览
+
+    public var folderGroups: [(name: String, count: Int)] {
+        index.folders().map { ($0.name.isEmpty ? "根目录" : $0.name, $0.count) }
+    }
+
+    public var albumGroups: [(name: String, count: Int)] {
+        index.albums().map { ($0.name, $0.count) }
+    }
+
+    public var artistGroups: [(name: String, count: Int)] {
+        index.artists()
+    }
+
+    public func songs(inFolder folder: String) -> [Song] {
+        index.songs(inFolder: folder).map { makeSong($0) }
+    }
+
+    public func songs(inAlbum album: String) -> [Song] {
+        index.songs(inAlbum: album).map { makeSong($0) }
+    }
+
+    public func songs(byArtist artist: String) -> [Song] {
+        index.songs(byArtist: artist).map { makeSong($0) }
+    }
+
+    public func searchSongs(_ keyword: String) -> [Song] {
+        index.search(keyword).map { makeSong($0) }
+    }
+
+    public func track(byID id: String) -> LocalTrack? { tracks[id] }
+
+    // MARK: 导入
+
+    public func importFiles(urls: [URL]) async {
+        for url in urls {
+            await importOne(url)
+        }
+        reload()
+    }
+
+    private func importOne(_ url: URL) async {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        guard LocalMetadataReader.isAudioFile(url) else { return }
+        let destination = uniqueDestination(for: url.lastPathComponent)
+        do {
+            try FileManager.default.copyItem(at: url, to: destination)
+        } catch {
+            return
+        }
+
+        let metadata = await LocalMetadataReader.read(url: destination)
+        let relative = Self.relativePath(of: destination)
+        let id = SourceCrypto.md5Hex(relative)
+
+        // 封面落缓存。
+        var coverFileName: String?
+        if let cover = metadata.coverData {
+            coverFileName = writeCover(id: id, data: cover)
+        }
+
+        // 同名 .lrc 侧车：源目录配对（导入时源文件与侧车通常并列）。
+        var sidecarPath: String?
+        if let sidecar = LocalMetadataReader.sidecarLyricURL(for: url) {
+            let sidecarDestination = destination.deletingPathExtension().appendingPathExtension("lrc")
+            try? FileManager.default.copyItem(at: sidecar, to: sidecarDestination)
+            sidecarPath = Self.relativePath(of: sidecarDestination)
+        }
+
+        let track = LocalTrack(
+            id: id,
+            relativePath: relative,
+            title: metadata.title,
+            artistNames: metadata.artistNames,
+            albumName: metadata.albumName,
+            albumArtist: metadata.albumArtist,
+            durationMs: metadata.durationMs,
+            genre: metadata.genre,
+            year: metadata.year,
+            trackNumber: metadata.trackNumber,
+            discNumber: metadata.discNumber,
+            coverFileName: coverFileName,
+            sidecarLyricPath: sidecarPath,
+            embeddedLyric: metadata.embeddedLyric,
+            fileSize: (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0,
+            modifiedAt: Date(),
+            addedAt: Date(),
+            folder: Self.folder(of: relative),
+            contentType: nil
+        )
+        tracks[track.id] = track
+        try? index.upsert(track)
+    }
+
+    // MARK: 扫描
+
+    public func rescan() {
+        let root = AppPaths.localMusic
+        let scanned = Self.audioFiles(in: root)
+        var seen: Set<String> = []
+        var incoming: [LocalTrack] = []
+
+        for fileURL in scanned {
+            let relative = Self.relativePath(of: fileURL)
+            seen.insert(relative)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+            let mtime = (attrs?[.modificationDate] as? Date) ?? Date()
+            let size = (attrs?[.size] as? Int64) ?? 0
+
+            if let existing = tracks[SourceCrypto.md5Hex(relative)] {
+                if existing.fileSize != size || existing.modifiedAt != mtime {
+                    let metadata = LocalMetadataReader.readSync(url: fileURL)
+                    let updated = Self.refresh(existing, metadata: metadata, size: size, mtime: mtime, fileURL: fileURL)
+                    tracks[updated.id] = updated
+                    incoming.append(updated)
+                } else {
+                    incoming.append(existing)
+                }
+            } else {
+                let metadata = LocalMetadataReader.readSync(url: fileURL)
+                let id = SourceCrypto.md5Hex(relative)
+                let track = LocalTrack(
+                    id: id, relativePath: relative,
+                    title: metadata.title, artistNames: metadata.artistNames,
+                    albumName: metadata.albumName, albumArtist: metadata.albumArtist,
+                    durationMs: metadata.durationMs, genre: metadata.genre, year: metadata.year,
+                    trackNumber: metadata.trackNumber, discNumber: metadata.discNumber,
+                    coverFileName: nil, sidecarLyricPath: nil, embeddedLyric: metadata.embeddedLyric,
+                    fileSize: size, modifiedAt: mtime, addedAt: Date(),
+                    folder: Self.folder(of: relative), contentType: nil
+                )
+                tracks[id] = track
+                incoming.append(track)
+            }
+        }
+
+        // 移除已不存在的文件。
+        for (id, track) in tracks where !seen.contains(track.relativePath) {
+            tracks.removeValue(forKey: id)
+        }
+        try? index.replaceTracks(incoming)
+        reload()
+    }
+
+    // MARK: 内部
+
+    private func reload() {
+        let all = index.allTracks()
+        tracks = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+        songs = all.map { makeSong($0) }
+    }
+
+    private func makeSong(_ track: LocalTrack) -> Song {
+        let artists = track.artistNames.map { ArtistRef(id: $0, name: $0) }
+        let album = AlbumRef(id: track.albumName, name: track.albumName.isEmpty ? "未知专辑" : track.albumName)
+        var coverUrl: String?
+        if let coverFileName = track.coverFileName {
+            coverUrl = coverCacheURL(name: coverFileName)?.absoluteString
+        }
+        var data: [String: JSONValue] = ["localPath": .string(track.relativePath)]
+        if let genre = track.genre { data["genre"] = .string(genre) }
+        if let year = track.year { data["year"] = .number(Double(year)) }
+        return Song(
+            source: "local", id: track.id, title: track.title, artists: artists,
+            album: album, durationMs: track.durationMs, coverUrl: coverUrl,
+            data: data, localPath: track.relativePath
+        )
+    }
+
+    private func uniqueDestination(for fileName: String) -> URL {
+        let dir = AppPaths.localMusic
+        var candidate = dir.appendingPathComponent(fileName)
+        var counter = 1
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let stem = fileName.deletingPathExtension()
+            let ext = fileName.pathExtension
+            candidate = dir.appendingPathComponent("\(stem) (\(counter)).\(ext)")
+            counter += 1
+        }
+        return candidate
+    }
+
+    private func writeCover(id: String, data: Data) -> String {
+        let ext: String
+        let header = data.prefix(4)
+        if header.starts(with: [0xFF, 0xD8, 0xFF]) { ext = "jpg" }
+        else if header.starts(with: [0x89, 0x50, 0x4E, 0x47]) { ext = "png" }
+        else { ext = "jpg" }
+        let name = "\(id).\(ext)"
+        let url = coverCacheURL(name: name)!
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url)
+        return name
+    }
+
+    private func coverCacheURL(name: String) -> URL? {
+        AppPaths.imageCache.appendingPathComponent("local").appendingPathComponent(name)
+    }
+
+    private static func refresh(_ existing: LocalTrack, metadata: LocalFileMetadata,
+                               size: Int64, mtime: Date, fileURL: URL) -> LocalTrack {
+        var updated = existing
+        updated.title = metadata.title
+        updated.artistNames = metadata.artistNames
+        updated.albumName = metadata.albumName
+        updated.albumArtist = metadata.albumArtist
+        updated.genre = metadata.genre
+        updated.year = metadata.year
+        updated.trackNumber = metadata.trackNumber
+        updated.discNumber = metadata.discNumber
+        updated.durationMs = metadata.durationMs
+        updated.embeddedLyric = metadata.embeddedLyric
+        updated.fileSize = size
+        updated.modifiedAt = mtime
+        updated.folder = Self.folder(of: existing.relativePath)
+        if let sidecar = LocalMetadataReader.sidecarLyricURL(for: fileURL) {
+            updated.sidecarLyricPath = Self.relativePath(of: sidecar)
+        }
+        return updated
+    }
+
+    private static func audioFiles(in root: URL) -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        var out: [URL] = []
+        for case let url as URL in enumerator {
+            if LocalMetadataReader.isAudioFile(url) { out.append(url) }
+        }
+        return out.sorted { $0.path < $1.path }
+    }
+
+    private static func relativePath(of url: URL) -> String {
+        let root = AppPaths.localMusic.standardizedFileURL.path
+        let path = url.standardizedFileURL.path
+        guard path.hasPrefix(root) else { return url.lastPathComponent }
+        return String(path.dropFirst(root.count).drop(while: { $0 == "/" }))
+    }
+
+    private static func folder(of relative: String) -> String {
+        (relative as NSString).deletingLastPathComponent
+    }
+}
