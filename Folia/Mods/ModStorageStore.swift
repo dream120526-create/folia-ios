@@ -70,7 +70,7 @@ final class ModStorageStore {
     /// 当前占用字节数（调试/面板展示用）
     func totalBytes() -> Int {
         lock.lock(); defer { lock.unlock() }
-        (try? encode(values))?.count ?? 0
+        return (try? encode(values))?.count ?? 0
     }
 
     // MARK: - 私有

@@ -639,3 +639,23 @@
 - 分区外错误（Visualizers/Diorama 等）不在本轮范围，未越界修改；`FoliaTests/SourcesACryptoTests.swift:89` 延续 §11.3。
 - §14.3 编译告警本轮未改动，不阻断编译。
 
+---
+
+## 18. CI 修复记录（round25，清单 `out/ci-fail-25-full.txt`，分区 1 条）
+
+### 18.1 逐文件修复数（行为零改动，仅修编译；Core 冻结；未执行 git）
+
+| 文件 | 错误数 | 涉及行（清单口径） |
+| --- | --- | --- |
+| `Folia/Mods/ModStorageStore.swift` | 1 | 73:9 |
+
+### 18.2 明细
+
+- **`totalBytes()` 多分支缺 return（73:9）**：方法体含 `lock.lock(); defer { lock.unlock() }` 语句，末行 `(try? encode(values))?.count ?? 0` 为裸表达式；Swift 仅对单表达式主体隐式返回，含语句后末行不作为返回值，编译器报 `missing return in instance method expected to return 'Int'`。补显式 `return`，返回值口径不变（编码失败回退 0，不假数据）。
+
+### 18.3 同类 missing-return 形态全分区核对
+
+- 分区内全部返回非 Void 的方法（`ModRuntimeContext`/`ModRuntime`/`ModRenderBridge`/`ModManifestValidator`/`DOMMirror`/`ZipArchive`/`ModStorageStore`）逐条复核：单表达式主体（`isCallable`/`jsValue`/`current` 等）属合法隐式返回；含 `lock`/`defer`/`guard`/`switch` 多语句主体均已显式 `return`，无同类漏报。
+- 分区外 `StageVideoLayerFrame.swift:11`（Double 缺 return）、`FoliaApp.swift:19`、`AudioAnalysisProvider`/`NeteaseCrypto`/`SpotifyAudio` 独占访问错误不在本轮范围，未越界修改。
+- **括号配平**：`ModStorageStore.swift` 经 `out/check_paren.py` 与 `out/balance.py` 差值均为 0。
+

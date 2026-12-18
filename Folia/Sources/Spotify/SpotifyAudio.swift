@@ -99,9 +99,11 @@ enum SpotifyAudioCipher {
             var drop = Data(count: align)
             var outDrop = Data(count: align)
             var outMoved = 0
+            let dropCount = drop.count
+            let outDropCount = outDrop.count
             let dropStatus = drop.withUnsafeMutableBytes { dropPtr in
                 outDrop.withUnsafeMutableBytes { outPtr in
-                    CCCryptorUpdate(cryptor, dropPtr.baseAddress, drop.count, outPtr.baseAddress, outDrop.count, &outMoved)
+                    CCCryptorUpdate(cryptor, dropPtr.baseAddress, dropCount, outPtr.baseAddress, outDropCount, &outMoved)
                 }
             }
             guard dropStatus == kCCSuccess else { return nil }
@@ -109,9 +111,10 @@ enum SpotifyAudioCipher {
 
         var output = Data(count: bytes.count)
         var moved = 0
+        let outputCount = output.count
         let updateStatus = bytes.withUnsafeBytes { src in
             output.withUnsafeMutableBytes { dst in
-                CCCryptorUpdate(cryptor, src.baseAddress, bytes.count, dst.baseAddress, output.count, &moved)
+                CCCryptorUpdate(cryptor, src.baseAddress, bytes.count, dst.baseAddress, outputCount, &moved)
             }
         }
         guard updateStatus == kCCSuccess else { return nil }

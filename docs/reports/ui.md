@@ -307,3 +307,17 @@
 - 配平复核：UI 38 + App 1 + 测试 3，bad=0（脚本 `out/check-balance.ps1`、`out/check-balance-app-tests.ps1`）。
 
 **遗留**：本机 Windows 无 Xcode，类型检查 / 链接待统一编译环境；日志中 `Folia/Lyrics/`、`Folia/Mods/`、`Folia/Sources/`、`Folia/Visualizers/` 等模块报错不在本分区范围。
+
+## 12. CI 修复记录 · round25（全量清单 `out/ci-fail-25-full.txt`）
+
+本分区共 1 错，行为零改动，Core 冻结，未执行 git。
+
+| 文件 | 错数 | 根因与修法 |
+| --- | --- | --- |
+| `App/FoliaApp.swift:19:14` | 1 | `struct FoliaApp: App` 的 `init()` 内 `Task { @MainActor in … }` 逃逸闭包直接引用 `playback` / `environment`，等价捕获 mutating 的结构体 `self`，编译器报「escaping closure captures mutating 'self' parameter」。修法：闭包前把两个引用类型实例提为局部 `let`（`playbackBridge` / `appEnv`），闭包只捕获局部引用，不再触达 `self`；Bootstrap 静态调用与装配顺序不变。 |
+
+**同类全查**：
+- 全分区 grep `mutating`：App 0 处、UI 0 处；其余 `Task` 闭包均位于 @MainActor 模型类或 View 非 mutating 的 body/回调上下文，不存在结构体 init 逃逸捕获 self。
+- 配平复核：UI 38 + App 1 + 测试 3，bad=0（脚本 `out/check-balance.ps1`、`out/check-balance-app-tests.ps1`）。
+
+**遗留**：本机 Windows 无 Xcode，类型检查 / 链接待统一编译环境；日志中 `Folia/Mods/`、`Folia/Playback/`、`Folia/Sources/`、`Folia/Visualizers/` 等模块报错不在本分区范围。

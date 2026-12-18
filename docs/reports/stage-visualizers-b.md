@@ -723,3 +723,29 @@ round17 对 `PartitaLayout.swift:77` 的遮蔽修复有误：把函数引用 `Sw
 - 改动文件：`DioramaMetalView.swift`、`DioramaParticleModel.swift`；未越界改其他目录。
 - 括号配平：两文件复扫 `()`=60/60、`{}`=21/21、`[]`=19/19；`DioramaParticleModel` `()`=119/119、`{}`=41/41、`[]`=27/27，均配平。
 - 本机仍无法编译运行；本轮修复待全量构建 + 真机/Xcode 首构建验证，Metal 管线与既有保留 warning 一并待后续轮评估。
+
+---
+
+## 18. CI 修复记录（ci-fail-25，全量清单 1 错，1 文件）
+
+全量清单 `out/ci-fail-25-full.txt`，本分区（Partita/Diorama/Pendolo/Stage + Stage 测试）命中 1 错，在 Stage。动效参数、13 镜头编队规格与擒纵规格零改动；Core 冻结；除下列文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 18.1 命中并修复
+
+**`Stage/StageVideoLayerFrame.swift` — 1 错 / 1 处**
+
+| # | 行 | 错误 | 修复（语义不变） |
+| --- | --- | --- | --- |
+| 1 | 11:9 | `missing return in static method expected to return 'Double'`：`aspectFillScale` 守卫之后的主体是一条 `max(Double(view.width / video.width), Double(view.height / video.height))` 表达式，漏写 `return`，结果被丢弃 | 补 `return`：`return max(Double(view.width / video.width), Double(view.height / video.height))`；aspectFill 铺满缩放口径不变，无占位/假数据 |
+
+### 18.2 全分区同类清查（多分支返回方法）
+
+- 分区内返回非 Void 的方法逐一过目：switch/guard/if 多分支点（`StageSongHandoff.evaluate` 三态 switch、`isStageInstrumentalConfirmed`、`stageProgressSince`、`mapStageTrackHandoffProgress`；`PendoloParallax.resolvePendoloPartHeight` 递归+前缀匹配；`StageBackgroundView.bandScale`；`DioramaSceneConstants` 邻行/出淡透明度 switch；`PartitaRenderer.guidePosition`；`PendoloView.dialCenter`；`DioramaFormation.chorusMatch`/`familyRadius`/`specClearanceRadius`；`StageInputProvider.resolveStageLineIndex`；`DioramaParticleModel.colorForSlot`；`StageVideoLayerFrame` 其余 5 个几何方法）所有分支均有返回值，无第二处漏 `return`。
+- 表达式主体单行方法（三元/switch 结果直接返回）语法有效；未发现多语句主体末条裸表达式漏返回的形态。
+- Partita/Diorama/Pendolo 在全量清单中 0 命中；本轮顺带消除此前记录的 `StageVideoLayerFrame:11` “max 结果未使用” warning（结果现已返回）。
+
+### 18.3 自查
+
+- 改动文件：`Stage/StageVideoLayerFrame.swift`；未越界改其他目录。
+- 括号配平：`()`=32/32、`{}`=10/10、`[]`=1/1，配平。
+- 本机仍无法编译运行；本轮修复待全量构建 + 真机/Xcode 首构建验证，既有保留 warning（`StageStyleTransition` Sendable、`StageVideoLayerView` 废弃 API 与主隔离闭包引用）一并待后续轮评估。

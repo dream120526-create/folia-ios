@@ -88,13 +88,14 @@ final class AudioAnalysisProvider: AudioAnalysisProviding {
         var padded = [Float](repeating: 0, count: n)
         let count = min(mono.count, n)
         for i in 0..<count { padded[i] = mono[i] }
-        vDSP_vmul(&padded, 1, &window, 1, &padded, 1, vDSP_Length(n))
+        var windowed = [Float](repeating: 0, count: n)
+        vDSP_vmul(&padded, 1, &window, 1, &windowed, 1, vDSP_Length(n))
 
         var packedRe = [Float](repeating: 0, count: n / 2)
         var packedIm = [Float](repeating: 0, count: n / 2)
         for i in 0..<n / 2 {
-            packedRe[i] = padded[2 * i]
-            packedIm[i] = padded[2 * i + 1]
+            packedRe[i] = windowed[2 * i]
+            packedIm[i] = windowed[2 * i + 1]
         }
 
         var split = DSPSplitComplex(realp: &packedRe, imagp: &packedIm)

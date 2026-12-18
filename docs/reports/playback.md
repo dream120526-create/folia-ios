@@ -284,3 +284,9 @@
 - 配平自查通过；分区外 `PendoloView`/`SourceCrypto`/`ZipArchive`/`QQ/*` 报错未触碰；未执行 git 操作。
 
 **待真机验证**：压缩器听感与阈值/比率/释放时间对齐上游；混响 wet 比例；样本级链路在缓冲边界的包络连续性。
+
+### round25（全量清单 ci-fail-25-full.txt）— 播放分区 1 错
+
+1. `AudioAnalysisProvider.swift:91` — `vDSP_vmul(&padded, …, &padded, …)` 同一数组同时作源与目的 inout 实参，触发 overlapping access（独占访问冲突）。拆出独立目的数组 `windowed`：`padded × window → windowed`，后续 packedRe/packedIm 读取改用 `windowed`；`padded` 仅作源。行为（加窗后样本）不变。
+
+**同类清查**：分区内其余 vDSP 调用（`vDSP_hann_window` 单数组原地、`DSPSplitComplex` 持指针后 `vDSP_fft_zrip`）无 inout 别名；`withUnsafe*` 闭包内无对原变量的二次读写；Widget 无 vDSP/unsafe 指针调用；播放相关测试无同类形态（crypto/zip 测试属其他分区，未触碰）。配平自查通过；未执行 git 操作。

@@ -16,6 +16,9 @@ struct FoliaApp: App {
     @StateObject private var environment = AppEnvironment.shared
 
     init() {
+        // 逃逸闭包捕获引用类型实例，不捕获结构体 self（init 为 mutating 上下文）。
+        let playbackBridge = playback
+        let appEnv = environment
         Task { @MainActor in
             // 固定顺序（任务书第 1 条）：播放 → 内置音源 → 在线音源 → 歌词渲染 → 舞台渲染 → 模组 → 主题 → 同步
             PlaybackBootstrap.bootstrap()
@@ -27,8 +30,8 @@ struct FoliaApp: App {
             ThemeBootstrap.bootstrap()
             SyncBootstrap.bootstrap()
 
-            playback.rebind()
-            environment.ready = true
+            playbackBridge.rebind()
+            appEnv.ready = true
         }
     }
 

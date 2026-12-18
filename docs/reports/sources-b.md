@@ -422,3 +422,21 @@
 - MusicKit 签名依据：`MusicCatalogResourceRequest` 文档初始化器 `matching: KeyPath<MusicItemType.FilterType, Value>, equalTo: Value`；`SongFilter` 协议成员 `id: MusicItemID`；`Song` 的 `FilterableMusicItem.FilterType` 类型别名即 `SongFilter`。
 - `out/balance.py` + `out/bracket_trace.py` 复查该文件 paren/brace/bracket 差值为 0、栈空。
 - 未改 `Folia/Core/`；未执行 git；临时脚本仅写 `out/`；本机无 Swift 工具链，改动待下次 CI macOS runner 编译确认。
+
+### 6.10 Netease/Spotify（round25，独占访问重叠）
+
+> 来源：`out/ci-fail-25-full.txt`。本分区分到 5 错，全部为 overlapping accesses（`var` 数组在 `withUnsafeMutableBytes` 闭包内又被读 `.count`，与闭包持有的可变访问冲突）。加解密行为零改动；Core 冻结。
+
+| 位置 | 错误 | 修复 |
+| --- | --- | --- |
+| `NeteaseCrypto.swift:68/76` | 重叠访问 `out`：`out.withUnsafeMutableBytes` 闭包内又读 `out.count` | 闭包外预取 `let outCount = out.count`；`CCCryptorUpdate`/`CCCryptorFinal` 输出长度参数与剩余长度改用量 `outCount`；`outLen`/`finalLen` 的 inout 写法不变。 |
+| `SpotifyAudio.swift:102/103` | 重叠访问 `drop`/`outDrop`：嵌套 `withUnsafeMutableBytes` 闭包内又读各自 `.count` | 闭包外预取 `dropCount`/`outDropCount`；对齐丢弃段的 `CCCryptorUpdate` 长度参数改用量。 |
+| `SpotifyAudio.swift:113` | 重叠访问 `output`：`output.withUnsafeMutableBytes` 闭包内又读 `output.count` | 闭包外预取 `let outputCount = output.count`；主解密段 `CCCryptorUpdate` 输出长度改用量。 |
+
+**同类全查（分区五音源）**
+
+- 全部 `withUnsafeBytes`/`withUnsafeMutableBytes` 站点逐处核对：`NeteaseCrypto:26`、`BodianCrypto:13`、`SpotifyPKCE:16` 的 `CC_MD5`/`CC_SHA256` 闭包读取的 `data` 为不可变 `let`（只读叠加，不构成独占冲突）；`&digest`/`&cryptor` 为唯一 inout 实参，闭包内不再二次访问该变量。
+- `CCCryptorCreateWithMode` 两处（NeteaseCrypto:45、SpotifyAudio:76）闭包只取闭包入参指针与 `.baseAddress`，未在外层 `var` 上二次访问；`&cryptor` 单传无 `&x` 双传。
+- 无同一数组同时作两个 inout 实参的调用；其余 `withUnsafe*` 站点均无闭包内读外层可变变量的形态。
+- `out/balance.py` + `out/bracket_trace.py` 复查两个改动文件 paren/brace/bracket 差值为 0、栈空。
+- 未改 `Folia/Core/`；未触碰 `native/librespot-bridge/`、`Vendor/SpotifyBridge/`；未执行 git；临时脚本仅写 `out/`；本机无 Swift 工具链，改动待下次 CI macOS runner 编译确认。

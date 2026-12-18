@@ -8,7 +8,7 @@ public struct StageVideoLayerGeometry: Equatable, Sendable {
     /// aspectFill 基准缩放（视频原始尺寸 → 视口铺满）。
     public static func aspectFillScale(video: CGSize, view: CGSize) -> Double {
         guard video.width > 0, video.height > 0, view.width > 0, view.height > 0 else { return 1 }
-        max(Double(view.width / video.width), Double(view.height / video.height))
+        return max(Double(view.width / video.width), Double(view.height / video.height))
     }
 
     /// 手动平移归一化：px → [-1, 1]（中心为 0）。

@@ -64,10 +64,11 @@ enum NeteaseCrypto {
 
         var out = Data(count: data.count + kCCBlockSizeAES128)
         var outLen = 0
+        let outCount = out.count
         let updateStatus = data.withUnsafeBytes { bytes in
             out.withUnsafeMutableBytes { ob in
                 CCCryptorUpdate(cryptor, bytes.baseAddress, data.count,
-                                ob.baseAddress, out.count, &outLen)
+                                ob.baseAddress, outCount, &outLen)
             }
         }
         guard updateStatus == kCCSuccess else { return nil }
@@ -75,7 +76,7 @@ enum NeteaseCrypto {
         var finalLen = 0
         let finalStatus = out.withUnsafeMutableBytes { ob in
             CCCryptorFinal(cryptor, ob.baseAddress?.advanced(by: outLen),
-                            out.count - outLen, &finalLen)
+                            outCount - outLen, &finalLen)
         }
         guard finalStatus == kCCSuccess else { return nil }
         out.removeLast(out.count - (outLen + finalLen))
