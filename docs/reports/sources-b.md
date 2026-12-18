@@ -440,3 +440,21 @@
 - 无同一数组同时作两个 inout 实参的调用；其余 `withUnsafe*` 站点均无闭包内读外层可变变量的形态。
 - `out/balance.py` + `out/bracket_trace.py` 复查两个改动文件 paren/brace/bracket 差值为 0、栈空。
 - 未改 `Folia/Core/`；未触碰 `native/librespot-bridge/`、`Vendor/SpotifyBridge/`；未执行 git；临时脚本仅写 `out/`；本机无 Swift 工具链，改动待下次 CI macOS runner 编译确认。
+
+### 6.11 分区测试（round27，FoliaTests 编译错 8 处）
+
+> 来源：`out/ci-fail-27-tests.txt`（App target 已全绿，仅测试 target 失败）。本分区分到 8 错；测试语义与断言不变；Core 冻结。
+
+| 位置 | 错误 | 修复 |
+| --- | --- | --- |
+| `SourcesBRequestTests.swift:145/149` | MainActor 隔离静态方法 `parseTokenPair` 在同步 nonisolated 上下文调用 | `testAppleMusicTokenPairParsing()` 测试方法标注 `@MainActor`（两处调用同属一个方法）；被测静态方法签名与行为不变。 |
+| `SourcesBSessionTests.swift:68-72`（5 处） | `SpotifyClient.mapHTTPError` 缺 `operation:` 实参 | 五处补 `operation: "test"`（operation 仅写入错误描述，不参与状态码分类，断言结果不变）。 |
+| `SpotifyBridgeResolutionTests.swift:34` | `Unicode.Scalar` 无 `isHexDigit` 成员 | 改 `$0.properties.isHexDigit`（`Properties` 提供十六进制判定）。 |
+
+**同类全查（分区测试）**
+
+- **mapHTTPError 签名核对**：`NeteaseAPI`/`BodianAPI`/`YTMClient`/`AppleMusicAPI` 的 `mapHTTPError(_:)` 均无 `operation` 参数，测试调用保持现状；仅 `SpotifyClient.mapHTTPError(_:operation:)` 需要实参，已补齐。
+- **MainActor 静态调用**：分区测试内对 AppleMusic 类型静态成员的调用仅此 `parseTokenPair` 一处；已随方法标注解除隔离冲突。
+- **Scalar/Character 十六进制**：`SourcesBCryptoTests.swift:22/37` 遍历 `String`/`Character`，`Character.isHexDigit` 为合法成员，未改动；仅 `unicodeScalars` 迭代得到的 `Unicode.Scalar` 需走 `.properties`。
+- `out/balance.py` 复查三个改动测试文件 paren/brace/bracket 差值全为 0。
+- 未改 `Folia/Core/`；未执行 git；临时脚本仅写 `out/`；本机无 Swift 工具链，改动待下次 CI macOS runner 编译确认。

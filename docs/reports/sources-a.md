@@ -367,6 +367,13 @@
 - 括号配平自查：两文件 `{}` / `()` / `[]` 计数成对。
 - 范围外错误归其它分区，未触碰；行为与加解密语义不变；本轮未改 `project.yml`。
 
+### 4.27 CI round27 测试 target 修复记录：`Data.init(hexString:)` 重载歧义
+- **来源**：`out/ci-fail-27-tests.txt`，App 已全绿，仅 FoliaTests 编译失败；音源A 分区 2 错（`SourcesACryptoTests.swift:41:20` / `:49:20`）。
+- **根因**：`Folia` 模块内 `NeteaseCrypto` 提供内部 `Data.init?(hexString:)`（failable），测试文件私有扩展又提供非 failable `Data.init(hexString:)`；`@testable import Folia` 后两个重载同时可见，未标注接收类型时编译器无法在 failable / non-failable 之间消歧。
+- **处理**：两处调用点接收变量显式标注 `let data: Data = Data(hexString: ...)`，上下文非可选 `Data` 直接选定非 failable 重载；黄金向量均为合法 hex，两侧解析结果一致。
+- **同类核对**：全 FoliaTests 扫描 `Data(hexString:)` / `hex:` 构造调用；本分区仅此两处；其余 `hex:` 为函数参数（`qrcDecrypt(hex:)`），不构成 init 重载。
+- 括号配平自查；行为与加解密语义不变；Core 冻结；未改 `project.yml`；范围外测试错误（SourcesB / SpotifyBridge / StageDiorama）归其它分区未触碰。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。

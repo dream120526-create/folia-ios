@@ -65,11 +65,11 @@ final class SourcesBSessionTests: XCTestCase {
     // MARK: Spotify
 
     func testSpotifyHTTPErrorMapping() {
-        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(401, Data())).code, .authRequired)
-        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(403, Data())).code, .notAvailable)
-        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(404, Data())).code, .notAvailable)
-        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(429, Data())).code, .rateLimited)
-        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(500, Data())).code, .network)
+        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(401, Data()), operation: "test").code, .authRequired)
+        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(403, Data()), operation: "test").code, .notAvailable)
+        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(404, Data()), operation: "test").code, .notAvailable)
+        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(429, Data()), operation: "test").code, .rateLimited)
+        XCTAssertEqual(SpotifyClient.mapHTTPError(HTTPError.badStatus(500, Data()), operation: "test").code, .network)
     }
 
     func testSpotifySessionExpiry() {

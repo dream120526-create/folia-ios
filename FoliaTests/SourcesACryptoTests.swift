@@ -38,7 +38,7 @@ final class SourcesACryptoTests: XCTestCase {
     func testDecompressZlibGoldenVector() {
         // zlib（带 2 字节头 + adler32 尾）已知向量。
         let zlibHex = "789cf348cdc9c957a8cac94c0200145503c6"
-        let data = Data(hexString: zlibHex)
+        let data: Data = Data(hexString: zlibHex)
         XCTAssertEqual(data.count, 18)
         XCTAssertEqual(SourceCrypto.decompressZlib(data), Data("Hello zlib".utf8))
     }
@@ -46,7 +46,7 @@ final class SourcesACryptoTests: XCTestCase {
     func testDecompressRawDeflateGoldenVector() {
         // 裸 deflate（windowBits=-15，无 zlib 头）已知向量，回退路径。
         let deflateHex = "f348cdc9c957284a2c5748494dcb492c490500"
-        let data = Data(hexString: deflateHex)
+        let data: Data = Data(hexString: deflateHex)
         XCTAssertEqual(SourceCrypto.decompressZlib(data), Data("Hello raw deflate".utf8))
     }
 

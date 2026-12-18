@@ -141,6 +141,7 @@ final class SourcesBRequestTests: XCTestCase {
 
     // MARK: Apple Music 令牌对与 id 前缀
 
+    @MainActor
     func testAppleMusicTokenPairParsing() {
         let pair = AppleMusicSource.parseTokenPair("developerToken=aaa.bbb.ccc;musicUserToken=yyy")
         XCTAssertEqual(pair["developerToken"], "aaa.bbb.ccc")

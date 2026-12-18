@@ -31,7 +31,7 @@ enum SpotifyBridgeContract {
     /// AES-128 密钥经 hex 编码后固定为 32 个字符。
     static func isValidKeyHex(_ keyHex: String) -> Bool {
         guard keyHex.count == 32 else { return false }
-        return keyHex.unicodeScalars.allSatisfy { $0.isHexDigit }
+        return keyHex.unicodeScalars.allSatisfy { $0.properties.isHexDigit }
     }
 }
 

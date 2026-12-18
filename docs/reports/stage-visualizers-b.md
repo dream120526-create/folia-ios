@@ -749,3 +749,29 @@ round17 对 `PartitaLayout.swift:77` 的遮蔽修复有误：把函数引用 `Sw
 - 改动文件：`Stage/StageVideoLayerFrame.swift`；未越界改其他目录。
 - 括号配平：`()`=32/32、`{}`=10/10、`[]`=1/1，配平。
 - 本机仍无法编译运行；本轮修复待全量构建 + 真机/Xcode 首构建验证，既有保留 warning（`StageStyleTransition` Sendable、`StageVideoLayerView` 废弃 API 与主隔离闭包引用）一并待后续轮评估。
+
+---
+
+## 19. CI 修复记录（ci-fail-27，测试 target 1 错，1 文件）
+
+App 主 target 已全绿，仅 FoliaTests 编译失败；清单 `out/ci-fail-27-tests.txt`。本分区测试（Stage/Diorama 相关 7 个测试文件）命中 1 错。Core 冻结；除下列文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 19.1 命中并修复
+
+**`FoliaTests/StageDioramaFormationTests.swift` — 1 错 / 1 处**
+
+| # | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 53:34 | `cannot find 'simd_length' in scope`：`testPathFramesCountAndAdvance` 用 `simd_length(step)` 求帧位移长度，测试文件未引入 simd 模块 | 顶部补 `import simd`（`XCTest` 之后、`@testable import Folia` 之前）；核对该文件未另用 `simd_distance`/`SIMD3`/`float4x4` 等其他 simd 符号，无需额外引入 |
+
+### 19.2 全分区测试文件同类核对
+
+- 7 个 Stage/Diorama 测试文件逐一对 import 与符号使用：`simd_length`/`simd_distance`/`SIMD3`/`float4x4` 仅 `StageDioramaFormationTests` 一处使用，已补 simd；其余测试文件无 simd 符号。
+- `StageVideoLayerFrameTests` 用 `CGSize/CGPoint/CGAffineTransform` 字段（CoreGraphics），`StageLucideIconTests` 已显式 `import CoreGraphics`；其余 5 个测试文件仅依赖 `@testable import Folia` 暴露的业务类型，无 UIKit/CoreGraphics/simd/SwiftUI 直接符号使用。
+- 清单中其余 11 错属音源/桥测试分区（SourcesACrypto/SourcesBRequest/SourcesBSession/SpotifyBridgeResolution），不在本分区处理范围。
+
+### 19.3 自查
+
+- 改动文件：`FoliaTests/StageDioramaFormationTests.swift`；未越界改其他目录。
+- 括号配平：`()`=39/39、`{}`=13/13、`[]`=5/5，配平。
+- 本机仍无法编译运行；本轮测试修复待 CI 测试 target 全绿验证，既有保留 warning 一并待后续轮评估。
