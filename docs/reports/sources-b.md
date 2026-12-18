@@ -257,3 +257,19 @@
 - 已回读 Core `AudioSource.swift` 协议体与扩展默认实现：`availability` 无默认值，为唯一必需缺失成员；其余默认实现签名与 YTM 现有方法一致。
 - 未改 `Folia/Core/`；未执行 git 操作；未触碰 `native/librespot-bridge/`。
 - 本机仍无 Swift 工具链，修复后待下一次 CI macOS runner 编译确认；YTMParse.swift:58 一条 `var` 未改写的 warning 不在本批错误清单内，未处理。
+
+### 6.3 Spotify（round6，`SpotifySource.swift` / `SpotifyAudio.swift`）
+
+> 来源：`out/ci-fail-6.log`（Release-iphoneos，Xcode 26.3）。本批仅修 Spotify 分区内四条编译错误；桥 C ABI 签名未变，行为/协议口径不变。
+
+| 位置 | 错误 | 修复 |
+| --- | --- | --- |
+| `SpotifySource.swift:417:47` | `value of type 'Any' has no subscripts` | 歌词行 `row` 是 `Any`，先经 `SpotifyJSON.object(row)` 包成 `[String: Any]` 再取 `startTimeMs`/`words`；取值链路与 `SpotifyJSON` 现有 API 对齐，未改歌词解析语义。 |
+| `SpotifyAudio.swift:126`（`SpotifySource.swift:437:36`） | `main actor-isolated static method 'available()' cannot be called from outside of the actor` | 该静态方法只读编译标志、不碰实例状态，改为 `nonisolated static func available()`；桥 C ABI 不变。 |
+| `SpotifyAudio.swift:194`（`SpotifySource.swift:438:40`） | `main actor-isolated static method 'unavailableError()' cannot be called from outside of the actor` | 同上，纯构造 `SourceError` 的静态方法改为 `nonisolated static func unavailableError()`；未改错误分类。 |
+| `SpotifySource.swift:473:9` | `expression is 'async' but is not marked with 'await'`（`release()` 及 `shared` 属性访问均为 MainActor 隔离、隐式异步） | `logout()` 内补 `await SpotifyAudioResolver.shared.release()`；`prepare`/`resolve` 两处调用原有 `try await` 保持不变。 |
+
+**自查**：
+- 回读 `SpotifyAudio.swift` 解析器声明：类为 `@MainActor`，实例方法 `prepare/resolve/release` 保持 MainActor 隔离；仅两个无状态静态辅助方法降为 nonisolated。
+- 全分区复查 `SpotifyAudioResolver` 调用点：`available()`/`unavailableError()` 三处为静态调用（nonisolated 后无需 await）；`shared.prepare/resolve/release` 三处均已 `await`。
+- 未改 `Folia/Core/`；未执行 git 操作；未触碰 `native/librespot-bridge/`；测试侧未引用解析器。

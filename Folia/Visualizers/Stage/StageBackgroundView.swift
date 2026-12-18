@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import CoreGraphics
 import Combine
+import SwiftUI
 
 // MARK: - 通用背景层（对齐上游 backgrounds/common/FluidBackground.tsx + GeometricBackground.tsx）
 // 基底色兜底 → 封面模糊流体层 → 对角主副色 overlay 渐变 → 径向光晕 → 几何形状 / 主题图标 / 微粒 → 暗角。
@@ -187,8 +188,8 @@ public final class StageBackgroundView: UIView {
         let layer = CAShapeLayer()
         layer.frame = rect
         let faceIsStroke = (spec.type == .circle || spec.type == .square) && !spec.filled
-        layer.fillColor = faceIsStroke ? UIColor.clear.cgColor : theme.secondaryColor.uiColor.cgColor
-        layer.strokeColor = faceIsStroke ? theme.secondaryColor.uiColor.cgColor : nil
+        layer.fillColor = faceIsStroke ? UIColor.clear.cgColor : UIColor(css: theme.secondaryColor).cgColor
+        layer.strokeColor = faceIsStroke ? UIColor(css: theme.secondaryColor).cgColor : nil
         layer.lineWidth = 1
         layer.opacity = Float(spec.opacity)
         layer.path = shapePath(type: spec.type, rect: rect)
@@ -205,7 +206,7 @@ public final class StageBackgroundView: UIView {
             let iconSide = side * 0.62
             iconLayer.frame = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
             iconLayer.path = StageLucideResolver.cgPath(icon, in: CGRect(x: 0, y: 0, width: iconSide, height: iconSide))
-            iconLayer.strokeColor = theme.secondaryColor.uiColor.cgColor
+            iconLayer.strokeColor = UIColor(css: theme.secondaryColor).cgColor
             iconLayer.fillColor = UIColor.clear.cgColor
             iconLayer.lineWidth = 1
             iconLayer.lineCap = .round
@@ -220,7 +221,7 @@ public final class StageBackgroundView: UIView {
         let size = spec.size
         layer.frame = CGRect(x: 0, y: 0, width: size, height: size)
         layer.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: size, height: size), transform: nil)
-        layer.fillColor = theme.accentColor.uiColor.cgColor
+        layer.fillColor = UIColor(css: theme.accentColor).cgColor
         layer.opacity = Float(spec.opacity)
         layer.position = CGPoint(x: spec.left / 100 * bounds.width, y: spec.top / 100 * bounds.height)
         particleLayers.append(layer)
@@ -259,7 +260,7 @@ public final class StageBackgroundView: UIView {
     }
 
     private func applyThemeColors() {
-        baseColorLayer.backgroundColor = theme.backgroundColor.uiColor.withAlphaComponent(0.8).cgColor
+        baseColorLayer.backgroundColor = UIColor(css: theme.backgroundColor).withAlphaComponent(0.8).cgColor
         let primary = colorToSIMD(Color(css: theme.primaryColor))
         let secondary = colorToSIMD(Color(css: theme.secondaryColor))
         overlayPrimary = primary

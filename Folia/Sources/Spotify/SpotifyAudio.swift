@@ -123,7 +123,7 @@ final class SpotifyAudioResolver {
     #endif
 
     /// 当前环境是否编译进了 librespot 桥。
-    static func available() -> Bool {
+    nonisolated static func available() -> Bool {
         #if canImport(CSpotifyBridge)
         return true
         #else
@@ -191,7 +191,7 @@ final class SpotifyAudioResolver {
         return SourceError(notPlayable ? .notAvailable : .network, "Spotify 播放失败: \(message)")
     }
 
-    static func unavailableError() -> SourceError {
+    nonisolated static func unavailableError() -> SourceError {
         SourceError(.notAvailable, "Spotify 播放桥未编译进当前环境；目录/登录可用，音频流需原生 librespot 桥")
     }
 

@@ -49,14 +49,16 @@ public enum WordPainter {
             let shadow = NSShadow()
             shadow.shadowColor = UIColor(css: glowColor).withAlphaComponent(CGFloat(min(0.98, glow)))
             shadow.shadowBlurRadius = CGFloat(glowRadius.outer)
-            ctx.setShadow(offset: .zero, blur: shadow.shadowBlurRadius, color: shadow.shadowColor?.cgColor)
+            ctx.setShadow(offset: .zero, blur: shadow.shadowBlurRadius,
+                          color: (shadow.shadowColor as? UIColor)?.cgColor)
             let text = NSAttributedString(string: text, attributes: attr)
             text.draw(at: origin)
             // 内环
             let innerShadow = NSShadow()
             innerShadow.shadowColor = UIColor(css: glowColor).withAlphaComponent(CGFloat(min(0.92, glow * 0.92)))
             innerShadow.shadowBlurRadius = CGFloat(glowRadius.inner)
-            ctx.setShadow(offset: .zero, blur: innerShadow.shadowBlurRadius, color: innerShadow.shadowColor?.cgColor)
+            ctx.setShadow(offset: .zero, blur: innerShadow.shadowBlurRadius,
+                          color: (innerShadow.shadowColor as? UIColor)?.cgColor)
             text.draw(at: origin)
         } else {
             ctx.setShadow(offset: .zero, blur: 0, color: nil)

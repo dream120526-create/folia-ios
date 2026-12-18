@@ -56,7 +56,7 @@ public final class StageCoverImageLoader: ObservableObject {
             image = ui
             let blurred = Self.blurredCover(ui, aspect: coverAspect)
             cacheBlur[urlString] = blurred
-            blurred = blurred
+            self.blurred = blurred
             currentKey = urlString
         }
     }

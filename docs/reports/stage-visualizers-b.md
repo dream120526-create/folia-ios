@@ -301,3 +301,21 @@
 - 自查：四个改动文件括号/花括号/方括号配平；`StageShownLayer` 其余构造点（47、61、89 行）原本就带 `comesIn`，无需改动。
 - 范围外：日志中 Theme/Lyrics/UI/Shared/Sources 分区的报错属其他子任务，本轮未触碰。
 - 遗留：本机仍无法编译；上述四处待下一轮 CI 全量编译复核。
+
+---
+
+## 8. CI 修复记录（ci-fail-6）
+
+仅修编译错误，未改动动效参数、排版、节奏或行为；除下列文件外未改其他目录，未做 git 操作。
+
+| # | 文件:行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 1 | `Stage/StageBackgroundView.swift:190,191,208,223,262` | `String` 类型无成员 `uiColor`（误把 String 当 Color 调扩展） | 改用仓库已有 CSS 串→UIColor API `UIColor(css:)`；未新造重复 helper |
+| 2 | `Stage/StageBackgroundView.swift:263,264,268,269,277,290,291,298` | 找不到 `Color` / `type Color`（缺框架引入） | 文件顶部补 `import SwiftUI`；`Color(css:)` 与 `Color.uiColor` 走既有桥接 |
+| 3 | `Stage/StageCoverImage.swift:59` | 不能给 `let` 常量赋值（局部 `blurred` 遮蔽属性） | 局部变量改由 `self.blurred = blurred` 写回属性 |
+| 4 | `Stage/StageLucideIcons.swift:10` | `StageLucideIcon` 未遵循 `Equatable`（存储属性含标签元组，合成一致性失效） | 手写 `static func ==`，逐字段/逐圆比较（元组分量直接等值比较） |
+| 5 | `Stage/StageLucideIcons.swift:31` | 参数标签错误（写成 `scaleX:scaleY:`，预期 `scaleX:y:`） | `CGAffineTransform(scaleX:y:)` 标签改为 `y:` |
+
+- 自查：三个改动文件括号/花括号/方括号配平；日志中 Partita/Diorama/Pendolo 分区无 error。
+- 范围外：Theme/Lyrics/UI/Shared/Sources 分区报错属其他子任务，本轮未触碰。
+- 遗留：本机仍无法编译，上述五处待下一轮 CI 全量编译复核。

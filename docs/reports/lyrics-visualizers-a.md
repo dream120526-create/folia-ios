@@ -305,3 +305,13 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 
 - 配平自查：上述三文件字符级剥离字符串 / 注释后，`()/[]{}` 计数均为 0 差。
 - 本轮未触碰 `Folia/Core/`、Stage、Sources、UI、Theme 等其他分区；其他分区 CI 错误不在本轮范围。
+
+### 8.1 CI round6（日志 `out/ci-fail-6.log`）
+
+| # | 文件 | 行 | 错误 | 修复 |
+| --- | --- | --- | --- | --- |
+| 1 | `Lyrics/TtmlLyricParser.swift` | 191/192 | `cannot assign to property: 'main' is a 'let' constant`：round5 修正比较后，对 `main.backgroundVocals` / `main.backgroundVocal` 的赋值作用于 let 绑定 | `guard let main = match` 改为 `guard var main = match`，赋值与回写 `mainLines[idx] = main` 逻辑保持不变；TTML 不同 agent 重叠行折叠为背景人声的语义未改 |
+| 2 | `Shared/WordPainter.swift` | 52/59 | `value of type 'Any' has no member 'cgColor'`：`NSShadow.shadowColor` 类型为 `Any?`，非 `UIColor?` | 外发光 / 内发光两处改为 `(shadow.shadowColor as? UIColor)?.cgColor`（`innerShadow` 同理） |
+
+- 配平自查：上述两文件字符级剥离字符串 / 注释后，`()/[]{}` 计数均为 0 差。
+- 本轮仍未触碰 `Folia/Core/`、Stage、Sources、UI、Theme 等其他分区；未改动效参数与行为。

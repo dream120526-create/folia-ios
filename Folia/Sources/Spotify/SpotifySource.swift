@@ -413,8 +413,9 @@ final class SpotifySource: AudioSource {
 
         var lines: [LyricLine] = []
         for row in rows {
-            let startMs = SpotifyJSON.int(row["startTimeMs"]) ?? 0
-            let words = SpotifyJSON.string(row["words"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rowObj = SpotifyJSON.object(row)
+            let startMs = SpotifyJSON.int(rowObj["startTimeMs"]) ?? 0
+            let words = SpotifyJSON.string(rowObj["words"]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !words.isEmpty else { continue }
             let seconds = Double(startMs) / 1000
             let word = LyricWord(text: words, startTime: seconds, endTime: seconds)
@@ -470,7 +471,7 @@ final class SpotifySource: AudioSource {
     }
 
     func logout() async {
-        SpotifyAudioResolver.shared.release()
+        await SpotifyAudioResolver.shared.release()
         SpotifySession.clear()
     }
 

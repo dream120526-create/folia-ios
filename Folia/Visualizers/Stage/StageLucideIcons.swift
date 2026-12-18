@@ -13,6 +13,14 @@ public struct StageLucideIcon: Equatable, Sendable {
     public init(paths: [String], circles: [(cx: CGFloat, cy: CGFloat, radius: CGFloat)] = []) {
         self.paths = paths; self.circles = circles
     }
+
+    public static func == (lhs: StageLucideIcon, rhs: StageLucideIcon) -> Bool {
+        guard lhs.paths == rhs.paths, lhs.circles.count == rhs.circles.count else { return false }
+        for (a, b) in zip(lhs.circles, rhs.circles) {
+            guard a.cx == b.cx, a.cy == b.cy, a.radius == b.radius else { return false }
+        }
+        return true
+    }
 }
 
 public enum StageLucideResolver {
@@ -28,7 +36,7 @@ public enum StageLucideResolver {
         let combined = CGMutablePath()
         let scaleX = rect.width / 24
         let scaleY = rect.height / 24
-        let transform = CGAffineTransform(scaleX: scaleX, scaleY: scaleY)
+        let transform = CGAffineTransform(scaleX: scaleX, y: scaleY)
         for d in icon.paths {
             let parser = SVGPathParser(d: d)
             parser.build()

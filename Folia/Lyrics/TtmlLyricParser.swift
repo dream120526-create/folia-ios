@@ -182,7 +182,7 @@ private final class TtmlDelegate: NSObject, XMLParserDelegate {
                 return line.endTime < main.endTime && line.startTime > main.startTime
                     && (main.blockIndex == nil || line.blockIndex == nil || main.blockIndex == line.blockIndex)
             }
-            guard let main = match else { mainLines.append(line); continue }
+            guard var main = match else { mainLines.append(line); continue }
             let vocal = LyricBackgroundVocal(text: line.fullText, startTime: line.startTime, endTime: line.endTime,
                                             words: line.words, agentId: line.agentId,
                                             translation: line.translation, romanization: line.romanization)
