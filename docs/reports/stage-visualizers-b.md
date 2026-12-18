@@ -652,3 +652,36 @@ round17 对 `PartitaLayout.swift:77` 的遮蔽修复有误：把函数引用 `Sw
 - 改动文件：`DioramaFormation.swift`、`DioramaMetalView.swift`、`DioramaParticleModel.swift`、`DioramaTextMeasure.swift`；未越界改其他目录。
 - 括号配平：分区 33 个 Swift 文件复扫，`()` / `{}` / `[]` 除 `DioramaMoteField.swift` 注释内 `[0,1)` 文本（`[]` 16/15、`()` 92/93，已核对为注释 artifact，非代码失衡）外全部配平。
 - 本机仍无法编译运行；本轮修复待全量构建 + 真机/Xcode 首构建验证。Metal 管线（顶点描述符/点精灵/混合状态/`makeDefaultLibrary()` 空安全）、单测与既有保留 warning（`StageStyleTransition` Sendable、`StageVideoLayerView` 废弃 API 与主隔离闭包引用）一并待后续轮评估。
+
+---
+
+## 16. CI 修复记录（ci-fail-23，全量清单 4 错，2 文件）
+
+全量清单 `out/ci-fail-23-full.txt`，本分区（Partita/Diorama/Pendolo/Stage + Stage 测试）命中 4 错，全部在 Diorama。动效参数、13 镜头编队规格与擒纵规格零改动；Core 冻结；除下列文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 16.1 命中并修复（按文件计数）
+
+**`Diorama/DioramaMetalView.swift` — 1 错 / 1 处**
+
+| # | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 97:73 | `currentRenderPassDescriptor` 是 `MTLRenderPassDescriptor?`，可选值未解包即传入 `makeRenderCommandEncoder(descriptor:)` | 链式 `guard let` 增加 `let renderDescriptor = currentRenderPassDescriptor`，descriptor 解包后再交给编码器；无 descriptor 的帧跳过本帧（`return` 分支不变） |
+
+**`Diorama/DioramaParticleModel.swift` — 3 错 / 1 处**
+
+| # | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 2 | 136:21 | 世界坐标链 `frame.position + frame.right*spec.r + …` 表达式过长，类型检查超时（模式 C） | 先提 `localR/localU/localD = Float(spec.r/u/d)`，世界坐标拆成显式中间变量：`var world: SIMD3<Float> = frame.position + frame.right*localR + frame.up*localU`，再分两次 `world = world + …` 追加 forward 与文本偏移；`world` 显式标注 `SIMD3<Float>` 固定 Scalar |
+| 3 | 155:48 / 156:48 | `simd_distance(other.position, world)` 两端 Scalar 不一致：`other.position` 是 `SIMD3<Float>`，`world` 被推断成 `simd_double3`（`SIMD3<Double>`） | 沿 round22 的 Float 口径：世界坐标全程 SIMD3<Float> 运算（见 #2），`simd_distance` 两端同型；未把粒子链路改 Double |
+
+### 16.2 全分区同类清查
+
+- **SIMD 混型**：分区内全部 `SIMD3<Float>` 运算点（帧三轴、锚点位置、编队点、颜色阻尼、涟漪环、微尘）逐一核对乘子/加项类型；`simd_distance`/`simd_length`/`simd_dot`/`simd_cross` 调用仅本轮这两处 `simd_distance`，两端已统一 Float；`dioramaComposeLocal` 入参 Double 在体内包 `Float(...)`。无第二处 SIMD3<Float> 与 simd_double3 混传。
+- **可选 descriptor / Metal API**：分区内 `makeRenderCommandEncoder` 调用仅 `DioramaMetalView` 一处；渲染描述符已 `guard let` 解包；未发现把可选 MTLDrawable/MTLCommandBuffer/MTLRenderPassDescriptor 当非可选传参的形态。
+- **类型检查超时表达式**：分区内长乘法/加法链与带类型标注闭包复核，除 #2 外无 `unable to type-check` 形态；Partita/Pendolo/Stage 在全量清单中 0 命中。
+
+### 16.3 自查
+
+- 改动文件：`DioramaMetalView.swift`、`DioramaParticleModel.swift`；未越界改其他目录。
+- 括号配平：两文件复扫 `()`=60/60、`{}`=20/20、`[]`=19/19；`DioramaParticleModel` `()`=117/117、`{}`=41/41、`[]`=27/27，均配平。
+- 本机仍无法编译运行；本轮修复待全量构建 + 真机/Xcode 首构建验证，Metal 管线与既有保留 warning 一并待后续轮评估。

@@ -350,6 +350,23 @@
 - 范围外错误（`LibraryBridge.swift:16` MainActor init、ModRuntimeContext JSValue、Netease / Spotify / Partita / Pendolo 等）归其它分区，未触碰。
 - 行为与加解密语义不变；本轮未改 `project.yml`。
 
+### 4.23 CI round23 修复记录：MainActor 默认参数与 Scalar 字符判定
+- **来源**：`out/ci-fail-23-full.txt`，音源A 分区 3 错（LocalAudioSource 1、LocalIndexStore 2）。
+
+**LocalAudioSource.swift:12:44**
+- **根因**：round22 将类标 `@MainActor`，但 init 的默认实参 `LocalLibraryStore()` 在 nonisolated 上下文求值（默认参数表达式不随类隔离继承），触发 MainActor init 同步调用违规。
+- **处理**：默认值改为 `nil`，在 `@MainActor` init 体内 `self.store = store ?? LocalLibraryStore()` 构造；调用点 `LocalAudioSource()`（Bootstrap `@MainActor`、`shared` 静态 let 继承 MainActor 隔离）均在 MainActor 上下文，无需 await。
+
+**LocalIndexStore.swift:272:50 / :272:80**
+- **根因**：上轮误把 `isLetter` / `isNumber` 放到 `Unicode.Scalar.Properties` 上；`Properties` 无这两个成员。
+- **处理**：按原语义（ASCII 字母或数字）改为 `CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar)`；`scalar.isASCII` 与 `scalar.properties.isWhitespace` 保留（Properties 有 `isWhitespace`）。
+
+**同类清扫**
+- 全分区 grep `scalar.properties.is*` / `scalar.is*` / `isLetter` / `isNumber` / `isPunctuation`：除本文件外无其它 Scalar 属性误用；BodianCrypto 的 `$0.isLetter` / `$0.isNumber` 作用于 Character，成员存在，且属其它分区未改。
+- MainActor 构造调用点复核：`LocalAudioSource()`、`LocalLibraryStore()` 全部调用点（Bootstrap、`shared`、init 体、LibraryBridge `@MainActor` init）均在 MainActor 上下文；范围内无其它默认实参构造 MainActor 类型的点。
+- 括号配平自查：两文件 `{}` / `()` / `[]` 计数成对。
+- 范围外错误归其它分区，未触碰；行为与加解密语义不变；本轮未改 `project.yml`。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。

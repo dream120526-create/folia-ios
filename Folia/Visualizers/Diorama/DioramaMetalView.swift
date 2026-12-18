@@ -94,7 +94,8 @@ public final class DioramaMetalView: MTKView, MTKViewDelegate {
 
         guard let buffer = commandQueue.makeCommandBuffer(),
               let drawable = currentDrawable,
-              let encoder = buffer.makeRenderCommandEncoder(descriptor: currentRenderPassDescriptor) else { return }
+              let renderDescriptor = currentRenderPassDescriptor,
+              let encoder = buffer.makeRenderCommandEncoder(descriptor: renderDescriptor) else { return }
         encoder.setRenderPipelineState(pipeline)
         vertices.withUnsafeBytes { raw in
             encoder.setVertexBytes(raw.baseAddress, length: raw.count, index: 0)

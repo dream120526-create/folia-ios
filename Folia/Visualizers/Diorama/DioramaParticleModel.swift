@@ -133,12 +133,10 @@ public final class DioramaParticleModel {
                 let localR = Float(spec.r)
                 let localU = Float(spec.u)
                 let localD = Float(spec.d)
-                let world = frame.position
-                    + frame.right * localR
-                    + frame.up * localU
-                    + frame.forward * localD
-                    + frame.right * Float(placement.offsetR)
-                    + frame.up * Float(placement.offsetU)
+                var world: SIMD3<Float> = frame.position + frame.right * localR + frame.up * localU
+                world = world + frame.forward * localD
+                world = world + frame.right * Float(placement.offsetR)
+                world = world + frame.up * Float(placement.offsetU)
                 let anchor = DioramaClusterAnchor(
                     key: "\(seed):\(line):\(slot):\(spec.kind.rawValue)",
                     sourceLine: line,

@@ -34,7 +34,7 @@ final class AppleMusicKitAdapter {
         guard #available(iOS 16.0, *) else {
             throw SourceError(.notAvailable, "当前系统版本不支持 MusicKit")
         }
-        let request = MusicCatalogResourceRequest<MusicKit.Song>(matching: \MusicKit.Song.id, equalTo: MusicItemID(catalogId))
+        let request = MusicCatalogResourceRequest<MusicKit.Song>(matching: \MusicKit.SongFilter.id, equalTo: MusicItemID(catalogId))
         let response: MusicCatalogResourceResponse<MusicKit.Song>
         do {
             response = try await request.response()

@@ -565,3 +565,42 @@
 - 分区外 143 条错误（Lyrics/Playback/Sources/UI/Visualizers）不在本轮范围，未越界修改；`FoliaTests/SourcesACryptoTests.swift:89` 不可变基址赋值延续 §11.3。
 - 编译告警（§14.3 清单）本轮未改动，不阻断编译。
 
+---
+
+## 16. CI 修复记录（round23，清单 `out/ci-fail-23-full.txt`，分区 35 条）
+
+### 16.1 逐文件修复数（行为零改动，仅修编译；Core 冻结；未执行 git）
+
+| 文件 | 错误数 | 涉及行（清单口径） |
+| --- | --- | --- |
+| `Folia/Mods/FFmpegBridge.swift` | 12 | 271(×3), 463, 470, 471, 472, 473, 474, 475, 476, 477 |
+| `Folia/Mods/ModRuntimeContext.swift` | 23 | 196, 222, 248, 249, 250, 251, 252, 275, 276, 305, 306, 313, 326, 332, 340, 353, 354, 355, 361, 372, 395, 410, 411 |
+
+### 16.2 FFmpegBridge.swift 明细（12 条）
+
+1. **`sws_scale` 实参错位 / 缺第 7 参（271×3）**：正确签名 7 参 `(ctx, srcSlice, srcStride, srcSliceY, srcSliceH, dst, dstStride)`；上轮调用只传 6 参，`srcSliceY` 缺位导致指针被误判成 Int32、dst 指针错位。补 `srcSliceY = 0`、`srcSliceH = decoder.pointee.height`，七参按序对齐。
+2. **`Int32` 返回给 `Int`（463）**：`av_find_best_stream` 返回 `Int32`，`openBestDecoder` 返回类型 `Int`；`return index` 改 `return Int(index)`。
+3. **`UnsafePointer(mutating:)` 多余标签（470–477，八处）**：源平面辅助误用不存在的 `UnsafePointer(mutating:)` 构造器；实际 `AVFrame.data` 元素已是 `UnsafeMutablePointer<UInt8>?`，无需可变→const 包装。合并 `frameDataConst`/`frameDataMutable` 为单一 `frameData` 辅助，元素类型保持 `UnsafeMutablePointer<UInt8>?`，src/dst 同形直传；`withUnsafeBufferPointer` 基址类型与 C 签名对应。
+
+### 16.3 ModRuntimeContext.swift 明细（23 条）
+
+1. **`JSContext?` 未解包取 `exceptionHandler`（196）**：`setupContext` 改 `guard let js = JSContext() else { throw ... }`，非可选局部挂 `exceptionHandler`。
+2. **`JSValue?` 无下标（222–411，共 22 处）**：根因是 `context.globalObject` 经可选链再下标，编译器按 `JSValue?` 解析、下标不可用。`installNativeBridge` 顶部一次性绑定 `let context = context, let global = context.globalObject`；22 处 `context.globalObject["<key>"] = <block>` 全部改非可选局部 `global["<key>"] = <block>`，闭包内 `JSValue(in: context)` 与 `evaluateScript` 沿用守卫后的 `context`。
+3. **同模式扫尾（非清单条目，按 §7 同类全查补修）**：
+   - `runEntry` 取 `folium` 改可选链 `context.globalObject?.objectForKeyedSubscript("folium")`，缺失回退 `JSValue(undefinedIn: context)`；
+   - `attachMount` 守卫 `let context = self.context`，移除 `self.context?.evaluateScript` 可选链，`undefinedIn:` 用守卫后局部；
+   - `rpcCall` 回调内 `JSValue(undefinedIn: self.context)` 改 `context` 局部，消除可选 `JSContext?` 传参。
+
+### 16.4 同类模式全分区清扫（对照 §7 A–Q）
+
+- **D 可选解包**：分区内 `context`/`globalObject`/`JSONValue`/`codecpar` 可选均已守卫解包；`JSValue?` 下标、`JSContext?` 传参同类错误全文件复核无残留。
+- **E C 互操作**：`sws_scale`/`swr_convert` 参数形态按 FFmpeg 7.1.1 签名核对；`frameData`/`frameLinesize` 辅助元素类型与 `baseAddress` 对应；无 `mutating:` 误用构造器。
+- **P 本地符号遮蔽**：辅助命名 `frameData`/`frameLinesize` 与 `av_*`/`sws_*`/`swr_*` C 符号不同名，避让口径延续 §11.2。
+- **括号配平**：两文件经 `out/check_paren.py` paren 差值均为 0；`out/balance.py` 对 `ModRuntimeContext.swift` 内嵌 JS 字面量有已知 paren 误报 +2，以 `check_paren.py` 为准。
+
+### 16.5 风险与未决
+
+- FFmpeg C API 路径仅在设备 SDK 接入静态库后编译；本机 Windows 无 Swift 编译器，以下 FFI 点待 CI/真机首编确认：① `AVFrame.data/linesize` 元组元素下标（`.0`…`.7`）与 `withUnsafeBufferPointer` 基址元素类型（`UnsafeMutablePointer<UInt8>?` 到 `UnsafePointer<UnsafeMutablePointer<UInt8>?>`）；② `AVChannelLayout` 拷贝/释放配对；③ 编码器 `sample_fmts` 可选指针取值；④ packet/frame 分配释放与 `unref` 生命周期。
+- 分区外 37 条错误（Sources/Visualizers 等）不在本轮范围，未越界修改；`FoliaTests/SourcesACryptoTests.swift:89` 延续 §11.3。
+- §14.3 编译告警本轮未改动，不阻断编译。
+

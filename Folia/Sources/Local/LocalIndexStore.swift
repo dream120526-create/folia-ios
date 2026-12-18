@@ -269,7 +269,7 @@ final class LocalIndexStore: @unchecked Sendable {
             }
         }
         for scalar in normalized.unicodeScalars {
-            if scalar.isASCII, scalar.properties.isLetter || scalar.properties.isNumber {
+            if scalar.isASCII, CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar) {
                 latinRun.append(Character(scalar))
             } else {
                 flushLatin()

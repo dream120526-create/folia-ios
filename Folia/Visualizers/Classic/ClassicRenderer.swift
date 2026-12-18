@@ -76,7 +76,7 @@ public final class ClassicRenderer: VisualizerRenderHost {
         let intensity = theme.animationIntensity
         let isChaotic = intensity == "chaotic"
         let isCalm = intensity == "calm"
-        let baseSpread = isChaotic ? 60 : isCalm ? 0 : 20
+        let baseSpread: Double = isChaotic ? 60 : isCalm ? 0 : 20
         let baseRotate = isChaotic ? 30 : isCalm ? 0 : 5
         let isInterlude = activeLine.fullText == lyricInterludeFullText
 
@@ -309,11 +309,11 @@ public final class ClassicRenderer: VisualizerRenderHost {
     private func drawEmpty(_ ctx: CGContext, rect: CGRect, input: VisualizerInput) {
         let font = WordPainter.font(theme: input.theme, size: 24 * input.lyricsFontScale)
         let text = "♪"
-        let size = WordPainter.measure(text, font: font)
         let attr: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: UIColor(css: input.theme.secondaryColor).withAlphaComponent(0.5),
         ]
+        let size = NSAttributedString(string: text, attributes: attr).size()
         ctx.saveGState()
         ctx.translateBy(x: (rect.width - size.width) / 2, y: (rect.height - size.height) / 2)
         NSAttributedString(string: text, attributes: attr).draw(at: .zero)

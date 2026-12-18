@@ -411,3 +411,26 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 
 - 未触碰 `Folia/Core/`、Stage、Sources、UI、Theme、Mods、Playback、Diorama、Partita；清单中 `LocalMetadataReader`、`Diorama*` 等错误属其他分区，本轮未改。
 - 未执行 git；临时脚本仅落 `out\`；本机 Windows 无 Swift 工具链，以上为静态核对，最终以 CI / macOS `xcodebuild` 编译与测试为准。
+
+### 8.6 CI round23（全量清单 `out/ci-fail-23-full.txt`；本分区 6 错）
+
+> 范围同 §8.5。动效参数 / 行为零改动，Core 契约只读。
+
+**逐文件修复（合计 6）**
+
+| # | 文件 | 错误数 | 命中模式 | 修复要点 |
+| --- | --- | --- | --- | --- |
+| 1 | `Visualizers/Classic/ClassicRenderer.swift` | 4 | Int/Double 混型（L）；CGFloat 误当 CGSize 读 `.width/.height`（I） | 106/107：`baseSpread` 标注为 `Double`，`(r1/r2 - 0.5) * baseSpread * 2` 为同型 Double 运算，不再把 Double 强转 Int；`baseRotate` 沿用 `Double(baseRotate)` 包裹。318：空态兜底原本把 `WordPainter.measure` 仅返回的 CGFloat 宽度当 CGSize 读 `.width/.height`；改为先构造 `NSAttributedString` 取 `.size()`（CGSize），再按 `size.width/size.height` 居中平移，字形位置与视觉行为不变 |
+| 2 | `Visualizers/Shared/FontStack.swift` | 2 | 不存在 API：`UIFont.systemFont(ofSize:weight:design:)` 在 iOS 16 无 `design:` 参数（`.serif` 推断失败 + extra argument） | 保留 `weight:`：先 `UIFont.systemFont(ofSize:weight:)` 取基字体，经 `base.fontDescriptor.withDesign(.serif)` 重建 `UIFont(descriptor:size:)`；`withDesign` 失败回退基字体。serif 兜底语义与原意图一致 |
+
+**同类全查结论**
+
+- UIFont 设计族调用：全分区 grep `design:` / `withDesign` / `systemFont` / `serifSystemFont` / `monospaced`；除 `FontStack` serif 分支外，其余 `systemFont(ofSize:weight:)`、`monospacedSystemFont(ofSize:weight:)` 均为 iOS 16 合法签名，未改；`Partita` / `Pendolo` / `Diorama` / `UI` 内调用点一并核对，无 `design:` 误用。
+- CGFloat 误当 CGSize：`WordPainter.measure` 返回 CGFloat（宽度）的全部调用点（Classic 113、Fume 156/250、Cadenza 83/92）逐一复核，均作为标量宽度使用，未再访问 `.width/.height`；仅空态兜底一处误用，已修。
+- Int/Double/CGFloat 混型：`baseSpread` 标注 Double 后，106/107 乘法同型；`scale`/`rotate`/`passedRotate` 为 Double，入 `WordConfig` 的 CGFloat 处经 `CGFloat(...)` 包裹。
+- 括号配平：改动两文件剥离字符串 / 注释后 `()/{}/[]` 计数均 0 差。
+
+**边界与未决**
+
+- 未触碰 `Folia/Core/`、Stage、Sources、UI、Theme、Mods、Playback、Diorama、Partita；清单中 `FFmpegBridge`、`ModRuntimeContext`、`AppleMusicKitAdapter`、`Local*`、`Diorama*` 等错误属其他分区，本轮未改。
+- 未执行 git；临时脚本仅落 `out\`；本机 Windows 无 Swift 工具链，以上为静态核对，最终以 CI / macOS `xcodebuild` 编译与测试为准。

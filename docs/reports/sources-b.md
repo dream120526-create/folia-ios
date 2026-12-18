@@ -407,3 +407,18 @@
 - 未改 `Folia/Core/`；未触碰 `native/librespot-bridge/`、`Vendor/SpotifyBridge/`；未执行 git；临时脚本仅写 `out/`（`bracket_lines.py`/`bracket_trace.py`/`bracket_depth.py` 为本轮新增自查工具）。
 - 分区外既有错误（Lyrics、Mods/FFmpegBridge、Playback、Local、KugouModels、UI、Stage Diorama、Shared 歌词动画等）按范围约束未动；`SpotifyAudio` 桥 JSON 暂未带 `format` 字段、AVAssetResourceLoader 自定义 scheme 接线在 Core Playback 侧，本批未改。
 - 本机仍无 Swift 工具链，本轮改动待下一次 CI macOS runner（macos-15 / Xcode 26.3，Release-iphoneos，`CODE_SIGNING_ALLOWED=NO`）编译确认；CommonCrypto/WebKit/MusicKit 符号以编译期头文件为准。
+
+### 6.9 AppleMusic（round23，`AppleMusicKitAdapter.swift`）
+
+> 来源：`out/ci-fail-23-full.txt`。本分区分到 1 错。行为零改动；Core 冻结。
+
+| 位置 | 错误 | 修复 |
+| --- | --- | --- |
+| `AppleMusicKitAdapter.swift:37:76` | `cannot convert KeyPath<Song, MusicItemID> to expected KeyPath<any Song.FilterType, MusicItemID>` | `MusicCatalogResourceRequest<MusicKit.Song>` 的 `matching:equalTo:` 初始化器签名为 `init<Value>(matching: KeyPath<MusicItemType.FilterType, Value>, equalTo: Value)`，keyPath 根是请求泛型的 `FilterType`（`Song` 的 `typealias FilterType = SongFilter`），不是 `Song` 本身。keyPath 由 `\MusicKit.Song.id` 改为 `\MusicKit.SongFilter.id`；泛型 `MusicKit.Song` 限定与响应类型 `MusicCatalogResourceResponse<MusicKit.Song>` 保持不变（避免 Core `Song` 模型遮蔽）。 |
+
+**同类核对**
+
+- 全分区 grep `MusicKit`/`MusicCatalog*Request`/`MusicLibrary*Request`/`MusicItemID`/`Filter`/`keyPath`/`matching:`：原生 MusicKit 请求仅此一处；其余 `filter` 均为 Swift `Sequence` 数组方法，与 MusicKit 过滤无关；companion 驱动内的 `window.MusicKit` 是页内 JS 全局对象，不走原生 MusicKit API。
+- MusicKit 签名依据：`MusicCatalogResourceRequest` 文档初始化器 `matching: KeyPath<MusicItemType.FilterType, Value>, equalTo: Value`；`SongFilter` 协议成员 `id: MusicItemID`；`Song` 的 `FilterableMusicItem.FilterType` 类型别名即 `SongFilter`。
+- `out/balance.py` + `out/bracket_trace.py` 复查该文件 paren/brace/bracket 差值为 0、栈空。
+- 未改 `Folia/Core/`；未执行 git；临时脚本仅写 `out/`；本机无 Swift 工具链，改动待下次 CI macOS runner 编译确认。

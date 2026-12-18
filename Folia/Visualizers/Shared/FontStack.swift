@@ -53,7 +53,9 @@ public enum FontStackResolver {
     public static func systemFont(style: String, weight: UIFont.Weight, size: CGFloat) -> UIFont {
         switch style {
         case "serif":
-            return UIFont.systemFont(ofSize: size, weight: weight, design: .serif)
+            let base = UIFont.systemFont(ofSize: size, weight: weight)
+            guard let serifDescriptor = base.fontDescriptor.withDesign(.serif) else { return base }
+            return UIFont(descriptor: serifDescriptor, size: size)
         case "mono":
             return .monospacedSystemFont(ofSize: size, weight: weight)
         default:

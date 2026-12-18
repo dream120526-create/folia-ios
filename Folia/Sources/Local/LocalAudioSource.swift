@@ -9,8 +9,8 @@ public final class LocalAudioSource: AudioSource {
 
     public let store: LocalLibraryStore
 
-    public init(store: LocalLibraryStore = LocalLibraryStore()) {
-        self.store = store
+    public init(store: LocalLibraryStore? = nil) {
+        self.store = store ?? LocalLibraryStore()
     }
 
     public var id: String { "local" }
