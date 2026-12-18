@@ -48,9 +48,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Vendor/SpotifyBridge
-          key: spotify-bridge-ios-arm64-v1-${{ hashFiles('native/librespot-bridge/**') }}
+          key: spotify-bridge-ios-arm64-v2-${{ hashFiles('native/librespot-bridge/**', 'native/vendor/**', 'scripts/build-spotify-bridge.sh') }}
 
       - name: Build Spotify bridge (Rust librespot, arm64 device)
+        id: spotify-bridge
+        continue-on-error: true
         if: steps.spotify-cache.outputs.cache-hit != 'true'
         run: |
           if [ -f native/librespot-bridge/Cargo.toml ]; then
