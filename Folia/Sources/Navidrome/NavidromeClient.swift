@@ -54,7 +54,7 @@ private final class NavidromeTrustDelegate: NSObject, URLSessionDelegate {
             SecTrustSetAnchorCertificates(trust, [leaf] as CFArray)
             SecTrustSetAnchorCertificatesOnly(trust, true)
         }
-        var error: NSError?
+        var error: CFError?
         if SecTrustEvaluateWithError(trust, &error) {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
@@ -102,6 +102,7 @@ public final class NavidromeClient: @unchecked Sendable {
         }
     }
 
+    @MainActor
     public static func save(serverURL: String, username: String, password: String, account: UserAccount) {
         Keychain.set(username, for: NavidromeKeychain.username)
         Keychain.set(password, for: NavidromeKeychain.password)

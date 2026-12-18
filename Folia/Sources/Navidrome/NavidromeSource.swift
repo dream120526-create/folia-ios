@@ -50,7 +50,7 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
             throw SourceHTTPError.make(error, operation: "Navidrome 登录")
         }
         let account = UserAccount(id: username, nickname: username)
-        NavidromeClient.save(serverURL: url, username: username, password: password, account: account)
+        await NavidromeClient.save(serverURL: url, username: username, password: password, account: account)
         return account
     }
 

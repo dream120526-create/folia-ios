@@ -284,6 +284,16 @@
 - **全分区核查**：Local / NavidromeClient / Kugou / QQ 目录无其它双重可选 `??` 叠加点；`serverURL` 在 Client 侧为非可选 `String`，`trimmingCharacters` 用法成立。
 - 行为与加解密语义不变；本轮未改 `project.yml`。
 
+### 4.20 CI round20 修复记录：MainActor 隔离与 CFError 桥接
+- **MainActor 隔离违规**：`NavidromeClient.save` 为非隔离静态方法，内部调用 `@MainActor` 的 `SettingsStore.shared.set(...)`（:109:30）。核对隔离域：`SettingsStore` 整体 `@MainActor`，`Keychain` 为非隔离静态 API；`save` 标注 `@MainActor`，内部 Keychain.set/setJSON 在 MainActor 上下文调用成立；`NavidromeSource.login` 调用点补 `await`。`clear()` 仅调非隔离 Keychain.delete，保持非隔离。
+- **NSError / CFError 混用**：`NavidromeTrustDelegate.urlSession` 中 `var error: NSError?` 传给 `SecTrustEvaluateWithError`（形参 `UnsafeMutablePointer<CFError?>!`），NSError 与 CFError 在 Swift 侧需显式桥接。改为 `var error: CFError?`，`&error` 直传；评测失败后仅取消挑战，不读取 error 内容。
+- **全分区同类核查**：
+  - Local / Shared / CZlib 无 SettingsStore、Keychain、Security 错误类型调用；
+  - Kugou / QQ 客户端仅使用非隔离 Keychain（get/set/setJSON/delete），无 SettingsStore 访问，不存在 MainActor 违规；
+  - 范围内无其它 `NSError?` 传 Security API 的混用点。
+- **保留告警**：`NavidromeSource.config` 计算属性读取 `@MainActor` 的 `storedConfig`，在最小并发模式下为告警；未改协议隔离域，留待并发改造轮统一处理。
+- 行为与加解密语义不变；本轮未改 `project.yml`。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。
