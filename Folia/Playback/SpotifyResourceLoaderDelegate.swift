@@ -24,7 +24,7 @@ final class SpotifyResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
 
         do {
             // Resolver 为 @MainActor；条目过期/换曲/换档位时内部重解析。
-            let entry = try await MainActor.run { SpotifyAudioResolver.shared.resolve(trackId: trackId, quality: quality) }
+            let entry = try await MainActor.run { try SpotifyAudioResolver.shared.resolve(trackId: trackId, quality: quality) }
 
             if let info = request.contentInformationRequest {
                 info.contentType = entry.mimeType

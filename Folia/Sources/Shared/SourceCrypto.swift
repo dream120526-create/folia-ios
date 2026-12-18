@@ -205,6 +205,9 @@ private func desSboxBit(_ a: Int) -> Int {
     (a & 32) | ((a & 31) >> 1) | ((a & 1) << 4)
 }
 
+/// S-box 扁平视图（8×64，行主序拼接），对齐上游 SBOX[i][0..63] 的索引方式。
+private let desSBOXFlat: [[Int]] = desSBOX.map { $0.flatMap { $0 } }
+
 private func desInitialPermutation(_ input: [UInt8]) -> (UInt32, UInt32) {
     var s0: UInt32 = 0
     var s1: UInt32 = 0
@@ -258,14 +261,14 @@ private func desRoundFunction(_ state: UInt32, _ key: [Int]) -> UInt32 {
     ]
     let xor = zip(lrg, key).map { $0 ^ $1 }
 
-    let o0: UInt32 = UInt32(desSBOX[0][desSboxBit(xor[0] >> 2)]) << 28
-    let o1: UInt32 = UInt32(desSBOX[1][desSboxBit(((xor[0] & 0x03) << 4) | (xor[1] >> 4))]) << 24
-    let o2: UInt32 = UInt32(desSBOX[2][desSboxBit(((xor[1] & 0x0f) << 2) | (xor[2] >> 6))]) << 20
-    let o3: UInt32 = UInt32(desSBOX[3][desSboxBit(xor[2] & 0x3f)]) << 16
-    let o4: UInt32 = UInt32(desSBOX[4][desSboxBit(xor[3] >> 2)]) << 12
-    let o5: UInt32 = UInt32(desSBOX[5][desSboxBit(((xor[3] & 0x03) << 4) | (xor[4] >> 4))]) << 8
-    let o6: UInt32 = UInt32(desSBOX[6][desSboxBit(((xor[4] & 0x0f) << 2) | (xor[5] >> 6))]) << 4
-    let o7: UInt32 = UInt32(desSBOX[7][desSboxBit(xor[5] & 0x3f)])
+    let o0: UInt32 = UInt32(desSBOXFlat[0][desSboxBit(xor[0] >> 2)]) << 28
+    let o1: UInt32 = UInt32(desSBOXFlat[1][desSboxBit(((xor[0] & 0x03) << 4) | (xor[1] >> 4))]) << 24
+    let o2: UInt32 = UInt32(desSBOXFlat[2][desSboxBit(((xor[1] & 0x0f) << 2) | (xor[2] >> 6))]) << 20
+    let o3: UInt32 = UInt32(desSBOXFlat[3][desSboxBit(xor[2] & 0x3f)]) << 16
+    let o4: UInt32 = UInt32(desSBOXFlat[4][desSboxBit(xor[3] >> 2)]) << 12
+    let o5: UInt32 = UInt32(desSBOXFlat[5][desSboxBit(((xor[3] & 0x03) << 4) | (xor[4] >> 4))]) << 8
+    let o6: UInt32 = UInt32(desSBOXFlat[6][desSboxBit(((xor[4] & 0x0f) << 2) | (xor[5] >> 6))]) << 4
+    let o7: UInt32 = UInt32(desSBOXFlat[7][desSboxBit(xor[5] & 0x3f)])
     let outputState: UInt32 = o0 | o1 | o2 | o3 | o4 | o5 | o6 | o7
 
     let inv: [Int] = [15, 6, 19, 20, 28, 11, 27, 16, 0, 14, 22, 25, 4, 17, 30, 9,
