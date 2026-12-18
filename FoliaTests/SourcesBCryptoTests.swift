@@ -73,10 +73,11 @@ final class SourcesBCryptoTests: XCTestCase {
     func testBodianWordTimingDecodes() {
         // kuwo 标记为八进制 factors；31(八进制)=25(十进制)，起止因子均非零
         let raw = #"[kuwo:31]你<100,120>好<130,150>"#
-        let decoded = BodianCrypto.decodeWordTiming(raw)
-        XCTAssertNotNil(decoded)
-        XCTAssertFalse(decoded!.contains("kuwo"))
-        XCTAssertTrue(decoded!.contains("<"))
+        guard let decoded = BodianCrypto.decodeWordTiming(raw) else {
+            return XCTFail("词级时间解码失败")
+        }
+        XCTAssertFalse(decoded.contains("kuwo"))
+        XCTAssertTrue(decoded.contains("<"))
     }
 
     // MARK: Spotify PKCE（RFC 7636 Appendix B 向量）

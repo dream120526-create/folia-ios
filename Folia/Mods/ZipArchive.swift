@@ -1,10 +1,10 @@
 import Foundation
-import Compression
+import CZlib
 
 // MARK: - 自写 ZIP 解析（无第三方库）
 //
 // 解析结构：End of Central Directory → 中央目录条目 → 本地文件头 → 数据。
-// 压缩方法：0=stored（原样），8=deflate（raw deflate，RFC 1951，对齐 Apple Compression zlib 解码器格式）。
+// 压缩方法：0=stored（原样），8=deflate（raw deflate，RFC 1951，系统 libz windowBits=-15，与音源 SourceCrypto 同口径）。
 // 安全：拒绝路径穿越（`..`、绝对路径、盘符、反斜杠），条目名归一化后落盘。
 
 public enum ZipArchiveError: LocalizedError {
@@ -122,22 +122,43 @@ enum ZipArchive {
         return parts.joined(separator: "/")
     }
 
-    // MARK: - 解压（raw deflate → Compression zlib 解码器）
+    // MARK: - 解压（裸 deflate → 系统 libz，windowBits=-15，与音源 SourceCrypto 同口径）
 
     private static func inflate(raw: Data, expected: Int) throws -> Data {
-        let dstCount = max(expected, 1)
-        var dst = Data(count: dstCount)
-        let decoded = dst.withUnsafeMutableBytes { dstBuf -> size_t in
-            raw.withUnsafeBytes { srcBuf in
-                guard let dstBase = dstBuf.baseAddress, let srcBase = srcBuf.baseAddress else { return 0 }
-                return compression_decode_buffer(
-                    dstBase, dstCount,
-                    srcBase, raw.count,
-                    nil, COMPRESSION_ZLIB)
-            }
+        var stream = z_stream()
+        stream.zalloc = nil
+        stream.zfree = nil
+        stream.opaque = nil
+        let initErr = withUnsafeMutablePointer(to: &stream) {
+            inflateInit2_($0, -15, zlibVersion(), Int32(MemoryLayout<z_stream>.size))
         }
-        guard decoded == dstCount else { throw ZipArchiveError.decompressFailed }
-        return dst
+        guard initErr == Z_OK else { throw ZipArchiveError.decompressFailed }
+        defer { _ = withUnsafeMutablePointer(to: &stream) { inflateEnd($0) } }
+
+        let srcBytes = [UInt8](raw)
+        let output: Data? = srcBytes.withUnsafeBytes { srcRaw in
+            guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: Bytef.self) else { return nil }
+            stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcBase)
+            stream.avail_in = uInt(srcBytes.count)
+
+            var out = Data()
+            var chunk = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                guard let outBase = chunk.withUnsafeBytes({ $0.baseAddress }) else { return nil }
+                stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
+                stream.avail_out = uInt(chunk.count)
+                let status = withUnsafeMutablePointer(to: &stream) { inflate($0) }
+                let produced = chunk.count - Int(stream.avail_out)
+                if produced > 0 { out.append(contentsOf: chunk[0..<produced]) }
+                if status == Z_STREAM_END { break }
+                if status != Z_OK { return nil }
+                if stream.avail_out == uInt(chunk.count) { return nil } // 无进展，避免死循环
+            }
+            return out
+        }
+        guard let output else { throw ZipArchiveError.decompressFailed }
+        if expected > 0, output.count != expected { throw ZipArchiveError.decompressFailed }
+        return output
     }
 
     // MARK: - 二进制小工具（小端）

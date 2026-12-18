@@ -539,7 +539,7 @@ final class ModRuntimeContext: @unchecked Sendable {
                 "headers": response.headers,
                 "body": response.text
             ]
-            try? callJS(resolve, arguments: [JSValue(object: ["ok": true, "result": result], in: context)])
+            resolveCall(resolve, ["ok": true, "result": result])
         } catch {
             if let http = error as? HTTPError, case .badStatus(let code, _) = http, code == 408 {
                 return rejectCall(reject, ModRuntimeError.netTimeout)
@@ -548,8 +548,26 @@ final class ModRuntimeContext: @unchecked Sendable {
         }
     }
 
+    private func resolveCall(_ resolve: JSValue, _ payload: [String: Any]) {
+        hopToQueue { [weak self] in
+            guard let self, let context = self.context else { return }
+            try? self.callJS(resolve, arguments: [JSValue(object: payload, in: context)])
+        }
+    }
+
     private func rejectCall(_ reject: JSValue, _ error: Error) {
-        try? callJS(reject, arguments: [JSValue(object: ["ok": false, "error": error.localizedDescription], in: context)])
+        hopToQueue { [weak self] in
+            guard let self, let context = self.context else { return }
+            try? self.callJS(reject, arguments: [JSValue(object: ["ok": false, "error": error.localizedDescription], in: context)])
+        }
+    }
+
+    /// JSC 回调隔离：异步完成后跳回模组串行队列再触碰 JSContext（JSC 非线程安全）。
+    private func hopToQueue(_ block: @escaping () -> Void) {
+        queue.async { [weak self] in
+            guard self != nil else { return }
+            block()
+        }
     }
 
     // MARK: - FFmpeg 桥回调
@@ -560,7 +578,7 @@ final class ModRuntimeContext: @unchecked Sendable {
         }
         do {
             let result = try await FFmpegBridge.probe(url: url)
-            try? callJS(resolve, arguments: [JSValue(object: ["ok": true, "result": result], in: context)])
+            resolveCall(resolve, ["ok": true, "result": result])
         } catch {
             rejectCall(reject, error)
         }
@@ -576,7 +594,7 @@ final class ModRuntimeContext: @unchecked Sendable {
                 input: URL(fileURLWithPath: inputPath),
                 output: URL(fileURLWithPath: outputPath),
                 options: options)
-            try? callJS(resolve, arguments: [JSValue(object: ["ok": true, "result": result], in: context)])
+            resolveCall(resolve, ["ok": true, "result": result])
         } catch {
             rejectCall(reject, error)
         }
@@ -589,7 +607,7 @@ final class ModRuntimeContext: @unchecked Sendable {
         let time = (options["time"] as? Double) ?? 0
         do {
             let result = try await FFmpegBridge.extractFrame(url: URL(fileURLWithPath: inputPath), time: time)
-            try? callJS(resolve, arguments: [JSValue(object: ["ok": true, "result": result], in: context)])
+            resolveCall(resolve, ["ok": true, "result": result])
         } catch {
             rejectCall(reject, error)
         }

@@ -96,11 +96,12 @@ enum SpotifyConstants {
     static let bitrates: [AudioQuality: Int] = [.low128: 160, .high320: 320]
 
     /// 曲目 id：22 位字母数字。
-    static let trackIDRegex = try! NSRegularExpression(
+    private static let trackIDRegex = try? NSRegularExpression(
         pattern: "^[0-9A-Za-z]{22}$", options: [])
 
     static func isTrackID(_ id: String) -> Bool {
+        guard let regex = Self.trackIDRegex else { return false }
         let range = NSRange(location: 0, length: id.utf16.count)
-        return trackIDRegex.firstMatch(in: id, options: [], range: range) != nil
+        return regex.firstMatch(in: id, options: [], range: range) != nil
     }
 }

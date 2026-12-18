@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // MARK: - 心象 cadenza 落点（对齐上游 cadenzaPlacements.ts / cadenzaPreparedState.ts）
 // 字号选择、换行宽度、强调词（hero）权重、确定性 RNG 偏移与 passed 漂移；

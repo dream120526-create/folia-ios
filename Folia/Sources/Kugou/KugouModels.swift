@@ -61,7 +61,7 @@ enum KugouModels {
     private static func valueOf(_ raw: Any?, _ keys: String...) -> Any? {
         let d = SourceJSON.dict(raw)
         for key in keys {
-            if let v = d[key], v != nil { return v }
+            if let v = d[key] { return v }
         }
         return nil
     }

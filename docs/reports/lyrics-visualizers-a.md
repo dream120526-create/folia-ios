@@ -320,9 +320,41 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 
 | # | 文件 | 行 | 错误 | 修复 |
 | --- | --- | --- | --- | --- |
-| 1 | `Shared/SharedMath.swift` | 72 | `Unicode.Scalar.Properties` 无 `isCombiningMark` 成员 | 改用 `generalCategory` 三分类判定：`.nonspacingMark` / `.spacingCombiningMark` / `.enclosingMark`，覆盖全部组合记号，语义与原意图一致 |
+| 1 | `Shared/SharedMath.swift` | 72 | `Unicode.Scalar.Properties` 无 `isCombiningMark` 成员 | 改用 `generalCategory` 三分类判定：`.nonspacingMark` / `.spacingMark` / `.enclosingMark`，覆盖全部组合记号，语义与原意图一致（注：fail-12 复核确认 stdlib 无 `.spacingCombiningMark`，正确名为 `.spacingMark`） |
 | 2 | `Shared/SharedMath.swift` | 109 | `cannot find operator '>>>' in scope`：上游 `>>>` 由 `SourceCrypto.swift` 的私有运算符提供，跨文件不可见；未在本文件重复声明同名运算符（避免冲突） | 对照音源A实现确认其语义为 UInt32 逻辑右移；`UInt32` 上 `>>` 即无符号逻辑右移，与 `>>> 0` 等价，故改写为 `(t ^ (t >> 14)) >> 0`，注释说明等价依据 |
 | 3 | `Shared/SharedMath.swift` | 151（4 处） | `use of 'mix' refers to instance method rather than global function 'mix' in module 'Folia'`：`Color` 扩展上下文内实例方法遮蔽全局 `mix` | 四处全局插值调用显式限定为 `Folia.mix(...)`；未改名全局函数，其他分区（Stage 等）调用点零波及 |
 
 - 配平自查：`SharedMath.swift` 字符级剥离字符串 / 注释后，`()/[]{}` 计数均为 0 差；分区内 grep 确认无残留 `>>>` 运算调用与 `isCombiningMark` 引用。
 - 本轮未触碰 `Folia/Core/`、Stage、Sources、UI、Theme 等其他分区；未改动效参数与行为；未执行 git；无落盘临时脚本。
+
+### 8.3 模式清扫（CI round13，run 在跑；日志 `out/ci-fail-10/12.log` 复核）
+
+> 范围：`Folia/Lyrics/`、`Folia/Visualizers/{Fume,Classic,Cadenza,Shared}/`、`FoliaTests/` 歌词/动画A 相关测试。按 A–K 错误模式清单逐条 grep 全部文件；动效参数与行为 100% 不变。
+
+**本轮实际修复（4 项）**
+
+| # | 文件 | 问题 | 修复 |
+| --- | --- | --- | --- |
+| 1 | `Lyrics/TtmlLyricParser.swift` | 104 行 `var line` 从未被变异，CI 警告「consider changing to 'let'」 | 改为 `let line`；栈回写与 TTML 重叠行折叠语义不变 |
+| 2 | `Cadenza/CadenzaPlacements.swift` | 使用 `CGFloat/CGSize` 但仅导入 Foundation，缺 CoreGraphics | 补 `import CoreGraphics` |
+| 3 | `Shared/SpringConverter.swift` | 使用 `CGFloat` 但仅导入 Foundation/QuartzCore，缺 CoreGraphics | 补 `import CoreGraphics` |
+| 4 | `FoliaTests/LyricServiceTests.swift` | `lyricTime(10)` 缺参数标签；协议/服务签名为 `lyricTime(playbackTime:)`，测试 target 编译会报缺标签 | 两处改为 `lyricTime(playbackTime: 10)`，对齐 `LyricProviding` 契约；断言数值不变 |
+
+**逐模式命中 / 清零结论**
+
+| 模式 | 命中情况 | 处置 |
+| --- | --- | --- |
+| A. `>>>` 运算符 / `?? throw` / `open` 修饰 | `>>>` 仅存于 `SharedMath.swift:113` 注释文本；代码调用 0 处；`?? throw` 0 命中；`open` 仅 `RenderHost` 基类的 `open class/open var/open func`（基类设计，非冗余 `public open`） | 无需改动；未在本分区重复声明 `>>>` 运算符 |
+| B. 裸正则 `/`、`split(separator:)` | `split(separator:)` 0 命中；正则全部走 `NSRegularExpression` 字符串 pattern，无 Swift 裸 `/` 正则 | 已查无 |
+| C. `reduce(nil)`、闭包类型标注、超长 OR 链 | `reduce(nil)` 0 命中；未发现缺类型标注闭包 | 已查无 |
+| D. 非可选 `!`、`String?` 缺 `??`、`flatMap` 层级 | 存在 `Range(...)!`、`matches.last!` 等正则子串取值强制解包（`LyricTextParser`/`LyricParseCore`/`LyricMatchScorer` 等），均为匹配必然存在的 guarded 取值，编译通过；`String?` 已补 `?? ""`；`flatMap` 0 命中 | 强制解包保留不改（避免行为变动）；未构成编译错误 |
+| E. C 互操作指针（`z_stream`/`vDSP`/`CCCryptor`/`UnsafePointer`） | 0 命中 | 已查无 |
+| F. 遗留 API 名 | `shadowBlur` 0（用 `shadowBlurRadius`）；`isCombiningMark` 属性 0；`spacingCombiningMark` 0（已用 `.spacingMark`）；`scaleY` 0；`hashValue`/`Hasher` 0；`.segmented` 0；`MPSeekCommandEventType`/`AVLinearPCMIsNonInterleaved` 0；`setStrokeColor` 均先取 `.cgColor`；`ctx.stroke()` 0（用 `strokePath()`）；`CGAffineTransform` 未在本分区使用 | 已查无；API 名与 round5/6/10 修复一致 |
+| G. 新 API availability | `RenderHost` 内 `#available(iOS 15.0, *)` 为合法分版本判定；无 `activityBackgroundTint`、无 `isStale` 引用 | 已查无 |
+| H. `MainActor.run` 内补 `try`、`nonisolated` 标注 | `MainActor.run` 0 命中；`nonisolated` 0 命中；本分区渲染器与 `LyricService` 的 `@MainActor` 标注一致 | 已查无 |
+| I. 嵌套类型全限定 / import 缺失 / 全局函数遮蔽 / 元组 Equatable / `IndexSet` | 缺 import 2 处已补（见修复 2、3）；全局函数遮蔽仅 `SharedMath` 的 `Color` 扩展内 `mix`（round10 已 `Folia.mix` 限定）；分区内 grep 无其他 `func clamp/mix` 同名遮蔽；元组未做 `==` 比较；`IndexSet` 0 命中 | 已修复 / 已查无 |
+| J. `guard !text.isEmpty`、JSON/嵌套括号 | 各格式解析器空值守卫已具备；嵌套括号经剥离字符串/注释后核对 | 已查无 |
+| K. 括号配平 | 分区 32 个源码 + 3 个测试文件，剥离字符串/注释后 `()/{}/[]` 计数均为 0 差 | 已通过 |
+
+- 自查脚本：`out\sweep-partition.ps1`（临时，gitignore 内）。
+- 边界：未触碰 `Folia/Core/`、Stage、Sources、UI、Theme；未执行 git；本机无 Swift 工具链，以上结论为静态核对，最终以 CI/macOS `xcodebuild` 编译与测试为准。

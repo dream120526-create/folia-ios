@@ -15,7 +15,7 @@ final class ThemePaletteTests: XCTestCase {
         let image = solidImage(.red)
         let colors = ColorPalette.extract(from: image)
         XCTAssertFalse(colors.isEmpty)
-        let dominant = colors.first!
+        guard let dominant = colors.first else { XCTFail(); return }
         XCTAssertGreaterThan(dominant.r, dominant.g)
         XCTAssertGreaterThan(dominant.r, dominant.bBlue)
     }

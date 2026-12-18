@@ -3,6 +3,7 @@ import UIKit
 import CoreGraphics
 import Combine
 import SwiftUI
+import QuartzCore
 
 // MARK: - 通用背景层（对齐上游 backgrounds/common/FluidBackground.tsx + GeometricBackground.tsx）
 // 基底色兜底 → 封面模糊流体层 → 对角主副色 overlay 渐变 → 径向光晕 → 几何形状 / 主题图标 / 微粒 → 暗角。

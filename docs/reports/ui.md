@@ -262,3 +262,28 @@
 2. **`Pages/SearchView.swift:125:27`**：`.pickerStyle(.segmentedControl)` 为非法枚举值；SwiftUI 正确值为 `.segmented`。同根因的相同写法见于 `Pages/LibraryView.swift:116`，一并改为 `.segmented`。
 3. **`Player/QueuePanel.swift:28:52`**：`moveInQueue(from:to:)` 形参为 `Int`（Core `PlaybackControlling.moveInQueue(from: Int, to: Int)`），而 List 的 `onMove` 首参是 `IndexSet`；改为取 `from.first` 传入（`guard let source = from.first else { return }`），批量删除语义仍由 `onDelete` 逐个 `removeFromQueue(at:)` 承担。
 - 自查：全 `Folia/UI/` 38 个 Swift 文件括号配平复核 bad=0（脚本 `out/check-balance.ps1`）；未改 `Folia/Core/` 及其它目录，未执行 git 操作。本机无 Xcode，编译验证待统一环境。
+
+## 10. 模式清扫（push 前静态自查）
+
+范围：`Folia/UI/`（38 文件）、`Folia/App/FoliaApp.swift`、`FoliaTests/` 三个 UI 测试。按 round1–12 错误模式 A–K 逐条 grep 全分区；临时脚本落 `out/`（`check-balance.ps1`、`check-balance-app-tests.ps1`、`check-localization.ps1`）。
+
+| 模式 | 命中 / 修复 |
+| --- | --- |
+| A `>>>` / `?? throw` / `public open` / `: @MainActor` 继承 | 零命中。 |
+| B 裸正则含 `/` | 零命中（`/` 仅出现在算术除法与注释路径）。 |
+| C 超长表达式 / 带类型标注闭包 / `reduce(nil)` / Binding 闭包推断 | 零命中；`Binding` 的 `set` 闭包参数均显式命名，无双参推断。 |
+| D 非可选强解包 / `String?` 缺兜底 / `guard var` / flatMap 层级 | **命中 1 处**：`Settings/EqSection.swift:177` `AudioPresets.all[.flat]!.gains` 强解包；改为 `AudioEQ.normalizeGains([])`（十段归零，等价 flat 曲线），去掉 `!`。`flatMap` 均为单层可选 `String? → URL?`，无多层嵌套。 |
+| E C 互操作指针形态 | 零命中。 |
+| F `.pickerStyle` 枚举 / `GeneralCategory` / `NSShadow` / `CGAffineTransform` / `Hasher` / Swift min·max | pickerStyle 全部 `.segmented`（无 `segmentedControl`）；`CGAffineTransform(scaleX:y:)` 为合法初始化；无 `GeneralCategory` / `NSShadow` / `Hasher.finalize()`；`min/max` 走 Swift 全局函数。 |
+| G 新 API availability / iOS26 修饰符 | iOS 26 `Glass` / `glassEffect` 均在 `#available(iOS 26.0, *)` 分支与 `@available(iOS 26.0, *)` 门禁内；无越界新 API。 |
+| H `MainActor.run` 闭包补 try / `nonisolated` 引 @MainActor | 零命中；`Task` 闭包标 `@MainActor`，内部无 `throw` 调用。 |
+| I 嵌套类型限定 / 缺 `import SwiftUI` / 参数标签 / IndexSet→Int / 默认参数引 internal 静态成员 | 外部调用标签逐一对照 Core 契约通过；`onMove` 的 `IndexSet` 已取 `.first`；使用 SwiftUI 类型的文件均有 `import SwiftUI`；无缺标签调用。 |
+| J/K 嵌套括号配平 / `guard !isEmpty` | 配平复核 bad=0：UI 38 + App 1 + 测试 3；空集合判断均有 `guard` / `isEmpty` 兜底。 |
+
+**契约符号核对（与 Core / 并行模块一致）**：
+- 八个 Bootstrap 齐全且为 `@MainActor static func bootstrap()`：Playback / BuiltinSources / OnlineSources / LyricVisualizers / StageVisualizers / Mods / Theme / Sync。
+- 桥接与页面：`PlaybackBridge`、`LibraryBridge`、`SourceRegistry`、`VisualizerRegistry`（`renderer(forStyle:)/allStyleIDs/modRenderers`）、`VisualizerTuningStore`（`tuning(forStyle:)/patch(_:forStyle:)/reset(styleID:)`）、`ModRuntimeProviding`、`SyncServiceProviding`、`SongCacheStore.shared`（`usedBytes: Int64` / `clear() async`）、`RecentPlayHistory.shared`（`songs: [Song]`）、`PlayerStageView()` 引用签名核对通过。
+- 文案键：UI 引用的 `FoliaStrings.*` 全部有定义（脚本核对 missing=0）；未使用的文案键保留未删。
+- 设置键：UI 引用的 `AppSettings.*` 全部在 Core 声明；EQ 走 `audio.equalizer`（Core 模型），私有键仅 `audio.cacheLimitMB`。
+
+**遗留**：本机 Windows 无 Xcode，未做类型检查 / 链接验证；上述符号在并行模块装配后统一编译核对。

@@ -101,7 +101,7 @@ final class SpotifyClient {
         }
         // 续期不丢已读账户与套餐结论；套餐读失败时沿用已存值，不把付费账号记成免费。
         let prior = SpotifySession.load()
-        var renewed = SpotifySession(
+        let renewed = SpotifySession(
             accessToken: accessToken, refreshToken: refreshToken,
             expiresAt: Date().addingTimeInterval(TimeInterval(max(60, expiresIn))),
             account: prior?.account, premium: prior?.premium, planKnown: prior?.planKnown ?? false)
@@ -167,7 +167,7 @@ final class SpotifyClient {
         let answer = try await postJSON(SpotifyConstants.queryURL, body: body)
         let refused = !SpotifyJSON.array(answer["errors"]).isEmpty
         let data = SpotifyJSON.object(answer["data"])
-        let results = data.values.compactMap { $0 as? Any }
+        let results = Array(data.values)
         if refused || results.isEmpty || results.contains(where: { ($0 as? NSNull) != nil }) {
             throw SourceError(.notAvailable, "Spotify 拒绝了改动: \(name)")
         }

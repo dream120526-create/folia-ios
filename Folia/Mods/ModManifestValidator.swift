@@ -83,9 +83,11 @@ enum ModManifestValidator {
         "platform.netease.read", "platform.netease.write",
     ]
 
-    /// id 规则：上游 manifest.cjs 校验 `^[a-zA-Z0-9][a-zA-Z0-9._-]*$`
-    private static let idRegex = try! NSRegularExpression(
-        pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+    /// id 规则：上游 manifest.cjs 校验 `^[a-zA-Z0-9][a-zA-Z0-9._-]*$`（字符集手写判定，避免静态正则 try!）
+    private static func isValidId(_ id: String) -> Bool {
+        guard let first = id.first, first.isLetter || first.isNumber else { return false }
+        return id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-" }
+    }
 
     static func validate(data: Data) throws -> ParsedManifest {
         let raw = try ModJSONBridge.decodeObject(data)
@@ -98,8 +100,7 @@ enum ModManifestValidator {
         guard let id = raw["id"] as? String, !id.isEmpty else {
             throw ModManifestError.missingField("id")
         }
-        let idRange = NSRange(id.startIndex..., in: id)
-        guard idRegex.firstMatch(in: id, range: idRange) != nil else {
+        guard isValidId(id) else {
             throw ModManifestError.invalidId(id)
         }
 

@@ -165,8 +165,9 @@ private final class PartitaStageView: UIView {
     }
 
     private func currentLayout() -> PartitaSequentialLayout {
-        guard let activeLine = provider.map({ $0.currentInput }).flatMap(activeLine(from:)) else { return .empty }
-        return cache.getOrBuild(line: activeLine, theme: provider!.currentInput.theme,
+        guard let resolved = provider,
+              let activeLine = activeLine(from: resolved.currentInput) else { return .empty }
+        return cache.getOrBuild(line: activeLine, theme: resolved.currentInput.theme,
                                 windowHeight: bounds.height, tuning: currentTuning())
     }
 

@@ -86,8 +86,12 @@ public enum PendoloTuningResolver {
     public static func resolve(_ tuning: [String: JSONValue]?) -> PendoloTuning {
         let base = PendoloTuning.default
         let gearRaw = tuning?[Keys.showGearDecor]?.stringValue
-        let gear: PendoloGearDecor = (gearRaw == "none" || gearRaw == "subtle" || gearRaw == "full")
-            ? PendoloGearDecor(rawValue: gearRaw!)! : base.showGearDecor
+        let gear: PendoloGearDecor
+        if let gearRaw, let resolved = PendoloGearDecor(rawValue: gearRaw) {
+            gear = resolved
+        } else {
+            gear = base.showGearDecor
+        }
 
         return PendoloTuning(
             arcRadius: numberWithin(tuning?[Keys.arcRadius]?.doubleValue, base.arcRadius, 0.25, 0.80),

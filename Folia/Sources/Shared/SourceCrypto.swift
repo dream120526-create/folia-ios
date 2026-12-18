@@ -101,7 +101,7 @@ enum SourceCrypto {
         }
 
         let srcBytes = [UInt8](data)
-        return srcBytes.withUnsafeBytes { srcRaw in
+        return srcBytes.withUnsafeBytes { srcRaw -> Data? in
             guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: Bytef.self) else { return nil }
             stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcBase)
             stream.avail_in = uInt(srcBytes.count)

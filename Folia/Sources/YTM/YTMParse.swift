@@ -55,7 +55,7 @@ enum YTMParse {
             if let run = runs.first { durationMs = parseDuration(YTMJSON.string(YTMJSON.object(run)["text"])) }
         }
 
-        var data: [String: JSONValue] = ["videoId": .string(videoId)]
+        let data: [String: JSONValue] = ["videoId": .string(videoId)]
         var song = Song(source: "ytm", id: videoId, title: title, artists: artists,
                         album: AlbumRef(id: albumId, name: albumText, coverUrl: cover),
                         durationMs: durationMs, coverUrl: cover,

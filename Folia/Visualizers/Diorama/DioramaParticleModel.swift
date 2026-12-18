@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import SwiftUI
 
 // MARK: - 镜台粒子模型（编队点云 + 微尘滑窗 + 节拍涟漪 + 生命周期透明度）
 // 位置 / 包络 / 透明度参数对照上游 dioramaSceneConstants.ts、dioramaMoteField.ts、dioramaBeatRipples.ts。

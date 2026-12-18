@@ -217,3 +217,21 @@
   3. `PlaybackExternalRoute.driver(for:)` 从 nonisolated 引用 `@MainActor` 隔离的 `externalPlayback`，已给该静态方法补 `@MainActor` 标注。
   4. `PlaybackRemoteControls.swift` 快进/快退事件误用不存在的 `.seekForward/.seekBackward`；按 MediaPlayer 实际枚举 `.beginSeeking`（按压开始）判定，begin 系列语义。
   - 配平自查通过；分区外报错（QQ/SharedMath/SourceCrypto 等）未改动。
+
+### round13（run 50376620826）+ 全仓模式清扫
+
+**本轮 4 处报错修复（`PlaybackEngine.swift`）**：
+1. `:506` `scheduleBuffer` 缺 `at:` 实参 → 补 `at: nil`（`scheduleBuffer(_:at:options:completionHandler:)`）。
+2. `:533` `driver.play` 缺 `song:` 标签 → 改为 `driver.play(song: song, startSec: position)`，对齐 `ExternalPlaybackDriving.play(song:startSec:)` 签名。
+3. `:647` 与 `:696` `playerTime.sampleTime`（`AVAudioFramePosition`/`Int64`）与 `Double` 混算 → 显式 `Double(playerTime.sampleTime)` 转换，采样时间÷采样率口径不变。
+
+**模式清扫结果（分区 `Folia/Playback/`、`FoliaWidget/`、播放相关测试）**：
+
+- **E（C 互操作）**：分区内零命中 `z_stream`/`inflateInit2_`/`deflateInit2_`/`CCCryptorCreateWithMode`/`CC_LONG`/`CCPadding`/`Compression`/`DEFLATE`/`_RAW`。vDSP 指针核对：`AudioAnalysisProvider.swift` 操作 `var` 数组（`&window`/`&padded`/`&split`），无 `floatChannelData` 外层可变指针误用；`SignalDsp.swift` 外层形参为 `UnsafePointer<UnsafeMutablePointer<Float>>`（round10 已修）；`RemoteStreamDecoder.swift:85` 内层通道指针写入合法。无新增修复。
+- **H（并发/隔离）**：`MainActor.run` 仅 `SpotifyResourceLoaderDelegate.swift:27`，`try await MainActor.run { try … }` 已合规；分区内无 `nonisolated` 声明；`@MainActor` 类型（引擎、`AudioOutputRouter`、`SongCacheStore`、`RecentPlayHistory`、`PlaybackBootstrap`、`AudioAnalysisProvider`、`PlaybackExternalRoute.driver(for:)`）调用链均在 MainActor 域，无越界引用。无新增修复。
+- **F（常量名）**：`AVLinearPCMIsNonInterleavedKey` 误用零命中（`RemoteStreamDecoder.swift:38` 为正确无 `Key` 名）；seek 事件用真实成员 `.beginSeeking`，无 `.seekForward/.seekBackward`；`.pickerStyle(.segmented)`、`.spacingMark`、`Properties.generalCategory`、`NSShadow.shadowBlurRadius`、`CGContext.setShadow`、`CGAffineTransform`、`Hasher.finalize()` 在分区内零命中；`min`/`max` 逐文件核对无同名变量遮蔽，`SignalDsp.swift:233` 已限定 `Swift.min/Swift.max`。无新增修复。
+- **G（ActivityKit / availability）**：`activityBackgroundTint` 挂在锁屏内容视图（`FoliaWidgetBundle.swift:29`），非 ActivityConfiguration 成员；`isStale` 已 `#available(iOS 16.2)` 守卫（`:25`）；Activity 类型标注 `@available(iOS 16.1)`。无缺失 availability。无新增修复。
+- **L（数值类型转换）**：全分区 grep `AVAudioFramePosition`/`sampleTime`/`frameLength`/`frameCount`/`lastRenderTime`/`playerTime`/`Int64`/`UInt32`；Int64↔Double 混算仅上述 647/696 两处，已修；其余为显式 `AVAudioFramePosition(...)`/`Double(file.length)`/`AVAudioFrameCount(...)` 转换，合法。
+- **K（括号配平）**：脚本 `out/balance-check.ps1` 扫描 Playback 22 文件 + Widget 1 + 播放相关测试 6；28 个配平 OK。`SpotifyBridgeResolutionTests.swift` 被脚本对三引号/插值字符串误报，手工复核代码括号 13/13 平衡。
+
+**未改动项**：日志中 Sendable 捕获、deprecated API、`var`→`let` 等均为 warning，非本轮 error；样本级 DSP 行为与动效参数未变；`Folia/Core/`、`Folia/Sources/` 未触碰；分区外 `SourceCrypto.swift`/`QQ/*`/`SharedMath.swift` 报错不在本分区，未修；未执行任何 git 操作。

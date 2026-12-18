@@ -503,7 +503,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
             guard let self, let deck else { return }
             while let buffer = try? deck.decoder?.nextBuffer() {
                 self.equalizer.dsp.process(buffer: buffer)
-                deck.node.scheduleBuffer(buffer, options: [], completionHandler: nil)
+                deck.node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
                 deck.scheduledFrames += AVAudioFramePosition(buffer.frameLength)
             }
             DispatchQueue.main.async { self.handleItemEnded() }
@@ -530,7 +530,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
 
         Task {
             do {
-                try await driver.play(song, startSec: position)
+                try await driver.play(song: song, startSec: position)
                 if autoplay {
                     try? await session.activate()
                     isPlaying = true
@@ -644,7 +644,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
     private func incomingTime(of deck: Deck) -> Double {
         guard let lastTime = deck.node.lastRenderTime,
               let playerTime = deck.node.playerTime(forNodeTime: lastTime) else { return 0 }
-        return playerTime.sampleTime / playerTime.sampleRate / Double(max(0.01, _rate))
+        return Double(playerTime.sampleTime) / playerTime.sampleRate / Double(max(0.01, _rate))
     }
 
     // MARK: 网络恢复 / 中断 / 定时
@@ -693,7 +693,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         guard deck.node.isPlaying,
               let lastTime = deck.node.lastRenderTime,
               let playerTime = deck.node.playerTime(forNodeTime: lastTime) else { return }
-        positionSec = playerTime.sampleTime / playerTime.sampleRate / Double(max(0.01, _rate))
+        positionSec = Double(playerTime.sampleTime) / playerTime.sampleRate / Double(max(0.01, _rate))
         publishSnapshot()
     }
 

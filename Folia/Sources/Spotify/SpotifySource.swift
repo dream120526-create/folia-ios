@@ -130,7 +130,7 @@ final class SpotifySource: AudioSource {
 
     func userPlaylists() async throws -> [PlaylistSummary] {
         var offset = 0
-        var rows: [Any] = []
+        var rows: [Any?] = []
         while true {
             let data = try await client.query(name: "libraryV3", variables: [
                 "filters": ["Playlists"],
@@ -264,8 +264,8 @@ final class SpotifySource: AudioSource {
             "includeEpisodeContentRatingsV2": true,
         ])
         let sections = SpotifyJSON.array(SpotifyJSON.object(data["browse"])["sections"])
+        guard let dailyMixPattern = try? NSRegularExpression(pattern: "^37i9dQZF1E3") else { return [] }
         var dailyID: String?
-        let dailyMixPattern = try! NSRegularExpression(pattern: "^37i9dQZF1E3")
         for section in sections {
             let cards = SpotifyJSON.array(SpotifyJSON.object(SpotifyJSON.object(section)["sectionItems"])["items"])
             for card in cards {

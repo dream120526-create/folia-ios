@@ -71,9 +71,9 @@ public func nextStageShownLayers<T: Equatable>(
 
     let onScreen = below.count > 1 ? below[below.count - 2] : nil
     if !current.waits {
-        if onScreen?.value == value {
+        if let onScreen, onScreen.value == value {
             return [
-                StageShownLayer(key: onScreen!.key, value: onScreen!.value, leaving: false, comesIn: false, waits: false),
+                StageShownLayer(key: onScreen.key, value: onScreen.value, leaving: false, comesIn: false, waits: false),
                 StageShownLayer(key: current.key, value: current.value, leaving: true, comesIn: false, waits: false),
             ]
         }

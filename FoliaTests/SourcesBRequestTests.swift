@@ -44,8 +44,9 @@ final class SourcesBRequestTests: XCTestCase {
         ]
         let formats = YTMParse.formats(from: player)
         XCTAssertEqual(formats.count, 2)
-        XCTAssertEqual(formats.first?.itag, 139)
-        XCTAssertTrue(formats.first!.audioOnly)
+        guard let first = formats.first else { return XCTFail("格式列表为空") }
+        XCTAssertEqual(first.itag, 139)
+        XCTAssertTrue(first.audioOnly)
         XCTAssertEqual(YTMParse.parseDuration("3:45"), 225_000)
     }
 
@@ -53,9 +54,10 @@ final class SourcesBRequestTests: XCTestCase {
 
     func testSpotifyAuthorizeURLConstruction() {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-        let url = SpotifyClient().authorizeURL(state: "state-1", verifier: verifier)
-        XCTAssertNotNil(url)
-        let comps = URLComponents(url: url!, resolvingAgainstBaseURL: false)
+        guard let url = SpotifyClient().authorizeURL(state: "state-1", verifier: verifier) else {
+            return XCTFail("授权 URL 构造失败")
+        }
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let items = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         XCTAssertEqual(items["response_type"], "code")
         XCTAssertEqual(items["client_id"], SpotifyConstants.clientId)

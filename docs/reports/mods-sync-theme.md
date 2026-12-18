@@ -163,9 +163,8 @@
 ### 3.2 ZIP 解析决议
 
 - 结构：自写解析 End of Central Directory → 中央目录条目 → 本地文件头（`ZipArchive.swift`）；未引入第三方压缩库。
-- 压缩方法：`0` stored 原样；`8` deflate 走 Apple Compression 框架。
-- 解码器选型：使用 `COMPRESSION_ZLIB`。Apple 文档明确该常量编码格式为原始 DEFLATE（RFC 1951），编码器等效配置为 `deflateInit2(zstream, 5, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY)`（wbits -15，即 raw deflate），与 ZIP 条目一致；仓库内无独立 `COMPRESSION_DEFLATE` 常量。
-  - 依据：Apple Developer Documentation `COMPRESSION_ZLIB`（developer.apple.com/documentation/compression/compression_zlib）。
+- 压缩方法：`0` stored 原样；`8` deflate 走系统 libz（`import CZlib`），裸 deflate `windowBits=-15`，与音源 `SourceCrypto.inflate` 同口径。
+- 解码器选型：Compression 框架仅提供 LZ4/LZFSE/LZMA/ZLIB，其 ZLIB 解码器期望 zlib 包装流（2 字节头 + adler32 尾），而 ZIP 条目为裸 deflate（RFC 1951），口径不成立；故解析器改走 zlib `inflateInit2_(-15)`，测试构造器对应 `deflateInit2_(-15)` 产裸 deflate，保证往返一致。仓库内无 `COMPRESSION_DEFLATE`/`DEFLATE_RAW` 常量。
 - 安全：条目名归一化后拒绝 `..`、绝对路径、盘符、反斜杠；目录条目过滤。
 - 未做：CRC32 校验（解析器不校验，CRC 字段置 0；测试构造器同样置 0）。恶意/损坏归档由解压结果与落盘路径二次约束。
 - 限制：不支持 ZIP64、加密归档、数据描述符（data descriptor）写法；注释区扫描上限 64 KB。
@@ -363,7 +362,7 @@
 
 - 运行时：单模组 JSC 单队列隔离；卸载 disposer → 定时器 → 监听 → 注册表 → 释放 context；ESM 子集转 CJS，Promise 兜底 polyfill。
 - 渲染：上游 DOM 语义 → 原生镜像树 + CoreText 绘制；不引入浏览器内核或 WebView。
-- 压缩：自写 ZIP 解析 + Compression 框架 raw deflate；不引第三方压缩库。
+- 压缩：自写 ZIP 解析 + 系统 libz 裸 deflate（`windowBits=-15`，CZlib 桥）；不引第三方压缩库。
 - 媒体：FFmpeg/AVFoundation 双路径，CI 接入静态库后切换真 FFmpeg。
 - 同步：Bearer + Keychain 存 token；LWW 后写赢；本地状态持久化；历史明文 token 自动迁移。
 - 主题：缓存 → AI 代理 → 封面 OKLab k-means 兜底；手动覆盖优先；日光/暗色按本地 `daylightTheme` 选端。
@@ -379,6 +378,34 @@
 | `Folia/Theme/ThemeService.swift` | 169:30 | `value of type 'Hasher' has no member 'hashValue'`（`Hasher` 无 `hashValue` 成员） | 改用 `hasher.finalize()`（返回 `UInt64`），`String(hasher.finalize())`；缓存键语义不变：同一 `title|artistNames` 基础串哈希结果一致 |
 
 - 配平自查：`ThemeService.swift` 剥离字符串/注释后括号/花括号/方括号差值均为 0。
-- 同文件 `:72:64` 存在 nil 合并非可选告警（`??` 右侧永不使用），非编译错误，本轮未改动，留待后续轮处理。
+- 同文件 `:72` 冗余 nil 合并非可选告警（`(isPureMusic ? songTitle : allLyrics) ?? allLyrics`，右侧永不使用）已在 §10 模式清扫中删除冗余 `?? allLyrics`，空串 guard 判定保留。
 - 日志中其余错误均位于分区外（Visualizers/Stage、Visualizers/Shared、Lyrics、UI、Sources 等），不在本轮修复范围。
+
+---
+
+## 10. 模式清扫（round13 push 前静态扫描）
+
+分区：`Folia/Mods/`、`Folia/Sync/`、`Folia/Theme/`、`FoliaTests/` 中模组/同步/主题相关测试。按已知错误模式清单 A–K 逐条 grep 全分区；命中即修，零命中写明「已查无」。行为不变，仅修编译；`Core/` 冻结，未执行 git 操作。
+
+### 10.1 逐模式命中 / 修复清单
+
+| 模式 | 结论 | 明细 |
+| --- | --- | --- |
+| **A** 声明唯一 / `?? throw` / `public open` / `: @MainActor` 继承属性 | 已查无 | 分区无 `open class`/`public open` 重写；无 `?? throw` 写法；无类继承标注 `: @MainActor`；@MainActor 类的属性隔离由类级标注承载。 |
+| **B** 裸正则 `/.../`（含 `/` 用 `#/.../#`） | 已查无 | 分区正则均为 String 模式；`ModRuntimeContext.transformESM` 6 条 ESM→CJS 转换均传 `.regularExpression` 选项，无裸正则字面量。 |
+| **C** 超长 OR 链 / 带类型标注闭包签名加括号 / `reduce(nil)` | 已查无 | 分区无超长 OR 链；闭包签名无需括号；`reduce` 均为初值非可选形式。 |
+| **D** 非可选禁 `!` / `String?` 补 `?? ""` / 需变异 `guard var` | 命中并修 | ① `ThemePaletteTests.swift:18` `colors.first!` → `guard let dominant = colors.first else { XCTFail(); return }`。② `ModManifestValidator.swift:87` 静态正则 `try! NSRegularExpression`（强制解包）→ 移除正则，手写字符集判定 `isValidId(_:)`：首字符字母数字，其余字母数字/`.`/`_`/`-`，与原 `^[a-zA-Z0-9][a-zA-Z0-9._-]*$` 等价；调用点同步替换。③ `FFmpegBridge.swift` 4 处 `streams[i]!`（probe、transcode、openBestDecoder）→ `guard let` 跳过 / 返回 -1。④ `SyncClient.swift:70` `records.map { try? recordToAny($0) }` 元素为可选 → 改 `compactMap { try? recordToAny($0) }`，失败记录丢弃而非编码成 NSNull。 |
+| **E** `z_stream` / `inflateInit2_` 四参 / `compression_decode_buffer` 解包 / Compression 常量合法性 / `CCCryptorCreateWithMode` / `CC_LONG` | 命中并修 | ① `ZipArchive.swift` 原 `compression_decode_buffer(..., COMPRESSION_ZLIB)`：Compression 框架仅 LZ4/LZFSE/LZMA/ZLIB，ZLIB 解码器期望 zlib 包装流（2 字节头），而 ZIP 条目为裸 deflate，口径不成立。改 `import CZlib`：`inflateInit2_($0, -15, zlibVersion(), Int32(MemoryLayout<z_stream>.size))`，与 `SourceCrypto.inflate` 同口径；`Bytef`/`uInt`/`Z_OK`/`Z_STREAM_END` 沿用音源桥。② `ZipTestBuilder.swift` 原 `compression_encode_buffer(..., COMPRESSION_ZLIB)` 与解析器裸 deflate 口径不一致 → 改 `deflateInit2_($0, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY, zlibVersion(), Int32(MemoryLayout<z_stream>.size))` 产裸 deflate，保证 `ModsZipTests` 往返通过。③ `FFmpegBridge.swift` 全部 `avcodec_alloc_context3`/`av_frame_alloc`/`av_packet_alloc` 返回可选指针：分配点补 `guard let`；frame/packet 用可选 `var` + `defer free`，解包后再访问 `pointee`；`avcodec_receive_packet` 以返回值非 0 判定 EAGAIN/EOF。已查无：`CCCryptorCreateWithMode`、`CC_LONG`、LZ4/LZFSE/LZMA 误用；无 `COMPRESSION_DEFLATE`/`DEFLATE_RAW` 常量引用。 |
+| **F** `Hasher.finalize()` / `Swift.min/max` / `CGAffineTransform(scaleX:y:)` | 命中并复核 | `ThemeService.swift:169` 已用 `hasher.finalize()`（round12 修复，本轮复核无 `hashValue` 误用）；分区其余 `min/max` 均 Swift 标准库；无 `CGAffineTransform` 缩放误用。 |
+| **G** 新 API availability 标注 | 已查无 | 分区未使用需 `@available` 标注的新 API。 |
+| **H** `MainActor.run` 闭包补 `try/try await` / `nonisolated` 引 @MainActor 补标注 / JSContext 回调隔离 | 命中并修 | `ModRuntimeContext` 网络/FFmpeg 异步完成回调在 `try await` 之后于非队列线程触碰 JSContext；新增 `hopToQueue(_:)` 跳回模组串行队列，`resolveCall`/`rejectCall` 统一经队列回调；`net.fetch` 与 ffmpeg probe/transcode/extract 三处 resolve 改走 `resolveCall`。定时器块已绑 `self.queue`、帧监听已 `queue.async`，隔离成立。已查无：`MainActor.run` 闭包内缺 `try/try await`；`nonisolated` 方法直引 @MainActor 类型。 |
+| **I** 嵌套类型全限定 / 缺 import / 全局函数遮蔽 / 元组 Equatable / `self.` 解遮蔽 / 参数标签 / 默认参数禁引 internal 静态 | 已查无 | 分区无嵌套类型未全限定；`CZlib`/`CFFmpeg` 条件导入齐备；无全局函数遮蔽；无元组手写 `==` 需求；无参数标签/默认参数遮蔽问题。 |
+| **J** 嵌套括号配平 / `guard !text.isEmpty` | 命中并修 | `ModManifestValidator` 正则移除后调用点同步改 `isValidId(id)`；`ThemeService.swift:72` 冗余 `?? allLyrics`（两侧均非可选，右侧永不使用）删除，空串 `guard` 判定保留。其余 `guard !isEmpty` 齐备。 |
+| **K** 括号配平自查 | 已通过 | 本轮改动 8 文件：`ZipArchive.swift`、`FFmpegBridge.swift`、`ModRuntimeContext.swift`、`ModManifestValidator.swift`、`SyncClient.swift`、`ThemeService.swift`、`ZipTestBuilder.swift`、`ThemePaletteTests.swift`；剥离字符串/注释后 paren/brace/bracket 差值均为 0（脚本 `out/balance.py`、`out/check_paren.py`）。 |
+
+### 10.2 风险与未决
+
+- FFmpeg C API 路径仅在设备 SDK 接入静态库后编译；本机 Windows 无 Swift 编译器，FFI 风险点（宏常量、`AVChannelLayout` 拷贝/释放、编码器 `sample_fmt` 可选指针、packet/frame 分配释放配对）延续 §4.1，待首编确认。
+- `FFmpegBridge.swift` 的 `#if canImport(CFFmpeg)` 双路径静态对齐完成；`#else` AVFoundation 等效实现未改动。
+- 分区外 CI 错误（Visualizers/Stage、Visualizers/Shared、Lyrics、UI、Sources 等）不在本轮范围，未越界修改。
 

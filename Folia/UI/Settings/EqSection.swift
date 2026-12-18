@@ -174,7 +174,7 @@ public struct EqSection: View {
     private func resetActiveSlot() {
         guard let slotIndex = eq.customSlotIndex else { return }
         var next = eq
-        next.gains = AudioPresets.all[.flat]!.gains
+        next.gains = AudioEQ.normalizeGains([])
         next.effects = .neutral
         next.customSlots[slotIndex] = AudioEqualizerCustomSlot(gains: next.gains, effects: next.effects)
         persist(next)

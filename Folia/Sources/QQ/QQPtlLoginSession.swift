@@ -151,10 +151,9 @@ public final class QQPtlLoginSession: QRLoginSession, @unchecked Sendable {
         if let graphCookie = Self.graphCookieHeader() { authReq.setValue(graphCookie, forHTTPHeaderField: "Cookie") }
         authReq.httpBody = Data(formBody.utf8)
 
-        let authorizeData: Data
         let authorizeResp: URLResponse
         do {
-            (authorizeData, authorizeResp) = try await redirectSession.data(for: authReq)
+            (_, authorizeResp) = try await redirectSession.data(for: authReq)
         } catch {
             throw SourceHTTPError.make(error, operation: "QQ authorize")
         }

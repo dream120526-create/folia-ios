@@ -7,9 +7,9 @@ final class LyricServiceTests: XCTestCase {
     func testOffsetClock() {
         let svc = LyricService.shared
         svc.offsetSec = 2
-        XCTAssertEqual(svc.lyricTime(10), 12, accuracy: 0.001)
+        XCTAssertEqual(svc.lyricTime(playbackTime: 10), 12, accuracy: 0.001)
         svc.offsetSec = -1
-        XCTAssertEqual(svc.lyricTime(10), 9, accuracy: 0.001)
+        XCTAssertEqual(svc.lyricTime(playbackTime: 10), 9, accuracy: 0.001)
         svc.offsetSec = 0
     }
 

@@ -194,7 +194,7 @@ extension FFmpegBridge {
         var width = 0
         var height = 0
         for i in 0..<Int(ctx.pointee.nb_streams) {
-            let stream = ctx.pointee.streams[i]!
+            guard let stream = ctx.pointee.streams[i] else { continue }
             let codec = stream.pointee.codecpar
             if codec.pointee.codec_type == AVMEDIA_TYPE_AUDIO { hasAudio = true }
             if codec.pointee.codec_type == AVMEDIA_TYPE_VIDEO {
@@ -233,23 +233,27 @@ extension FFmpegBridge {
             throw FFmpegBridgeError.frameFailed("未找到视频流")
         }
 
-        let rawFrame = av_frame_alloc()
+        var rawFrame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
         defer { av_frame_free(&rawFrame) }
-        let rgbFrame = av_frame_alloc()
+        var rgbFrame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
         defer { av_frame_free(&rgbFrame) }
+        guard let rawFrame, let rgbFrame else {
+            throw FFmpegBridgeError.frameFailed("帧缓冲分配失败")
+        }
 
         var sws: OpaquePointer?
         defer { sws_freeContext(sws) }
 
-        let pkt = av_packet_alloc()
+        var pkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
         defer { av_packet_free(&pkt) }
+        guard pkt != nil else { throw FFmpegBridgeError.frameFailed("包缓冲分配失败") }
 
         let targetPts = Int64(Double(decoder.pointee.time_base.den) * time)
         var found = false
 
         while av_read_frame(input, pkt) >= 0 {
             defer { av_packet_unref(pkt) }
-            guard pkt.pointee.stream_index == streamIndex else { continue }
+            guard let pkt = pkt, pkt.pointee.stream_index == streamIndex else { continue }
             guard avcodec_send_packet(decoder, pkt) == 0 else { continue }
             while avcodec_receive_frame(decoder, rawFrame) == 0 {
                 let pts = rawFrame.pointee.pts == avNoPtsValue ? 0 : rawFrame.pointee.pts
@@ -311,7 +315,7 @@ extension FFmpegBridge {
 
         // 为每个输入流创建输出流与编解码上下文
         for i in 0..<Int(input.pointee.nb_streams) {
-            let inStream = input.pointee.streams[i]!
+            guard let inStream = input.pointee.streams[i] else { continue }
             let type = inStream.pointee.codecpar.pointee.codec_type
             guard type == AVMEDIA_TYPE_VIDEO || type == AVMEDIA_TYPE_AUDIO else { continue }
 
@@ -330,7 +334,9 @@ extension FFmpegBridge {
                 guard let codec = avcodec_find_encoder(AV_CODEC_ID_MPEG4) else {
                     throw FFmpegBridgeError.transcodeFailed("未找到 MPEG4 视频编码器")
                 }
-                let encCtx = avcodec_alloc_context3(codec)
+                guard let encCtx = avcodec_alloc_context3(codec) else {
+                    throw FFmpegBridgeError.transcodeFailed("视频编码上下文分配失败")
+                }
                 encCtx.pointee.width = decCtx.pointee.width
                 encCtx.pointee.height = decCtx.pointee.height
                 encCtx.pointee.pix_fmt = AV_PIX_FMT_YUV420P
@@ -345,7 +351,9 @@ extension FFmpegBridge {
                 guard let codec = avcodec_find_encoder(AV_CODEC_ID_AAC) else {
                     throw FFmpegBridgeError.transcodeFailed("未找到 AAC 音频编码器")
                 }
-                let encCtx = avcodec_alloc_context3(codec)
+                guard let encCtx = avcodec_alloc_context3(codec) else {
+                    throw FFmpegBridgeError.transcodeFailed("音频编码上下文分配失败")
+                }
                 encCtx.pointee.sample_rate = decCtx.pointee.sample_rate
                 encCtx.pointee.sample_fmt = codec.pointee.sample_fmts?.pointee ?? AV_SAMPLE_FMT_FLTP
                 encCtx.pointee.bit_rate = audioBitRate
@@ -381,16 +389,19 @@ extension FFmpegBridge {
             throw FFmpegBridgeError.transcodeFailed("avformat_write_header 失败")
         }
 
-        let pkt = av_packet_alloc()
+        var pkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
         defer { av_packet_free(&pkt) }
-        let inFrame = av_frame_alloc()
+        var inFrame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
         defer { av_frame_free(&inFrame) }
+        guard pkt != nil, inFrame != nil else {
+            throw FFmpegBridgeError.transcodeFailed("缓冲分配失败")
+        }
 
         // 主循环：解复用 → 解码 → 转换 → 编码 → 复用
         while av_read_frame(input, pkt) >= 0 {
             defer { av_packet_unref(pkt) }
-            guard let pair = pairs.first(where: { $0.inputIndex == Int(pkt.pointee.stream_index) }) else { continue }
-            guard let decoder = pair.decoder, let encoder = pair.encoder else { continue }
+            guard let pkt = pkt, let pair = pairs.first(where: { $0.inputIndex == Int(pkt.pointee.stream_index) }) else { continue }
+            guard let inFrame = inFrame, let decoder = pair.decoder, let encoder = pair.encoder else { continue }
 
             guard avcodec_send_packet(decoder, pkt) == 0 else { continue }
             while avcodec_receive_frame(decoder, inFrame) == 0 {
@@ -402,18 +413,19 @@ extension FFmpegBridge {
 
         // 冲刷解码器 / 编码器
         for var pair in pairs {
-            avcodec_send_packet(pair.decoder, nil)
-            while avcodec_receive_frame(pair.decoder, inFrame) == 0 {
-                if let encoder = pair.encoder {
-                    try encodeAndMux(pair: pair, encoder: encoder, inFrame: inFrame,
-                                     output: output, outStreamIndex: pair.outputIndex)
-                }
+            guard let decoder = pair.decoder else { continue }
+            avcodec_send_packet(decoder, nil)
+            while avcodec_receive_frame(decoder, inFrame) == 0 {
+                guard let inFrame = inFrame, let encoder = pair.encoder else { break }
+                try encodeAndMux(pair: pair, encoder: encoder, inFrame: inFrame,
+                                 output: output, outStreamIndex: pair.outputIndex)
                 av_frame_unref(inFrame)
             }
             avcodec_send_frame(pair.encoder, nil)
-            while let encPkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc() {
+            while true {
+                var encPkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
                 let rc = avcodec_receive_packet(pair.encoder, encPkt)
-                if rc != 0 { av_packet_free(&encPkt); break }
+                guard rc == 0, let encPkt else { av_packet_free(&encPkt); break }
                 encPkt.pointee.stream_index = Int32(pair.outputIndex)
                 av_interleaved_write_frame(output, encPkt)
                 av_packet_unref(encPkt)
@@ -438,8 +450,8 @@ extension FFmpegBridge {
         var codec: UnsafePointer<AVCodec>?
         let index = av_find_best_stream(input, type, -1, -1, &codec, 0)
         guard index >= 0, let codec else { return -1 }
-        let stream = input.pointee.streams[Int(index)]!
-        let ctx = avcodec_alloc_context3(codec)
+        guard let stream = input.pointee.streams[Int(index)] else { return -1 }
+        guard let ctx = avcodec_alloc_context3(codec) else { return -1 }
         avcodec_parameters_to_context(ctx, stream.pointee.codecpar)
         guard avcodec_open2(ctx, codec, nil) == 0 else { return -1 }
         decoderCtx = ctx
@@ -457,8 +469,11 @@ extension FFmpegBridge {
         var frameToEncode = inFrame
 
         if pair.streamType == AVMEDIA_TYPE_AUDIO, let swr = pair.swr {
-            let outFrame = av_frame_alloc()
+            var outFrame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
             defer { av_frame_free(&outFrame) }
+            guard let outFrame = outFrame else {
+                throw FFmpegBridgeError.transcodeFailed("音频帧缓冲分配失败")
+            }
             outFrame.pointee.sample_rate = encoder.pointee.sample_rate
             outFrame.pointee.format = encoder.pointee.sample_fmt
             outFrame.pointee.nb_samples = inFrame.pointee.nb_samples
@@ -473,9 +488,10 @@ extension FFmpegBridge {
 
         guard avcodec_send_frame(encoder, frameToEncode) == 0 else { return }
 
-        while let encPkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc() {
+        while true {
+            var encPkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
             let rc = avcodec_receive_packet(encoder, encPkt)
-            if rc != 0 { av_packet_free(&encPkt); break }
+            guard rc == 0, let encPkt else { av_packet_free(&encPkt); break }
             encPkt.pointee.stream_index = Int32(outStreamIndex)
             av_interleaved_write_frame(output, encPkt)
             av_packet_unref(encPkt)
@@ -488,8 +504,10 @@ extension FFmpegBridge {
         guard let codec = avcodec_find_encoder(AV_CODEC_ID_MJPEG) else {
             throw FFmpegBridgeError.frameFailed("未找到 MJPEG 编码器")
         }
-        var ctx: UnsafeMutablePointer<AVCodecContext>? = avcodec_alloc_context3(codec)
-        defer { avcodec_free_context(&ctx) }
+        guard let ctx = avcodec_alloc_context3(codec) else {
+            throw FFmpegBridgeError.frameFailed("MJPEG 编码上下文分配失败")
+        }
+        defer { var c: UnsafeMutablePointer<AVCodecContext>? = ctx; avcodec_free_context(&c) }
         ctx.pointee.width = width
         ctx.pointee.height = height
         ctx.pointee.pix_fmt = AV_PIX_FMT_RGB24
@@ -499,9 +517,9 @@ extension FFmpegBridge {
         guard avcodec_send_frame(ctx, frame) == 0 else {
             throw FFmpegBridgeError.frameFailed("MJPEG 送帧失败")
         }
-        let pkt = av_packet_alloc()
+        var pkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
         defer { av_packet_free(&pkt) }
-        guard avcodec_receive_packet(ctx, pkt) == 0 else {
+        guard avcodec_receive_packet(ctx, pkt) == 0, let pkt = pkt else {
             throw FFmpegBridgeError.frameFailed("MJPEG 编码无输出")
         }
         let bytes = UnsafeBufferPointer(start: pkt.pointee.data, count: Int(pkt.pointee.size))

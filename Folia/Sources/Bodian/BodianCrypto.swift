@@ -10,7 +10,7 @@ enum BodianCrypto {
     static func md5Hex(_ text: String) -> String {
         let data = Data(text.utf8)
         var digest = [UInt8](repeating: 0, count: Int(CC_MD5_DIGEST_LENGTH))
-        data.withUnsafeBytes { CC_MD5($0.baseAddress, data.count, &digest) }
+        _ = data.withUnsafeBytes { CC_MD5($0.baseAddress, CC_LONG(data.count), &digest) }
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 

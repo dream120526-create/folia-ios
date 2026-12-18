@@ -108,9 +108,34 @@ JSON 契约：
 
 - 工具链：Rust 1.100.1 `stable-x86_64-pc-windows-gnu`；gcc 16.2（w64devkit）；cargo 源走 rsproxy sparse 镜像。
 - `cargo check`（host）：**通过**，零错误、零警告。上游依赖（含 vendored sysinfo 0.36.1）在 host target 全部编译完成；补丁在 host 的行为与上游一致。
-- `cargo build --release`（host）：**未完成**。卡在 `vergen-lib` 0.1.6 build-script exe 的启动环节（`os error 32`，安全软件误判隔离，详见 R2）；未产出 host 静态库二进制。host 产物仅作验证用途，不随仓库提交，`target/` 目录不入库。
+- `cargo build --release`（host）：**未完成**。卡在 `vergen-lib` 0.1.6 build-script exe 的启动环节（`os error 32`，安全软件误判隔离，详见 R2）；未产出 host 静态库二进制。host 产物仅作验证用途，不随仓库提交；`target/` 已在仓库 `.gitignore`（第 11 行）内排除。
 - iOS target（`aarch64-apple-ios`）：本机 Windows 无 Apple SDK，未做交叉编译；ring 等 C 依赖的 iOS 构建与链接归 macOS CI。
 - `Cargo.lock`：已生成在 `native/librespot-bridge/` 目录，随 crate 提交以锁版本。
+
+## 6.2 模式清扫记录（全仓同类一次修完）
+
+按「同一错误抽象成模式、全仓同类一次修完」的工作法，对 Rust 分区做了一遍同类排查，结论如下：
+
+- **编译复跑**：`cargo check --locked --manifest-path native/librespot-bridge/Cargo.toml`（host `x86_64-pc-windows-gnu`）**零错误、零警告**；`--locked` 通过，`Cargo.lock` 与 `Cargo.toml` 一致。
+- **C ABI 四签名逐一对齐**（头文件 `include/folia_spotify.h` ↔ `src/lib.rs`）：
+
+  | 函数 | 头文件签名 | Rust 签名 | 一致项 |
+  | --- | --- | --- | --- |
+  | `folia_sp_init` | `int32_t (const char *)` | `extern "C" fn(*const c_char) -> c_int` | 调用约定 / 参数 / 返回 32 位整型一致 |
+  | `folia_sp_resolve` | `char * (const char *, int32_t)` | `extern "C" fn(*const c_char, c_int) -> *mut c_char` | 入参 / 出参 `char*` 一致 |
+  | `folia_sp_free` | `void (char *)` | `extern "C" fn(*mut c_char)` | 一致 |
+  | `folia_sp_shutdown` | `void (void)` | `extern "C" fn()` | 一致 |
+
+  - `c_int` 即 C `int`，在所有目标上为 32 位，与头文件 `int32_t` 兼容；无 `c_int32` 残留误用。
+  - 四入口均为 `#[unsafe(no_mangle)]`（edition 2024 的 unsafe attribute 要求）。
+  - **JSON 契约未变**：成功 `{"url","key","size"}`，失败 `{"error"}`；未增删字段，未改函数签名。
+- **vendor sysinfo 补丁一致性核对**：
+  - `src/unix/apple/process.rs::open_files` 已按补丁拆为 `#[cfg(target_os = "macos")]` 原逻辑 / `#[cfg(not(target_os = "macos"))]` 返回 `None`；`open_files_limit` 未动。
+  - `Cargo.toml` `[patch.crates-io] sysinfo = { path = "../vendor/sysinfo" }` 路径正确；`PATCH.md` 根因、改动、回退与代码一致。
+  - 同类排查：`apple/macos/` 整目录由 `cfg(all(target_os = "macos", ...))` 门控，iOS 不编译；`apple/` 根下 `cpu.rs` / `motherboard.rs` / `system.rs` / `disk.rs` / `network.rs` 等其余文件无第二处未门控的 macOS 专属 `proc_pidinfo` / `PROC_PIDLISTFDS` / `proc_fdinfo` 调用。
+  - vendor 源码为 MIT 公开内容，已剔除 `.cargo_vcs_info.json`；无 `cargo-checksum` 残留。
+- **目录外产物核查**：系统 `Temp`（`AppData\Local\Temp\folia-target`）已清理，工作目录外无本轮脚本/产物；`AppData\Local\folia-major-updater` 为 2026-11-28 旧桌面端安装器缓存，与本桥无关，保留未动。后续临时脚本只写仓库内 `out\`，正式脚本归 `scripts\`。
+- **入库排除**：`out/`、`target/` 均在仓库 `.gitignore` 内；host 构建二进制不提交。
 
 ## 7. 风险与回退（如实声明）
 

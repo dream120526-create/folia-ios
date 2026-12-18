@@ -226,8 +226,10 @@ final class BodianAPI {
         case "lossless": format = ["format": "flac", "br": "2000kflac"]
         default: format = ["format": "mp3", "br": "128kmp3"]
         }
+        let formatCode = format["format"] ?? "mp3"
+        let formatBitrate = format["br"] ?? "128kmp3"
         let audioBody: [String: Any] = ["devId": deviceId, "musicId": Int(id) ?? 0,
-                                        "format": format["format"]!, "br": format["br"]!, "freeSign": freeSign]
+                                        "format": formatCode, "br": formatBitrate, "freeSign": freeSign]
         let audio = try await call(path: "/api/play/music/v2/audioUrl",
                                    params: ["musicId": id].merging(format, uniquingKeysWith: { $1 }),
                                    body: audioBody, signed: true)

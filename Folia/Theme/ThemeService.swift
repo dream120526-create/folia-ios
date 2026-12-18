@@ -69,7 +69,7 @@ final class ThemeService: ThemeProviding {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isPureMusic = song.pureMusic ?? false
         let songTitle = song.title.trimmingCharacters(in: .whitespaces)
-        let promptText = (isPureMusic ? songTitle : allLyrics) ?? allLyrics
+        let promptText = isPureMusic ? songTitle : allLyrics
         guard !promptText.isEmpty else { return nil }
         // 服务端 generate-theme.ts:85 截断 2000 字符；客户端对齐同一上限。
         let snippet = String(promptText.prefix(2000))

@@ -100,7 +100,7 @@ public final class PendoloStageView: UIView {
 
     deinit { displayLink?.invalidate() }
 
-    override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         layoutDial()
     }
@@ -200,11 +200,13 @@ public final class PendoloStageView: UIView {
         let iconName = input.theme.lyricsIcons?.first
         let icon = StageLucideResolver.resolve(name: iconName)
         let iconSide = br * 1.2
-        balanceIconLayer?.isHidden = tuning.showGearDecor == .none
-        balanceIconLayer?.frame = CGRect(x: bx - iconSide / 2, y: by - iconSide / 2,
-                                         width: iconSide, height: iconSide)
-        balanceIconLayer?.path = StageLucideResolver.cgPath(icon, in: balanceIconLayer!.bounds)
-        balanceIconLayer?.strokeColor = Color(css: input.theme.primaryColor).uiColor.cgColor
+        if let balanceIconLayer {
+            balanceIconLayer.isHidden = tuning.showGearDecor == .none
+            balanceIconLayer.frame = CGRect(x: bx - iconSide / 2, y: by - iconSide / 2,
+                                             width: iconSide, height: iconSide)
+            balanceIconLayer.path = StageLucideResolver.cgPath(icon, in: balanceIconLayer.bounds)
+            balanceIconLayer.strokeColor = Color(css: input.theme.primaryColor).uiColor.cgColor
+        }
     }
 
     private func rebuildGears(tuning: PendoloTuning, result: PendoloClockworkMotionStepResult,

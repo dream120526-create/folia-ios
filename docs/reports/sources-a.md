@@ -222,6 +222,35 @@
 - **测试压缩辅助同步修正**：`SourcesACryptoTests.compressRawDeflate` 的 `deflateInit2_`/`deflate`/`deflateEnd` 同样改为 `withUnsafeMutablePointer` 形态，补齐 version/stream_size 实参；黄金向量与 KRC 往返口径不变。
 - 本轮未改 `project.yml`（CZlib 链接产物 `shim.c` 由主控补齐）；加解密语义不变。
 
+### 4.15 模式清扫记录（CI round13 并入；分区 Local/Navidrome/Kugou/QQ/Shared/CZlib + SourcesA 测试）
+
+清扫方式：逐条 grep 全部范围内文件，命中即修，零命中在下表注明。
+
+| 模式 | 命中 / 处理 |
+| --- | --- |
+| A. `>>>` 声明唯一（Operators.swift，禁重复）；`?? throw`；`public open`；`: @MainActor` 继承写法 | 已查：`infix operator >>> / >>>=` 仅 `Shared/Operators.swift` 各一条，无重复声明；无 `?? throw`、无 `open class/func`；`@MainActor` 仅 `LocalLibraryStore` 类标注与 `NavidromeClient.storedConfig` 计算属性标注，写法正确，零错。 |
+| B. 裸正则含 `/` 用 `#/.../#`；`split(separator:)` | 已查：正则均为 `#"..."#` / `#/.../#` 字面量（KugouModels 标题拆分、QQModels songid 正则、QQPtlLoginSession code 正则、LocalMetadataReader 艺人分隔 split）；无斜杠字面量正则。 |
+| C. 超长 OR 链拆显式 `UInt32` 子表达式；闭包签名加括号标注；`reduce(nil)`；复杂闭包显式标注 | 已查：DES 轮函数 t1/t2/o 链已在 round7 拆为带 `UInt32` 标注子表达式；范围内无 `reduce(nil)`；未标注闭包均由集合元素类型推断成立。 |
+| D. 非可选禁 `!`；`String?` 补 `?? ""`；`guard var`；`flatMap` 层级 | 已查：`!` 强解包逐处核对均落在可选类型上——`asciiValue!`（nibble 分支保证 ASCII）、`randomElement()!`（非空池）、`URL(string:)!`（Navidrome 直链常量、QQ ptlogin 主机常量）、`durationMs!`/`song!`（测试内可选解包）；非可选上的多余 `!` 已在 round12 清除。`candidates!` 一处可选交集改写为 `if let existing` 分支，去掉强解包。`flatMap` 仅 SBOX 扁平化与可选 `URL.init(string:)` 映射，层级正确。 |
+| E. `z_stream` 经 `withUnsafeMutablePointer(to:)`；`inflateInit2_/deflateInit2_` 四参齐全；vDSP/CCCryptor/CC_LONG/CCPadding/Compression 常量 | 已查：SourceCrypto 解压与测试压缩辅助的 `init2_`/`inflate`/`deflate`/`end` 全部经 `withUnsafeMutablePointer(to: &stream)`；`init2_` 版本串 `zlibVersion()`、`stream_size` `Int32(MemoryLayout<z_stream>.size)` 实参齐全。范围内无 vDSP、无 CCCryptor/CCCryptorCreateWithMode；无 Compression 框架导入与 DEFLATE/_RAW 常量残留；MD5/SHA256 走 CommonCrypto，`CC_LONG(data.count)` 口径不变。 |
+| F. AV/UI 枚举与绘制 API 误用 | 已查：范围内无 `MPSeekCommandEventType`、`.segmented`、`GeneralCategory`、NSShadow、CGAffineTransform 等 UI/枚举项；零命中。 |
+| G. iOS26 修饰符；availability；`AudioSource.availability` 必须实现 | 已查：四个音源（Local/Navidrome/Kugou/QQ）均实现 `availability` 属性；无 iOS26 专属修饰符误用；无新增未标 availability 的新 API。 |
+| H. MainActor.run 内 try/await；nonisolated 标注；静态 availability | 已查：范围内无 `MainActor.run` 闭包；`@MainActor` 标注与协议方法签名一致；零命中。 |
+| I. 嵌套类型全限定；缺 import；全局遮蔽；元组 Equatable；`self.` 解遮蔽；override public；参数标签；默认参数禁引 internal 静态 | 已查：默认参数引用的静态成员仅 `QQClient.liteComm`（round12 已改 public），其余默认值为 `nil`/`[:]`/`true` 字面量或 init 调用；无 `override public`；无缺失 import；测试对内部方法的调用标签与签名一致。 |
+| J. `desSBOXFlat` 扁平索引；JSON 配平；`guard !text.isEmpty` | 已查：SBOX 扁平索引 `desSBOXFlat[i][desSboxBit(x)]` 对齐上游；全部范围内文件括号/花括号/方括号配平自查通过；空串守卫在归一化取值与登录会话处齐备。 |
+| K. 括号配平自查 | 26 个范围内 Swift 文件全部平衡（花括号/圆括号/方括号两两相等）；详见本轮清扫脚本输出。 |
+
+**round13 并入修复**：`SourceCrypto.inflate` 与 `SourcesACryptoTests.compressRawDeflate` 的 `withUnsafeBytes` 闭包补显式返回标注 `{ srcRaw -> Data? in }`，消除「`nil` 与闭包结果类型 `Data` 不兼容」的类型推断错误；闭包内 `nil` 分支语义不变（解压失败返回 nil）。
+
+**本轮顺带清理的同分区告警**：
+- `QQPtlLoginSession.exchangeCredential`：`authorizeData` 绑定后未读取，改为 `(_, authorizeResp)` 解包，消除未使用告警；行为不变。
+- `QQSource.extractSongs`：去掉对已是 `[Any]` 的 `SourceJSON.array(...)` 的冗余 `as? [Any]` 条件转换。
+- `QQModels.pick` / `KugouModels.valueOf`：去掉对非可选 `Any` 的 `!= nil` 恒真比较。
+
+**保留的告警（未在本轮改动）**：
+- `SourceCrypto` 的 `CC_MD5` 在 iOS 13 起标记 deprecated；MD5 仅用于签名/歌词解密对齐上游，不承担新安全职责，保留 CommonCrypto 实现。
+- `QQSource`（及同分区私有缓存锁）在 async 上下文中使用 `NSLock`，Swift 6 模式下会升级为错误；当前构建模式 `SWIFT_STRICT_CONCURRENCY=minimal`，未更换锁策略以避免行为偏差，留待并发改造轮处理。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。

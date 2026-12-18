@@ -21,7 +21,7 @@ enum SpotifyNormalize {
     static func pictureOf(_ sources: Any?) -> String? {
         let rows = SpotifyJSON.array(sources)
         guard !rows.isEmpty else { return nil }
-        let largest = rows.reduce(rows[0]) { best, source in
+        let largest = rows.reduce(rows[0]) { (best: Any, source: Any) in
             let w = SpotifyJSON.int(SpotifyJSON.object(source)["width"]) ?? 0
             let bw = SpotifyJSON.int(SpotifyJSON.object(best)["width"]) ?? 0
             return w > bw ? source : best
@@ -65,7 +65,7 @@ enum SpotifyNormalize {
         let albumId = spotifyId(uri: albumUri, kind: "album")
         let albumName = SpotifyJSON.string(albumNode["name"])
         let albumCover = pictureOf(SpotifyJSON.object(albumNode["coverArt"])["sources"])
-        var album = AlbumRef(id: albumId ?? "", name: albumName, coverUrl: albumCover)
+        let album = AlbumRef(id: albumId ?? "", name: albumName, coverUrl: albumCover)
 
         let durationMs = SpotifyJSON.int(SpotifyJSON.object(obj["duration"])["totalMilliseconds"])
             ?? SpotifyJSON.int(SpotifyJSON.object(obj["trackDuration"])["totalMilliseconds"]) ?? 0

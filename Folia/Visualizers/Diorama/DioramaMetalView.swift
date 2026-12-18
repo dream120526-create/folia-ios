@@ -5,6 +5,7 @@ import Metal
 import MetalKit
 import Combine
 import simd
+import QuartzCore
 
 // MARK: - 镜台 MetalKit 渲染视图（点精灵编队 + 微尘 + 节拍涟漪）
 

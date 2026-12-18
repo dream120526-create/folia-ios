@@ -164,7 +164,11 @@ final class LocalIndexStore: @unchecked Sendable {
                     hit.insert(String(cString: id))
                 }
             }
-            candidates = candidates == nil ? hit : candidates!.intersection(hit)
+            if let existing = candidates {
+                candidates = existing.intersection(hit)
+            } else {
+                candidates = hit
+            }
             if candidates?.isEmpty == true { return [] }
         }
         guard let ids = candidates else { return [] }

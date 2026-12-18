@@ -281,7 +281,8 @@ public final class QQAudioSource: AudioSource, @unchecked Sendable {
     private static func extractSongs(_ data: [String: Any]) -> [Song] {
         let keys = ["songlist", "song_list", "songList", "songs", "item_song", "list"]
         for key in keys {
-            if let arr = SourceJSON.array(data[key]) as? [Any] {
+            let arr = SourceJSON.array(data[key])
+            if !arr.isEmpty {
                 return arr.compactMap { QQModels.mapSong($0) }
             }
         }

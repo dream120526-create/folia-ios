@@ -208,14 +208,16 @@ private final class SVGPathParser {
             case "Q", "q":
                 let cx = nextNumber(&i), cy = nextNumber(&i)
                 let x = nextNumber(&i), y = nextNumber(&i)
+                let quad: CGPoint
                 if command == "q" {
-                    prevQuad = CGPoint(x: current.x + cx, y: current.y + cy)
+                    quad = CGPoint(x: current.x + cx, y: current.y + cy)
                     current = CGPoint(x: current.x + x, y: current.y + y)
                 } else {
-                    prevQuad = CGPoint(x: cx, y: cy)
+                    quad = CGPoint(x: cx, y: cy)
                     current = CGPoint(x: x, y: y)
                 }
-                path.addQuadCurve(to: current, control: prevQuad!)
+                prevQuad = quad
+                path.addQuadCurve(to: current, control: quad)
                 prevCubic = nil
             case "A", "a":
                 let rx = nextNumber(&i), ry = nextNumber(&i)

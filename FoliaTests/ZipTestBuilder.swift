@@ -1,5 +1,5 @@
 import Foundation
-import Compression
+import CZlib
 
 // 测试用 ZIP 构造器（stored / deflate 两种方法，CRC 置 0——解析器不校验 CRC）
 
@@ -12,17 +12,37 @@ enum ZipTestBuilder {
               UInt8((v >> 16) & 0xff), UInt8((v >> 24) & 0xff)])
     }
 
+    // 裸 deflate（windowBits=-15），与 ZipArchive 解析器 inflate 同口径往返。
     static func deflate(_ data: Data) -> Data {
-        var dst = Data(count: data.count * 2 + 64)
-        let n = dst.withUnsafeMutableBytes { dstBuf in
-            data.withUnsafeBytes { srcBuf in
-                compression_encode_buffer(
-                    dstBuf.baseAddress, dst.count,
-                    srcBuf.baseAddress, data.count,
-                    nil, COMPRESSION_ZLIB)
-            }
+        var stream = z_stream()
+        stream.zalloc = nil
+        stream.zfree = nil
+        stream.opaque = nil
+        let initErr = withUnsafeMutablePointer(to: &stream) {
+            deflateInit2_($0, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY,
+                          zlibVersion(), Int32(MemoryLayout<z_stream>.size))
         }
-        return dst.prefix(n)
+        guard initErr == Z_OK else { return Data() }
+        defer { _ = withUnsafeMutablePointer(to: &stream) { deflateEnd($0) } }
+
+        let src = [UInt8](data)
+        var dst = [UInt8](repeating: 0, count: data.count * 2 + 64)
+        var out = Data()
+        src.withUnsafeBytes { srcRaw in
+            guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: Bytef.self) else { return }
+            stream.next_in = UnsafeMutablePointer<Bytef>(mutating: srcBase)
+            stream.avail_in = uInt(src.count)
+            repeat {
+                guard let outBase = dst.withUnsafeBytes({ $0.baseAddress }) else { return }
+                stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
+                stream.avail_out = uInt(dst.count)
+                let status = withUnsafeMutablePointer(to: &stream) { deflate($0, Z_FINISH) }
+                let produced = dst.count - Int(stream.avail_out)
+                if produced > 0 { out.append(contentsOf: dst[0..<produced]) }
+                if status == Z_STREAM_END || status != Z_OK { break }
+            } while true
+        }
+        return out
     }
 
     static func makeZip(entries: [(name: String, data: Data, method: UInt16)]) -> Data {

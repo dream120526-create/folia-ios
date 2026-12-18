@@ -101,7 +101,7 @@ private final class TtmlDelegate: NSObject, XMLParserDelegate {
             lineStack.append(draft)
             return
         }
-        if name == "span", var line = lineStack.last {
+        if name == "span", let line = lineStack.last {
             var syl = SyllableDraft()
             syl.start = parseTime(attr(attributeDict, "begin") ?? attr(attributeDict, "start"))
             syl.end = parseTime(attr(attributeDict, "end") ?? attr(attributeDict, "dur"))

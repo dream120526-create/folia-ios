@@ -13,7 +13,7 @@ enum SpotifyPKCE {
     static func challenge(verifier: String) -> String {
         let data = Data(verifier.utf8)
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        data.withUnsafeBytes { CC_SHA256($0.baseAddress, CC_LONG(data.count), &digest) }
+        _ = data.withUnsafeBytes { CC_SHA256($0.baseAddress, CC_LONG(data.count), &digest) }
         return base64url(Data(digest))
     }
 

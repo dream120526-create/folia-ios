@@ -292,3 +292,44 @@
 - 全分区复查无其它 `reduce(nil)` 未标注闭包、无其它 `Any` 直下标；PKCE 仅 SHA256 长度一处需要 `CC_LONG`（`SecRandomCopyBytes` 计数为 Int，与 Netease/Bodian 一致，未改）。
 - 测试侧未引用 `nonePadding`/`CCPadding`/创建调用；未改 `Folia/Core/`；未执行 git；未触碰 `native/librespot-bridge/`。
 - 本机仍无 Swift 工具链，修复待下一次 CI macOS runner 编译确认；`ccNoPadding`、`kCCModeCTR` 等符号以 CommonCrypto 头文件为准，若 CI 报符号未导出再按编译错误微调。
+
+### 6.5 模式清扫（push 前静态自查，分区全量）
+
+> 范围：`Folia/Sources/{Netease,Bodian,YTM,Spotify,AppleMusic}/` 与 `FoliaTests/` 音源 B 相关测试。按 round1–12 错误模式清单 A–K 逐条 grep 全量核对，同类一次修完；行为/协议/解密语义不变，Core 冻结只读，未执行 git。
+
+**命中并修复**
+
+| 模式 | 文件:位置 | 处理 |
+| --- | --- | --- |
+| D 强解包 | `SpotifyAudio.swift:261` | `request.url!` 改为 `guard let url = request.url else { throw SourceError(.invalidResponse, "Spotify 音频地址无效") }`，后续用 `url`。 |
+| D 强解包 | `SpotifySource.swift:268` | `try! NSRegularExpression` 改为 `guard let dailyMixPattern = try? … else { return [] }`。 |
+| D 强解包 | `SpotifyConstants.swift:99` | `try! trackIDRegex` 降为 `private static let … = try?`；`isTrackID` 内 `guard let regex` 失败返回 false；对外静态成员已无其它引用。 |
+| D 强解包 | `NeteaseCrypto.swift:71` | `alphabet.randomElement()!` 兜底 `?? "a"`。 |
+| D 强解包 | `BodianAPI.swift:230` | `format["format"]!`/`format["br"]!` 改局部常量 `format["format"] ?? "mp3"`、`format["br"] ?? "128kmp3"`（字典由 switch 构造，键恒在，仅去 `!`）。 |
+| D 强解包（测试） | `SourcesBCryptoTests.swift:78-79` | `decoded!` 改为 `guard let decoded` 后 `XCTFail` 兜底。 |
+| D 强解包（测试） | `SourcesBRequestTests.swift:48` | `formats.first!` 改为 `guard let first` 后断言。 |
+| D 强解包（测试） | `SourcesBRequestTests.swift:58` | `url!` 改为 `guard let url` 后 `XCTFail` 兜底。 |
+| E 类型转换 | `NeteaseCrypto.swift:26`、`BodianCrypto.swift:13` | `CC_MD5` 长度参数 `data.count` 显式 `CC_LONG(data.count)`。 |
+| E 未用返回值 | `NeteaseCrypto.swift:26`、`BodianCrypto.swift:13`、`SpotifyPKCE.swift:16` | 三处 `withUnsafeBytes { CC_… }` 补 `_ =`，消除结果未用告警。 |
+| C 闭包签名 | `SpotifyNormalize.swift:24` | `reduce(rows[0])` 闭包显式标注 `(best: Any, source: Any)`。 |
+| C var 未改写 | `SpotifyNormalize.swift:68`、`SpotifyClient.swift:104`、`YTMParse.swift:58` | 未被改写的 `var album`/`var renewed`/`var data` 改为 `let`。 |
+| C 冗余 cast | `SpotifyClient.swift:170` | `data.values.compactMap { $0 as? Any }` 简化为 `Array(data.values)`。 |
+| C 类型对齐 | `SpotifySource.swift:133` | `rows: [Any]` 改为 `[Any?]`，与 `map` 产出的可选值类型一致；`compactMap(playlistOf)` 签名不变。 |
+| H 隔离标注 | `SpotifyAudio.swift:194` | `classifyBridgeError` 同为无状态静态辅助，补 `nonisolated static`，与 `available()`/`unavailableError()` 口径一致。 |
+
+**已查无（零命中）**
+
+- **A 运算符/声明**：`>>>` 与 `>>>=` 声明在只读的 `Shared/Operators.swift`；分区内无 `?? throw`、无 `public open`、无 `: @MainActor` 继承误用。
+- **B 正则/分隔**：分区内正则均为 `NSRegularExpression` 字符串字面量，不含裸 `/`；`split` 全部为 `separator:` 形式，无 `separator: "..."` 之外的重载。
+- **F 平台 API**：无 `AVLinearPCMIsNonInterleaved`、`MPSeekCommandEventType`、`.segmented`、`GeneralCategory`、`Properties.`、`NSShadow`、`CGAffineTransform`、`Hasher`、`Swift.min/max` 用法。
+- **G availability 口径**：五音源已核对——Netease `account != nil`、Bodian `user != nil`、YTM cookie 非空 → `.ready`，否则 `.needsConfiguration`；Spotify/AppleMusic 按会话/通道判定，与 §2 矩阵一致。
+- **I 类型/标签**：`YTMParse.YTMFormat` 全限定；无缺 `import SwiftUI/QuartzCore`；参数标签、`IndexSet.first`、默认参数引用无问题。
+- **H 并发隔离**：`available()`/`unavailableError()` 为 nonisolated static；`prepare/resolve/release` 调用点均已 `await`；`AppleMusicCompanionDriver` 整体 `@MainActor`；无 `MainActor.run` 闭包内漏 `try`/`await`。
+- **WKWebView/evaluateJavaScript**：companion 驱动走 `callAsyncJavaScript(_:arguments:in:contentWorld:)`，注入参数为 JSON 值；回调在 MainActor 隔离类内，未发现隔离缺口。
+- **J/K 括号配平**：27 个源/测试文件经 `out/balance.py` 自查，paren/brace/bracket 差值全为 0。`SourcesBRequestTests.swift` 报 bracket=-1 为测试 JSON 字面量脚本误报（逐行深度复核配平，未改动该段）。
+
+**自查与边界**
+
+- 本轮未改 `Folia/Core/`；未触碰 `native/librespot-bridge/`、`Vendor/SpotifyBridge/`；未执行 git 操作；临时脚本仅写 `out/`。
+- 日志中分区外既有错误（`Shared/SourceCrypto.swift` 操作符/压缩/指针、`Playback/SpotifyResourceLoaderDelegate.swift` 可抛函数未标 `try`）按范围约束未动。
+- 本机仍无 Swift 工具链，本轮清扫改动待下一次 CI macOS runner 编译确认；CommonCrypto/WebKit 符号以编译期头文件为准，若 CI 报差异再按编译错误微调。

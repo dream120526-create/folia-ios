@@ -144,8 +144,12 @@ private func dioramaShotWeights(lineIndex: Int, lines: [LyricLine], subMode: Str
     let prev = lineIndex > 0 ? lines[lineIndex - 1] : nil
     let wordCount = line?.words.count ?? 0
     let isChorus = (line?.isChorus ?? false) || chorusMatch(line?.songPart)
-    let sectionStart = line != nil && prev != nil
-        && (line!.blockIndex != prev!.blockIndex || line!.songPart != prev!.songPart)
+    let sectionStart: Bool
+    if let line, let prev {
+        sectionStart = line.blockIndex != prev.blockIndex || line.songPart != prev.songPart
+    } else {
+        sectionStart = false
+    }
     let profile = noteProfile(line)
     let hasLongNote = profile.maxNote >= 1.3
     let staccato = profile.count >= 4 && profile.avgNote > 0 && profile.avgNote <= 0.34

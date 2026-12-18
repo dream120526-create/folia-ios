@@ -67,7 +67,7 @@ final class SyncClient {
 
     /// POST /themes/put
     func putThemes(_ records: [SyncedThemeRecord]) async throws {
-        let body: [String: Any] = ["themes": records.map { try? recordToAny($0) }]
+        let body: [String: Any] = ["themes": records.compactMap { try? recordToAny($0) }]
         _ = try await sendDict("POST", "/themes/put", body: body)
     }
 

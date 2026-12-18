@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import Combine
+import QuartzCore
 
 // MARK: - 舞台宿主：背景层 → 视频背景层 → 歌词动画渲染器 → 软焦点转场
 

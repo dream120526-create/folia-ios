@@ -10,7 +10,7 @@ enum QQModels {
     static func pick(_ raw: Any?, _ keys: String...) -> Any? {
         let d = SourceJSON.dict(raw)
         for key in keys {
-            if let v = d[key], v != nil {
+            if let v = d[key] {
                 if let s = v as? String, s.isEmpty { continue }
                 return v
             }

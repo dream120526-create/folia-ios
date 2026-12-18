@@ -191,7 +191,7 @@ final class SpotifyAudioResolver {
     }
 
     /// 桥答复的不可播/不可用分类（对齐上游 audio.cjs locate 失败语义）。
-    static func classifyBridgeError(_ message: String) -> SourceError {
+    nonisolated static func classifyBridgeError(_ message: String) -> SourceError {
         let lower = message.lowercased()
         let notPlayable = [
             "track is unavailable", "no audio files available", "failed to load audio item",
@@ -258,7 +258,11 @@ enum SpotifyAudioLoader {
     }
 
     private static func awaitSession(_ request: URLRequest) async throws -> HTTPResponse {
-        try await session.request(request.httpMethod ?? "GET", request.url!.absoluteString, headers: request.allHTTPHeaderFields ?? [:], body: request.httpBody)
+        guard let url = request.url else {
+            throw SourceError(.invalidResponse, "Spotify 音频地址无效")
+        }
+        return try await session.request(request.httpMethod ?? "GET", url.absoluteString,
+                                         headers: request.allHTTPHeaderFields ?? [:], body: request.httpBody)
     }
 }
 

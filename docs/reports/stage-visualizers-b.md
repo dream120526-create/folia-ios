@@ -319,3 +319,53 @@
 - 自查：三个改动文件括号/花括号/方括号配平；日志中 Partita/Diorama/Pendolo 分区无 error。
 - 范围外：Theme/Lyrics/UI/Shared/Sources 分区报错属其他子任务，本轮未触碰。
 - 遗留：本机仍无法编译，上述五处待下一轮 CI 全量编译复核。
+
+---
+
+## 9. 模式清扫（push 前静态排查，round13 并行）
+
+范围：`Folia/Visualizers/{Partita,Diorama,Pendolo,Stage}/` 与 `FoliaTests/` 舞台/动画 B 相关测试。按已知错误模式清单逐条 grep 全部分区文件；动效参数、编队规格、擒纵齿数（24 齿/15 秒轮）、刚度/阻尼等行为 100% 未动；Core 冻结未触碰；未做 git 操作；脚本仅写 `out\`。
+
+### 9.1 命中并修复（11 处）
+
+| # | 文件:行 | 模式 | 问题 | 修复（行为不变） |
+| --- | --- | --- | --- | --- |
+| 1 | `Pendolo/PendoloView.swift:103` | I override 可见性 | `public final class PendoloStageView` 内 `override func layoutSubviews()` 为 internal，访问级小于封闭类型（round5 同类错误） | 改为 `public override func layoutSubviews()`，与类访问级一致 |
+| 2 | `Pendolo/PendoloView.swift:203-209` | D 强制解包 | 摆轮图标块 `balanceIconLayer!.bounds` 对可选层强制解包 | 包入 `if let balanceIconLayer`，沿用原隐藏/帧/路径/描边流程 |
+| 3 | `Partita/PartitaRenderer.swift:167-172` | D 强制解包 | `currentLayout()` 复用 `provider!` 取主题与当前行 | 改为 `guard let resolved = provider, let activeLine = activeLine(from: resolved.currentInput)`，缺省回退 `.empty` |
+| 4 | `Diorama/DioramaFormation.swift:147-152` | D 强制解包 | `sectionStart` 分支内 `line!` / `prev!` 取行与上一行 | 改为 `if let line, let prev { ... } else { sectionStart = false }`，段落起始判定语义不变 |
+| 5 | `Stage/StageStyleTransition.swift:74-79` | D 强制解包 | 在屏层分支内 `onScreen!` 强制解包 | 改为 `if let onScreen, onScreen.value == value`，返回层组合不变 |
+| 6 | `Diorama/DioramaParticleModel.swift:1-3` | I 缺框架引入 | 文件仅 Foundation+simd，却使用 SwiftUI `Color(css:)` / `colorToSIMD(_:)` | 顶部补 `import SwiftUI`；未新增类型或 helper |
+| 7 | `Stage/StageHostView.swift:1-5` | I 缺框架引入 | 使用 `CADisplayLink` / `CACurrentMediaTime`，未引入 QuartzCore（round5 同类错误漏网点） | 顶部补 `import QuartzCore` |
+| 8 | `Stage/StageBackgroundView.swift:1-6` | I 缺框架引入 | 使用 `CALayer` / `CAShapeLayer`，未显式引入 QuartzCore | 顶部补 `import QuartzCore`（SwiftUI 已有，未重复） |
+| 9 | `Diorama/DioramaMetalView.swift:1-8` | I 缺框架引入 | 使用 `CACurrentMediaTime()`，未引入 QuartzCore | 顶部补 `import QuartzCore` |
+| 10 | `Stage/StageLucideIcons.swift:208-219` | D 强制解包 | Q/q 分支 `path.addQuadCurve(... control: prevQuad!)`，刚赋值的可选层强制解包 | 改局部常量 `let quad: CGPoint`，`prevQuad = quad`，控制点取值不变 |
+| 11 | `Pendolo/PendoloTuning.swift:88-94` | D 强制解包 | 解码装饰枚举 `gearRaw!` 与 `PendoloGearDecor(rawValue:...)!` 双重强制解包 | `if let gearRaw, let resolved = PendoloGearDecor(rawValue: gearRaw) { gear = resolved } else { gear = base.showGearDecor }`，非法值回退默认不变 |
+
+### 9.2 零命中 / 已核对安全（逐模式）
+
+- **F · CGAffineTransform 标签**：分区内 `scaleY:` 作为参数标签 **0 命中**；全部变换均为 `CGAffineTransform(scaleX:y:)` / `translationX:y:` / `rotationAngle:` / `scaledBy(x:y:)`，无 `scaleY` 错误标签。
+- **F · String.uiColor**：`String` 调 `.uiColor` **0 命中**；现存 `.uiColor` 接收方全部是 SwiftUI `Color`（`Stage/StageColor.swift:8` `UIColor(self)`）。String→UIColor 统一走 `Shared/SharedMath.swift:155` `UIColor(css:)`（hex/rgb/rgba，兜底白），未新造重复 helper。
+- **F · 废弃/错误 API**：`Hasher.finalize()`、`shadowBlurRadius`、`setShadow(offset:blur:color:)`、`setStrokeColor(cgColor)`、`GeneralCategory .spacingMark`、`.segmented`、`AVLinearPCMIsNonInterleaved` 在本分区 **0 命中**（这些集中在 Shared/WordPainter 等其他分区，未触碰）。
+- **I · 元组 Equatable**：唯一带标签元组存储属性的类型是 `Stage/StageLucideIcons.swift` `StageLucideIcon.circles`，round6 已手写 `static func ==` 逐字段/逐圆比较；其余 Equatable 结构体/枚举字段均为 scalar/Bool/Enum/String/`SIMD3<Float>`，合成一致性有效。
+- **I · StageShownLayer 构造参数**：全部构造点（68、76、77、81、87 行）均已带 `comesIn:`，与 `init(key:value:leaving:comesIn:waits:)` 签名对齐；无缺参调用。
+- **I · override 可见性**：`StageBackgroundView` / `StageVideoLayerView` 已是 `public override`；`PendoloView` 本轮补齐；`PartitaRenderer` 内两处 override（`PartitaStageView` / `PartitaChunkView`）所属类为 `private final class`，内部成员默认 private，不构成“override 访问级小于封闭类型”错误，保留。
+- **G · availability**：`preferredFramesPerSecond`（iOS 9+）与 `UIScreen.main.maximumFramesPerSecond`（iOS 16.0）对照 `project.yml` 部署目标 iOS 16.0，门禁满足；`isStale`（16.2）、`activityBackgroundTint`（iOS26 View 修饰符）在本分区 **0 命中**。
+- **B · 正则字面量**：`PartitaLayout.swift` 正则均用 `#"..."#` 字符串字面量；分区内无裸 `/.../` 正则。
+- **C · 闭包 / reduce**：分区内 `reduce` 种子均显式写出（`0` / `0.0` / `CGFloat(0)`），无 `reduce(nil)`；无超长 OR 链与缺类型标注闭包。
+- **E · C 互操作指针**：仅 `DioramaMetalView.swift:98` `vertices.withUnsafeBytes { raw in ... }`，`raw.baseAddress` / `raw.count` 形态正确；分区内无 `Unsafe` 手工指针 / `OpaquePointer` 混用。
+- **H · 并发隔离**：`MainActor.run` 闭包内补 `try/try await`、`nonisolated` 引 `@MainActor` 补标注——本分区 **0 命中**。
+- **J · 空值守卫**：文本/顶点/行集合入口均有 `guard !xxx.isEmpty` 或 `guard !vertices.isEmpty` 空值守卫；`String?` 拼接处已用 `?? ""` 或等值兜底。
+- **K · 括号配平**：本轮改动文件逐文件计数 `()` / `{}` / `[]` 配平；`DioramaMoteField.swift` 注释内 `[0,1)` 造成的统计偏差已核对为注释文本，代码结构平衡。
+
+### 9.3 保留项（非本轮修复，记录备查）
+
+- `DioramaFormation.swift:157-160,196-200,206`：编队权重表 `w[.orbit]! += ...` 等字典下标 `!`——键全部在字面量初始化、覆盖 13 个 `DioramaShot` 枚举值，属不变量安全的强制下标；CI 未报错，本轮保留，未改动权重数值。
+- `StageVideoLayerView.swift:69-70`：`asset.tracks(withMediaType:)` / `track.naturalSize` 为废弃 API（仅警告，非 error）；现代 `loadTracks` 为异步接口，改造会改变加载流程，本轮按“行为不变”保留。
+- `DioramaMetalView.swift` Metal 管线（顶点描述符 / 点精灵尺寸 / 混合状态 / `makeDefaultLibrary()` 空安全）本机 Windows 无法编译，待真机/Xcode 首构建复核。
+
+### 9.4 自查
+
+- 改动文件：`Pendolo/PendoloView.swift`、`Partita/PartitaRenderer.swift`、`Diorama/DioramaFormation.swift`、`Stage/StageStyleTransition.swift`、`Diorama/DioramaParticleModel.swift`、`Stage/StageHostView.swift`、`Stage/StageBackgroundView.swift`、`Diorama/DioramaMetalView.swift`、`Stage/StageLucideIcons.swift`、`Pendolo/PendoloTuning.swift`；未越界改其他目录。
+- 测试目录 8 个 Stage 测试文件复核：除 `StageLucideIconTests` 已引 `CoreGraphics` 外，其余仅 `XCTest` + `@testable import Folia`，未使用 Color/UIKit 类型，无缺框架引入。
+- 本机仍无法编译运行；本轮清扫结果随 round13 全量构建验证，Metal 管线与单测待真机首构建。

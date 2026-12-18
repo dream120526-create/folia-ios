@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import QuartzCore
 
 // MARK: - framer-motion 弹簧 / 缓动 → iOS 动画换算（公式见 docs/reports/lyrics-visualizers-a.md）
