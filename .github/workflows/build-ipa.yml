@@ -9,6 +9,8 @@ on:
       - 'FoliaWidget/**'
       - 'Shared/**'
       - 'FoliaTests/**'
+      - 'native/**'
+      - 'scripts/**'
       - 'project.yml'
       - '.github/workflows/build-ipa.yml'
 
@@ -89,10 +91,23 @@ jobs:
             -configuration Debug \
             -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
             -derivedDataPath build \
+            -enableCodeCoverage YES \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             test 2>&1 | tee test.log | tail -n 120
           exit ${PIPESTATUS[0]}
+
+      - name: Coverage report
+        continue-on-error: true
+        run: |
+          RESULT=$(find build/Logs/Test -name '*.xccresult' | head -n 1)
+          if [ -n "$RESULT" ]; then
+            xcrun xccov view --report "$RESULT" | tee coverage.txt
+            echo '--- per-file (Folia app target) ---'
+            xcrun xccov view --report --json "$RESULT" > coverage.json || true
+          else
+            echo 'no .xccresult found'
+          fi
 
       - name: Package IPA
         run: |
@@ -117,6 +132,7 @@ jobs:
           path: |
             out/*.ipa
             out/sha256.txt
+            coverage.txt
 
       # 兜底下载通道：Release 资产不占 Actions artifact 存储配额。
       # 滚动 prerelease（ci-latest），每次构建覆盖上传。

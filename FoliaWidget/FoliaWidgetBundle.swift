@@ -20,7 +20,10 @@ struct FoliaWidgetBundle: WidgetBundle {
 struct FoliaPlaybackWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FoliaPlaybackAttributes.self) { context in
-            FoliaLockScreenCard(state: context.state, isStale: context.isStale)
+            FoliaLockScreenCard(state: context.state, isStale: {
+                // isStale 仅 iOS 16.2+；16.1 上按未断开处理，保住 Live Activity 最低版本。
+                if #available(iOS 16.2, *) { return context.isStale } else { return false }
+            }())
                 // iOS 26 SDK：这两个修饰符是 SwiftUI View 修饰符（iOS 16.0+），
                 // 挂在锁屏内容视图上，不再是 ActivityConfiguration 的成员。
                 .activityBackgroundTint(Color.black.opacity(0.12))
