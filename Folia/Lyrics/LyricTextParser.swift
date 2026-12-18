@@ -107,7 +107,7 @@ public struct LyricTextParser {
         var out: [LyricLine] = []
         for (index, current) in rawEntries.enumerated() {
             let next = rawEntries[safe: index + 1]
-            let endTime = estimateLrcLineEndTime(current.text, current.startTime, next?.startTime)
+            let endTime = estimateLrcLineEndTime(text: current.text, startTime: current.startTime, nextStartTime: next?.startTime)
             out.append(LyricLine(words: buildTimedWords(text: current.text, startTime: current.startTime, endTime: endTime),
                                  startTime: current.startTime, endTime: endTime, fullText: current.text))
         }
@@ -143,7 +143,8 @@ public struct LyricTextParser {
         guard let head = regex("^\\[(\\d{2,3}):(\\d{2})[.:](\\d{2,3})\\]") else { return nil }
         let headRange = NSRange(line.startIndex..., in: line)
         guard let m = head.firstMatch(in: line, range: headRange) else { return nil }
-        let text = String(line[Range(m.range(at: 0), in: line)!].upperBound...)
+        guard let headRangeMatched = Range(m.range(at: 0), in: line) else { return nil }
+        let text = String(line[headRangeMatched.upperBound...])
             .trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return nil }
         let minute = String(line[Range(m.range(at: 1), in: line)!])
@@ -315,8 +316,8 @@ public struct LyricTextParser {
         if !isSorted { raw.sort { $0.startTime < $1.startTime } }
 
         let out: [LyricLine] = raw.enumerated().map { index, line in
-            var lyric = LyricLine(words: line.words.map { LyricWord(text: $0.text, startTime: $0.startTime, endTime: $0.endTime) },
-                                  startTime: line.startTime, endTime: line.endTime, fullText: line.fullText)
+            var lyric = LyricLine(words: line.words.map { LyricWord(text: $0.text, startTime: $0.startTime, endTime: $0.endTime ?? line.endTime ?? line.startTime) },
+                                  startTime: line.startTime, endTime: line.endTime ?? line.startTime, fullText: line.fullText)
             lyric.translation = embeddedTranslations[safe: index]
             lyric.romanization = embeddedRomanizations[safe: index]
             return lyric
@@ -456,8 +457,8 @@ public struct LyricTextParser {
         if !isSorted { raw.sort { $0.startTime < $1.startTime } }
 
         let out: [LyricLine] = raw.map { line in
-            LyricLine(words: line.words.map { LyricWord(text: $0.text, startTime: $0.startTime, endTime: $0.endTime) },
-                      startTime: line.startTime, endTime: line.endTime, fullText: line.fullText)
+            LyricLine(words: line.words.map { LyricWord(text: $0.text, startTime: $0.startTime, endTime: $0.endTime ?? line.endTime ?? line.startTime) },
+                      startTime: line.startTime, endTime: line.endTime ?? line.startTime, fullText: line.fullText)
         }
         return LyricData(lines: finalizeParsedLines(out), isWordByWord: true)
     }
@@ -493,7 +494,8 @@ public struct LyricTextParser {
                   first != "STYLE", first != "REGION" else { continue }
             guard let timingIndex = lines.firstIndex(where: { timingRegex?.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }),
                   let m = timingRegex?.firstMatch(in: lines[timingIndex], range: NSRange(lines[timingIndex].startIndex..., in: lines[timingIndex])) else { continue }
-            let text = stripVttCueText(lines[timingIndex + 1...].joined(separator: " "))
+            let cueLines = Array(lines[(timingIndex + 1)...])
+            let text = stripVttCueText(cueLines.joined(separator: " "))
             guard !text.isEmpty else { continue }
             entries.append(TimedTextEntry(startTime: parseVttTimestamp(String(lines[timingIndex][Range(m.range(at: 1), in: lines[timingIndex])!])),
                                           endTime: parseVttTimestamp(String(lines[timingIndex][Range(m.range(at: 2), in: lines[timingIndex])!])),

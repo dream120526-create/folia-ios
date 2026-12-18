@@ -94,14 +94,14 @@ public final class DioramaMetalView: MTKView, MTKViewDelegate {
 
         guard let buffer = commandQueue.makeCommandBuffer(),
               let drawable = currentDrawable,
-              let encoder = buffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else { return }
+              let encoder = buffer.makeRenderCommandEncoder(descriptor: currentRenderPassDescriptor) else { return }
         encoder.setRenderPipelineState(pipeline)
         vertices.withUnsafeBytes { raw in
             encoder.setVertexBytes(raw.baseAddress, length: raw.count, index: 0)
         }
         var uniforms = mvp
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<float4x4>.stride, index: 1)
-        encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: vertices.count)
+        encoder.drawPrimitives(type: MTLPrimitiveType.point, vertexStart: 0, vertexCount: vertices.count)
         encoder.endEncoding()
         buffer.present(drawable)
         buffer.commit()

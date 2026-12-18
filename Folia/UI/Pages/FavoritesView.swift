@@ -42,8 +42,8 @@ final class FavoritesViewModel: ObservableObject {
     func toggleLike(_ song: Song) async {
         guard let source = library.enabledSources.first(where: { $0.id == song.source }) else { return }
         do {
-            let currentlyLiked = (try? await source.isLiked(song)) ?? false
-            try await source.setLiked(song, liked: !currentlyLiked)
+            let currentlyLiked = (try? await source.isLiked(song: song)) ?? false
+            try await source.setLiked(song: song, liked: !currentlyLiked)
             if !currentlyLiked {
                 songs.removeAll { $0.uid == song.uid }
             }

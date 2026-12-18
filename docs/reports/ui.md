@@ -287,3 +287,23 @@
 - 设置键：UI 引用的 `AppSettings.*` 全部在 Core 声明；EQ 走 `audio.equalizer`（Core 模型），私有键仅 `audio.cacheLimitMB`。
 
 **遗留**：本机 Windows 无 Xcode，未做类型检查 / 链接验证；上述符号在并行模块装配后统一编译核对。
+
+## 11. CI 修复记录 · round22（run 50369138272 之后；全量清单 `out/ci-fail-22-full.txt`，原始日志 `out/build-logs-22/build.log`）
+
+本分区共 12 错，逐条修复；行为零改动，Core 冻结，未执行 git。
+
+| 文件 | 错数 | 根因与修法 |
+| --- | --- | --- |
+| `Bridge/LibraryBridge.swift` | 1 | 默认参数 `LocalLibraryStore = LocalLibraryStore()` 在非隔离上下文调用 @MainActor 初始化器（模式 I：默认参数禁引隔离成员）。改为 `init(local: LocalLibraryStore? = nil)`，实例化挪进初始化器函数体（类为 @MainActor，体内在隔离域内）。 |
+| `Command/CommandPaletteView.swift` | 5 | ① `PaletteCommand` 为 `private` 类型，被内部类 `commands`/`filtered` 属性引用致类型可见性泄漏（2 错）：结构体改为内部可见，属性与类型可见性一致。② 逃逸闭包内引用 `playback`/`env` 隐式缺 `self.`（3 错）：闭包内统一改 `self.playback` / `self.env`。 |
+| `Models/Formatters.swift` | 4 | ① `Int(rounded: seconds)` 无此初始化器（1 错）：改 `Int(seconds.rounded())`。② `ByteCountFormatter.Units` 无 `.KB/.MB/.GB`，应为 `.useKB/.useMB/.useGB`（3 错）。 |
+| `Pages/FavoritesView.swift` | 2 | `source.isLiked(song)` / `source.setLiked(song, liked:)` 缺参数标签（模式 I）：对照 Core `isLiked(song:)`、`setLiked(song:liked:)` 补为 `isLiked(song: song)`、`setLiked(song: song, liked: …)`。 |
+
+**同类全查结果**：
+- 参数标签：全分区 `source.` / `playback.` / 桥接调用逐一对照 Core 契约，除上述 2 处外无缺标签。
+- 无效初始化器 / 枚举单元：无残留 `Int(rounded:)`、无残留 `.KB/.MB/.GB`；`GeneralCategory` / `NSShadow` / `Hasher.finalize()` / `serifSystemFont` 零命中。
+- 隔离成员默认参数：除 `LibraryBridge` 外无其它默认参数调用 @MainActor 类型。
+- 可见性泄漏：其余 `private` 视图/结构均仅在本文件内引用，未跨文件暴露类型。
+- 配平复核：UI 38 + App 1 + 测试 3，bad=0（脚本 `out/check-balance.ps1`、`out/check-balance-app-tests.ps1`）。
+
+**遗留**：本机 Windows 无 Xcode，类型检查 / 链接待统一编译环境；日志中 `Folia/Lyrics/`、`Folia/Mods/`、`Folia/Sources/`、`Folia/Visualizers/` 等模块报错不在本分区范围。

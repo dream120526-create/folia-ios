@@ -51,10 +51,10 @@ public final class LocalLibraryStore: ObservableObject {
     }
 
     public func searchSongs(_ keyword: String) -> [Song] {
-        index.search(keyword).map { makeSong($0) }
+        index.search(keyword: keyword).map { makeSong($0) }
     }
 
-    public func track(byID id: String) -> LocalTrack? { tracks[id] }
+    func track(byID id: String) -> LocalTrack? { tracks[id] }
 
     // MARK: 导入
 
@@ -200,8 +200,9 @@ public final class LocalLibraryStore: ObservableObject {
         var candidate = dir.appendingPathComponent(fileName)
         var counter = 1
         while FileManager.default.fileExists(atPath: candidate.path) {
-            let stem = fileName.deletingPathExtension()
-            let ext = fileName.pathExtension
+            let nsName = fileName as NSString
+            let stem = nsName.deletingPathExtension
+            let ext = nsName.pathExtension
             candidate = dir.appendingPathComponent("\(stem) (\(counter)).\(ext)")
             counter += 1
         }

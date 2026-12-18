@@ -365,3 +365,45 @@
 - `out/balance.py` 复查该文件 paren/brace/bracket 差值为 0。
 - 日志中 `CC_MD5` iOS 13 弃用为告警（协议强制 MD5，未改算法）；分区外既有错误（NavidromeSource、PartitaLayout、`Shared/SourceCrypto.swift`、`Playback/SpotifyResourceLoaderDelegate.swift`）按范围约束未动。
 - 未改 `Folia/Core/`；未执行 git；临时脚本仅写 `out/`。本机仍无 Swift 工具链，改动待下一次 CI macOS runner 编译确认。
+
+### 6.8 音源B 全量清单（round22，AppleMusic 16 / Bodian 9）
+
+> 来源：`out/ci-fail-22-full.txt`（203 错全量清单；原始日志 `out/build-logs-22/build.log`，run 50392259251 之后）。本分区分到 25 错：AppleMusicAPI 9、AppleMusicCompanionDriver 1、AppleMusicKitAdapter 3、AppleMusicSource 3、BodianAPI 6、BodianCrypto 2、BodianSource 1。行为零改动；Core 冻结只读。
+
+**逐条修复**
+
+| 文件 | 错误 | 修复 |
+| --- | --- | --- |
+| `AppleMusicAPI.swift:107` | static member `artworkURL` 不能在实例上调用 | `socialProfile()` 为实例方法，调用静态辅助改 `Self.artworkURL(...)`；`song(fromItem:)`/`collection(fromItem:)` 内同型静态调用保持 bare 解析（同类型作用域内合法）。 |
+| `AppleMusicAPI.swift:117/130/136/142/148/154/160` | `value of type 'Any' has no subscripts` | `request(...)` 返回 `Any`；七个目录/资料库/歌单取值点先桥 `as? [String: Any] ?? [:]`（对齐文件内 86/99/124 行既有写法），再下标取 `results/data/songs`。 |
+| `AppleMusicAPI.swift:167` | `first["attributes"]`：`first` 为 `[Any]` 元素，Any 无下标 | 先 `AppleMusicJSON.object(first)` 得字典，再 `object(root["attributes"])` 取 `ttml`；JSON 路径（data[0].attributes.ttml）不变。 |
+| `AppleMusicCompanionDriver.swift:29` | `cannot find 'WKWebsiteDataStoreIdentifier' in scope` | 部署目标 iOS 16.0，该类型为 17+；删除 identifier 分支与未用常量 `companionDataStoreIdentifier`，`dataStore` 直接取 `.default()`（默认 store 非私有、cookie 跨启动保留）。 |
+| `AppleMusicKitAdapter.swift:37/38` | `Song` 不 conform `MusicItem`、key path 无法推断 | Core 自有 `Song` 模型遮蔽 MusicKit `Song`；`#if canImport(MusicKit)` 分支内泛型与响应类型限定 `MusicKit.Song`，key path 写显式根 `\MusicKit.Song.id`；`ApplicationMusicPlayer.shared.queue = [song]` 与播放调用不变。 |
+| `AppleMusicSource.swift:33` | MainActor 隔离属性 `isAuthorized` 在 nonisolated 上下文引用 | `AppleMusicSource` 整体标注 `@MainActor`（对齐 `LocalAudioSource` 先例；`OnlineSourcesBootstrap.bootstrap` 同为 `@MainActor`），`channel`/`availability` 随之隔离，`kit.isAuthorized` 引用合法。 |
+| `AppleMusicSource.swift:62` | MainActor 隔离初始化器 `init(storefront:)` 在 actor 外调用 | 随 `AppleMusicSource` 的 `@MainActor` 标注，`startQRLogin()` 内构造 `AppleMusicCompanionDriver` 处于 MainActor 上下文。 |
+| `AppleMusicSource.swift:274` | MainActor 隔离方法 `updateStorefront` 在 actor 外调用 | `AppleMusicCompanionLoginSession` 一并标注 `@MainActor`；`complete()` 内 `readStorefront/updateStorefront/readAccount` 均在隔离上下文。 |
+| `BodianAPI.swift:275/280/285/308` | 实参 `body` 必须先于 `method` | `call(path:params:body:method:signed:anonymous:lyric:)` 签名序为 body 在 method 前；四处调用重排为 `body:…, method: "POST", signed: true`，参数值与请求语义不变。 |
+| `BodianAPI.swift:291/300` | 实参 `signed` 必须先于 `anonymous` | 两处扫码登录调用重排为 `signed: true, anonymous: true`（`params:` 保持在 `body:` 前）。 |
+| `BodianCrypto.swift:42` | `NSRange` 不 conform `RangeExpression`，不能直接下标 `String` | kuwo 因子捕获组先 `Range(match.range(at: 1), in: content)` 转 `Range<String.Index>`，再 `content[capture]`。 |
+| `BodianCrypto.swift:58` | `replaceSubrange` 收 `Range<String.Index>`，不收 `NSRange` | 整段匹配先 `Range(match.range, in: result)` 得 `wholeRange`，`replaceSubrange(wholeRange, with:)`；捕获组区间沿用既有 `Range(..., in:)` 转换。 |
+| `BodianSource.swift:211` | 方法参数使用私有类型，方法必须声明 private | `collection(fromRaw:fallbackType:)` 改 `private static`；三个调用点（106/114/123）均在本类型内，可见性不受影响。 |
+
+**同类全查（HANDOVER §7 A–Q）**
+
+- **D 强解包**：五音源目录 23 个源文件 grep `标识符/括号!`（排除 `!=`、注释），零命中；无 `String?` 当 `String` 裸用、无 `guard let` 绑非可选。
+- **H 并发隔离**：无 `MainActor.run` 闭包；`SpotifyAudioResolver` 的 `available()`/`unavailableError()`/`classifyBridgeError` 保持 `nonisolated static`，`prepare/resolve/release` 调用点均已 `await`；`AppleMusicCompanionDriver`/`AppleMusicKitAdapter`/`AppleMusicSource`/`AppleMusicCompanionLoginSession` 隔离标注已对齐。
+- **E/F 加密符号**：`CCCryptorRef`/`CCCryptorCreateWithMode`/`CCCryptorUpdate`/`CCCryptorFinal`/`CCCryptorRelease`/`CC_LONG`/`CCPadding(…)` 用法复查无误；RSA 算法为 `.rsaEncryptionPKCS1`；无一行式 `CCCryptor`、无 `.PKCS1`；`SecKeyCreateEncryptedData` 返回值先桥 `Data` 再反转（round18 修复在位）。
+- **C 闭包签名**：`reduce`/`flatMap`/`map`/`compactMap` 闭包签名复查——`SpotifyClient.swift:257` `reduce(nil as Any?)`、`SpotifyNormalize.swift:24` `reduce(rows[0])` 均显式标注参数类型；无未标注复杂闭包。
+- **G availability 口径**：五音源 `availability` 均已实现——Netease `account != nil`、Bodian `user != nil`、YTM cookie 非空 → `.ready`，否则 `.needsConfiguration`；Spotify/AppleMusic 按会话/通道判定。
+- **I 跨文件**：`YTMParse.YTMFormat` 全限定；无缺 `import SwiftUI/QuartzCore/UIKit`；无 `override public`、`IndexSet`、参数标签缺失；私有类型参数仅 `BodianSource` 一处已收 private。
+- **B/J/K 正则与括号**：正则均为 `NSRegularExpression` 字符串字面量，无裸 `/`；`split(separator:)` 形态一致。8 个改动文件 + 分区测试经 `out/balance.py` 复查 paren/brace/bracket 差值全为 0。
+
+**测试括号修正（更正 §6.5 旧结论）**
+
+- `SourcesBRequestTests.swift` 历史上报 bracket=-1 曾判为脚本误报；本轮用 `out/bracket_trace.py`（栈追踪扩展字符串 `#"..."#`）定位到 `testYTMSongIdMapping()` row2 尾部真实多一个 `]`：内层 `["text":"Artist", …]` 已在 26 行闭合，27 行尾应为 4 个 `]`（原 5 个）。已改为 `]]]],`；复测栈空、bracket=0。该 JSON 字面量此前会导致测试目标编译失败。
+
+**边界与待确认**
+
+- 未改 `Folia/Core/`；未触碰 `native/librespot-bridge/`、`Vendor/SpotifyBridge/`；未执行 git；临时脚本仅写 `out/`（`bracket_lines.py`/`bracket_trace.py`/`bracket_depth.py` 为本轮新增自查工具）。
+- 分区外既有错误（Lyrics、Mods/FFmpegBridge、Playback、Local、KugouModels、UI、Stage Diorama、Shared 歌词动画等）按范围约束未动；`SpotifyAudio` 桥 JSON 暂未带 `format` 字段、AVAssetResourceLoader 自定义 scheme 接线在 Core Playback 侧，本批未改。
+- 本机仍无 Swift 工具链，本轮改动待下一次 CI macOS runner（macos-15 / Xcode 26.3，Release-iphoneos，`CODE_SIGNING_ALLOWED=NO`）编译确认；CommonCrypto/WebKit/MusicKit 符号以编译期头文件为准。

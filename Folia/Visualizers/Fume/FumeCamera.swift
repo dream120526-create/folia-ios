@@ -62,7 +62,7 @@ enum FumeCamera {
         var targetScale: CGFloat = 1.18
 
         if let block = focusBlock {
-            let focusPoint = entryFocusPoint(block)
+            let focusPoint = entryFocusPoint(block: block)
             targetX = focusPoint.x
             targetY = focusPoint.y
             targetScale = resolveCameraScale(block: block, viewport: viewport)

@@ -44,20 +44,20 @@ public func buildDioramaPath(count: Int, seed: String) -> [DioramaFrame] {
     for index in 0..<count {
         let ahead = dioramaSeededUnit(base + Double(index) * 17.13)
         let side = dioramaSeededUnit(base + Double(index) * 17.13 + 1)
-        let targetYaw = (side - 0.5) * 2 * Float(dioramaMaxYaw)
-        let targetPitch = (ahead - 0.5) * 2 * Float(dioramaMaxPitch)
+        let targetYaw = Float(side - 0.5) * 2 * Float(dioramaMaxYaw)
+        let targetPitch = Float(ahead - 0.5) * 2 * Float(dioramaMaxPitch)
         // 聚焦帧附近的路径更直，避免编队在文本前拧成一团。
         let snap = min(1, Double(index) / Double(dioramaFocusSnap))
         yaw += (targetYaw - yaw) * Float(snap)
         pitch += (targetPitch - pitch) * Float(snap)
-        roll = (dioramaSeededUnit(base + Double(count + index) * 17.13) - 0.5) * 2 * Float(dioramaTextRoll)
+        roll = Float(dioramaSeededUnit(base + Double(count + index) * 17.13) - 0.5) * 2 * Float(dioramaTextRoll)
 
         let right = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
         let up = SIMD3<Float>(sin(pitch), cos(pitch), 0)
         let forward = SIMD3<Float>(sin(yaw), -sin(pitch), cos(yaw))
         frames.append(DioramaFrame(
             position: position,
-            right: right, up: up, forward: forward,
+            forward: forward, right: right, up: up,
             yaw: yaw, pitch: pitch, roll: roll,
             centerRight: right, centerUp: up))
         position += forward * Float(dioramaStepDistance)

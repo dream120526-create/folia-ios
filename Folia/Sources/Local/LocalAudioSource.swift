@@ -3,6 +3,7 @@ import Foundation
 // MARK: - 本地音源（id="local"）
 // 曲目来自 LocalLibraryStore；播放为沙盒文件直链；歌词取同名 .lrc 侧车或内嵌原文。
 
+@MainActor
 public final class LocalAudioSource: AudioSource {
     public static let shared = LocalAudioSource()
 

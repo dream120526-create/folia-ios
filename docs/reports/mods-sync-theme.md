@@ -504,3 +504,64 @@
 - `ModRuntimeContext.swift:554/561`：`try?` 结果未使用、可选 `JSValue?` 转 `Any` 未解包告警；`ModStorageStore.swift:73`：`??` 结果未使用；`ZipArchive.swift:65`：未使用局部值 `crc`。均不阻断编译，留待后续轮处理。
 - 分区外其余日志失败（Visualizers/Stage、Lyrics、UI、Sources 等）不在本轮范围，未越界修改。
 
+---
+
+## 15. CI 修复记录（round22，run 50399218466 批次，清单 `out/ci-fail-22-full.txt`，分区 60 条）
+
+### 15.1 逐文件修复数（行为零改动，仅修编译；Core 冻结；未执行 git）
+
+| 文件 | 错误数 | 涉及行（清单口径） |
+| --- | --- | --- |
+| `Folia/Mods/FFmpegBridge.swift` | 22 | 80, 111, 137, 175, 199, 200, 202, 203, 270(×2), 271(×2), 385, 432(×2), 439, 447, 478, 484, 485, 498(×2) |
+| `Folia/Mods/ModRenderBridge.swift` | 6 | 162(×2), 231, 236, 245, 255 |
+| `Folia/Mods/ModRuntime.swift` | 2 | 86, 119 |
+| `Folia/Mods/ModRuntimeContext.swift` | 30 | 51, 135, 151, 195, 221, 226, 247, 248, 249, 250, 251, 261, 271, 274, 275, 304, 305, 312, 325, 331, 339, 352, 353, 354, 360, 371, 394, 409, 410, 522 |
+
+### 15.2 FFmpegBridge.swift 明细（22 条）
+
+1. **`presetName` 只读不可赋值（111）**：`AVAssetExportSession.presetName` 为只读，构造时传入；原 `if let preset` 块改为预先映射 `presetMap`，`presetName = (options["preset"] as? String).flatMap { presetMap[$0] } ?? AVAssetExportPresetHighestQuality`，会话构造器使用该值，移除事后赋值。
+2. **`CMTime` 非 `BinaryInteger`（137）**：文件名 `Int(time)` 中 `time` 为 `CMTime`，改 `Int(CMTimeGetSeconds(time))`。
+3. **`AVMediaType` 歧义（175、447）**：AVFoundation 与 CFFmpeg 同名类型互相遮蔽；本处为 FFmpeg 侧编解码类型，`StreamPair.streamType` 与 `openBestDecoder(type:)` 均全限定 `CFFmpeg.AVMediaType`。
+4. **`AVCodecParameters?` 可选指针未解包（199/200/202/203）**：`codecpar` 为可选，`guard let codec = stream.pointee.codecpar else { continue }` 后再访问 `pointee`；转码循环入口同一模式一并解包（`codecpar.pointee.codec_type`）。
+5. **`AVFrame.data/linesize` 8 元组无法转连续指针（270×2、271×2、484、485）**：C 固定数组被 Clang 导入为 8 元组；新增 `frameDataConst` / `frameDataMutable` / `frameLinesize` 三个私有静态辅助，把元组元素展开为 `[UnsafePointer<UInt8>?]` / `[UnsafeMutablePointer<UInt8>?]` / `[Int32]`，经 `withUnsafeBufferPointer` 取 `baseAddress` 供 `sws_scale`、`swr_convert` 使用；源平面用 const 指针、目标平面用可变指针，与 C 签名 `const uint8_t *const srcSlice[]` / `uint8_t *const dstSlice[]` 对应。
+6. **`AVFormatContext` 无 `path` 成员（385、439）**：解包出的上下文本地名原为 `output`，遮蔽 URL 参数 `output`；改为 `outCtx`，`output.path` 始终解析到 URL；`avformat_new_stream`/`avformat_write_header`/`avio_open`/`av_interleaved_write_frame`/`av_write_trailer` 全部改传 `outCtx`。
+7. **`av_packet_free` 实参类型不匹配 + `let` 不可作 inout（432×2、498×2）**：`guard let encPkt` 阴影绑定后类型退化为非可选 `UnsafeMutablePointer<AVPacket>`，`&encPkt` 元素类型不符且阴影为 `let`；改绑 `let packet = encPkt`（非可选）操作 `packet`，释放仍传原可选变量 `&encPkt`，两处编码循环同形修法。
+8. **`AVSampleFormat` 赋给 `Int32`（478）**：`outFrame.pointee.format` 为 `Int32`，`sample_fmt` 为 `AVSampleFormat`；改 `Int32(encoder.pointee.sample_fmt.rawValue)`。
+9. **`AVAsset` 无 `bitrate` 成员（80）**：`asset.load(.bitrate)` 不存在；探测结果 `bitrateKbps` 保持默认 0，移除该加载分支（AVFoundation 路径不读曲目码率）。
+
+### 15.3 ModRenderBridge.swift 明细（6 条）
+
+1. **局部 `min`/`max` 遮蔽全局函数（162×2）**：number 滑杆 case 内 `let min/max` 与 Swift 标准库 `min/max` 同名，`min(max, max(min, $0))` 被解析成 Double 调用；局部改名 `lo/hi`，钳制式改 `Swift.min(hi, Swift.max(lo, $0))`，滑杆范围同步 `lo...hi`。
+2. **缺标签 `frame:`（231、236）**：`visit(_:frame:)` 调用点补 `frame:`。
+3. **`String` 无法转 `CFString`（245）**：`CTFontCreateWithName` 首参桥接 `"Helvetica" as CFString`。
+4. **`Double` 无成员 `width`（255）**：`CTLineGetTypographicBounds` 返回 `CGFloat`（非 `CGRect`），去掉 `.width`。
+
+### 15.4 ModRuntime.swift 明细（2 条）
+
+1. **`.atomic` 上下文基址无法推断（119）**：`entry.data.write(to:options:)` 选项全限定 `Data.WritingOptions.atomic`。
+2. **缺标签 `data:`（86）**：`ZipArchive.parse(data: data)`。
+
+### 15.5 ModRuntimeContext.swift 明细（30 条）
+
+1. **MainActor 隔离构造器在非隔离上下文调用（135）**：`ModVisualizerRenderer` 为 `@MainActor`，`registerHostRenderers()` 非隔离；渲染器构造与注册一并移入 `Task { @MainActor in ... }`，先 `map` 出 `newRenderers` 再挂 `VisualizerRegistry`。
+2. **`JSContext?` 可选未解包（151、195）**：`dispatchEvent` 守卫补 `let context = self.context`，`jsValue`/`undefinedIn:` 均用解包后的 `context`；`setupContext` 先赋 `self.context = js` 再挂 `exceptionHandler`，闭包改 `[weak self]` 弱引用。
+3. **`setObject(_:forKey:)` 标签应为 `forKeyedSubscript:`（221、247–251、274–275、304–305、312、325、331、339、352–354、360、371、394、409–410，共 22 处）**：编译器解析到 JSValue 键下标写入方法；全部改下标赋值 `context.globalObject["<key>"] = <block>`，与 `objectForKeyedSubscript:` 读取点配套。
+4. **`JSONValue?` 可选未解包（226）**：`storage.get(k) ?? .null` 后再传 `jsValue`。
+5. **`Double` 无成员 `never`（261）**：`schedule(repeating:)` 形参为 `DispatchTimeInterval`；非重复改 `.never`，重复改 `.milliseconds(Int(interval))`，消除 Double/区间混型。
+6. **`Int32` 无法转 `Int`（271）**：定时器字典键 `Int(id.toInt32())`。
+7. **空字典字面量写法（51）**：`[Int: DispatchSourceTimer] = []` 改 `= [:]`。
+8. **`Int` 无法转 `Double`（522）**：超时钳制 `Swift.min(Double($0), asked)`。
+
+### 15.6 同类模式全分区清扫（对照 §7 A–Q）
+
+- **D 可选解包 / E C 互操作 / F 常量成员 / H 并发 / I 参数标签**：分区 4 文件内逐条复核；`codecpar`/`context`/`JSONValue` 可选均已守卫解包；`av_*`/`sws_*`/`swr_*` 调用参数形态核对一致；`parse(data:)`/`validate(data:)` 标签齐备；无 `open class`/`?? throw`/`: @MainActor` 继承标注。
+- **模式 M（withUnsafe* 闭包 nil 返回）**：`ZipArchive.swift` 主闭包上轮已标 `-> Data?`；本轮新增 `withUnsafeBufferPointer` 闭包均返回 Void，无 nil 结果推断冲突。
+- **模式 P（本地符号遮蔽 C 函数）**：`inflateStream`/`deflateStream` 避让口径延续 §11.2；本轮 FFmpeg 桥接辅助命名 `frameDataConst/Mutable/Linesize`，与 `av_*`/`sws_*`/`swr_*` C 符号不同名。
+- **括号配平**：4 文件经 `out/check_paren.py` paren 差值均为 0；`out/balance.py` 对 `ModRuntimeContext.swift` 内嵌 JS 字面量有已知 paren 误报 +2，以 `check_paren.py` 为准。
+
+### 15.7 风险与未决
+
+- FFmpeg C API 路径仅在设备 SDK 接入静态库后编译；本机 Windows 无 Swift 编译器，以下 FFI 点待 CI/真机首编确认：① `AVFrame.data/linesize` 元组元素下标（`.0`…`.7`）与 `withUnsafeBufferPointer` 基址类型匹配；② `AVChannelLayout` 拷贝/释放配对；③ 编码器 `sample_fmts` 可选指针取值；④ packet/frame 分配释放与 `av_packet_unref`/`av_frame_unref` 生命周期；⑤ `CFFmpeg.AVMediaType` 全限定名在 modulemap `export *` 下可解析。
+- 分区外 143 条错误（Lyrics/Playback/Sources/UI/Visualizers）不在本轮范围，未越界修改；`FoliaTests/SourcesACryptoTests.swift:89` 不可变基址赋值延续 §11.3。
+- 编译告警（§14.3 清单）本轮未改动，不阻断编译。
+

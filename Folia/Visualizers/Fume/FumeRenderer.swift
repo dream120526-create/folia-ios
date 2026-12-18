@@ -17,6 +17,7 @@ public final class FumeRenderer: VisualizerRenderHost {
     private var lastDt: Double = 1.0 / 60.0
 
     public init() { super.init(mode: .fume) }
+    public required init?(coder: NSCoder) { super.init(coder: coder) }
 
     public override var defaultTuning: [String: JSONValue] { FumeTuning.default.asJSON }
 
@@ -80,7 +81,7 @@ public final class FumeRenderer: VisualizerRenderHost {
             for renderLine in block.renderLines {
                 let center = CGPoint(x: block.x + renderLine.left + renderLine.width / 2,
                                      y: block.y + renderLine.top + block.lineHeight * 0.5)
-                let activeColor = WordColoring.resolveWordColor(renderLine.text, theme.wordColors, theme.accentColor)
+                let activeColor = WordColoring.resolveWordColor(renderLine.text, wordColors: theme.wordColors, fallbackColor: theme.accentColor)
                 let bodyColor = status == .active ? activeColor : theme.primaryColor
                 let glow = status == .active ? tuning.glowIntensity : 0
                 WordPainter.drawWord(in: ctx, text: renderLine.text, font: font, center: center,

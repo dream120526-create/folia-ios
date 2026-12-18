@@ -208,7 +208,7 @@ final class BodianSource: AudioSource {
 
     private enum CollectionKind { case playlist, album }
 
-    static func collection(fromRaw raw: Any, fallbackType: CollectionKind) -> PlaylistSummary {
+    private static func collection(fromRaw raw: Any, fallbackType: CollectionKind) -> PlaylistSummary {
         let item = BodianJSON.object(raw)
         let id = fallbackType == .album
             ? BodianJSON.string(item["albumId"]).isEmpty ? BodianJSON.string(item["id"]) : BodianJSON.string(item["albumId"])

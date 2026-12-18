@@ -26,7 +26,7 @@ enum KugouModels {
                 continue
             }
             guard let dict = current as? [String: Any] else { continue }
-            let fingerprint = dict.hashValue
+            let fingerprint = dict.keys.sorted().joined(separator: "|").hashValue
             if visited.contains(fingerprint) { continue }
             visited.insert(fingerprint)
             if isSongPayload(dict) { return [dict] }
@@ -135,9 +135,9 @@ enum KugouModels {
             ?? valueOf(nestedAlbum, "name", "album_name", "albumName")
             ?? valueOf(base, "album_name", "albumName") ?? "")
 
-        let durationValue = Double(
-            valueOf(d, "Duration", "duration", "timelen", "timeLength", "timelength", "time_length")
-            ?? valueOf(audioInfo, "duration", "timelength", "duration_128") ?? 0) ?? 0
+        let durationRaw = valueOf(d, "Duration", "duration", "timelen", "timeLength", "timelength", "time_length")
+            ?? valueOf(audioInfo, "duration", "timelength", "duration_128") ?? 0
+        let durationValue = Double(String(describing: durationRaw)) ?? 0
         let durationMs = durationValue > 0 && durationValue < 10000 ? Int(durationValue * 1000) : Int(durationValue)
 
         let mixSongId = valueOf(d, "MixSongID", "mixsongid", "mixSongId") ?? valueOf(base, "MixSongID")
@@ -158,21 +158,23 @@ enum KugouModels {
             ?? valueOf(base, "SongName", "songname", "songName", "audio_name") ?? "")
 
         // 拆分「艺人 - 标题」前缀。
-        let split = rawTitle.range(of: #"^(.+?)\s+-\s+(.+)$"#, options: .regularExpression)
+        let splitRegex = try? NSRegularExpression(pattern: #"^(.+?)\s+-\s+(.+)$"#)
         var title = rawTitle
-        if let split, rawArtists.isEmpty {
+        if let splitRegex, rawArtists.isEmpty {
             let ns = rawTitle as NSString
-            let artistPart = ns.substring(with: split.range(at: 1))
-            let titlePart = ns.substring(with: split.range(at: 2))
-            let artistNames = artistPart.components(separatedBy: CharacterSet(charactersIn: "、,&/"))
-                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            if !artistNames.isEmpty {
-                title = titlePart
-                let artists = artistNames.enumerated().map { idx, name in
-                    ArtistRef(id: "kugou-artist-\(idx)-\(name)", name: name)
+            if let match = splitRegex.firstMatch(in: rawTitle, range: NSRange(location: 0, length: ns.length)) {
+                let artistPart = ns.substring(with: match.range(at: 1))
+                let titlePart = ns.substring(with: match.range(at: 2))
+                let artistNames = artistPart.components(separatedBy: CharacterSet(charactersIn: "、,&/"))
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                if !artistNames.isEmpty {
+                    title = titlePart
+                    let artists = artistNames.enumerated().map { idx, name in
+                        ArtistRef(id: "kugou-artist-\(idx)-\(name)", name: name)
+                    }
+                    return makeSong(hash: hash, title: title, artists: artists, albumId: albumIdText,
+                                    albumName: albumName, durationMs: durationMs, data: data, raw: d)
                 }
-                return makeSong(hash: hash, title: title, artists: artists, albumId: albumIdText,
-                                albumName: albumName, durationMs: durationMs, data: data, raw: d)
             }
         }
         return makeSong(hash: hash, title: title, artists: rawArtists, albumId: albumIdText,

@@ -98,12 +98,12 @@ public enum LyricMatchScorer {
         func flush() {
             guard !run.isEmpty else { return }
             if runSyllabic {
-                run.forEach { parts.add(String($0)) }
+                run.forEach { parts.insert(String($0)) }
             } else if run.count == 1 {
-                parts.add(String(run[0]))
+                parts.insert(String(run[0]))
             } else {
                 for index in 1..<run.count {
-                    parts.add(String(run[index - 1]) + String(run[index]))
+                    parts.insert(String(run[index - 1]) + String(run[index]))
                 }
             }
             run.removeAll()
@@ -214,7 +214,7 @@ public enum LyricMatchScorer {
 
         let identityScore = titleSim * weightTitle + artistSim * weightArtist + albumScore
         let cappedIdentity = (!titleMatched || !identityMatched)
-            ? min(identityScore, componentMissCap)
+            ? min(identityScore, Double(componentMissCap))
             : identityScore
         let finalScore = cappedIdentity * duration.multiplier
         let score = Int(min(100, max(0, round(finalScore))))
@@ -241,9 +241,10 @@ private extension NSRegularExpression {
         var pieces: [String] = []
         var cursor = string.startIndex
         for match in matches {
-            let lower = Range(match.range.lowerBound, in: string)!
+            guard let matchRange = Range(match.range, in: string) else { continue }
+            let lower = matchRange.lowerBound
             if cursor < lower { pieces.append(String(string[cursor..<lower])) }
-            cursor = Range(match.range.upperBound, in: string)!
+            cursor = matchRange.upperBound
         }
         if cursor < string.endIndex { pieces.append(String(string[cursor...])) }
         return pieces.map { $0.trimmingCharacters(in: .whitespaces) }

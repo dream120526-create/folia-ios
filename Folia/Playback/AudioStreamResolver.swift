@@ -91,7 +91,7 @@ public enum AudioStreamResolver {
         let asset = AVURLAsset(url: stream.url, options: assetOptions(for: stream))
         guard stream.url.scheme == "folia-spotify" else { return (asset, nil) }
         let delegate = SpotifyResourceLoaderDelegate()
-        asset.resourceLoader.setDelegate(delegate, delegateQueue: nil)
+        asset.resourceLoader.setDelegate(delegate, queue: nil)
         return (asset, delegate)
     }
 
@@ -128,7 +128,9 @@ public enum AudioStreamResolver {
 
         options[AVURLAssetPreferPreciseDurationAndTimingKey] = true
         if let mime = stream.mimeType, !mime.isEmpty {
-            options[AVURLAssetOverrideMIMETypeKey] = mime
+            if #available(iOS 17.0, *) {
+                options[AVURLAssetOverrideMIMETypeKey] = mime
+            }
         }
         if !rest.isEmpty {
             options[privateHeaderFieldsKey] = rest

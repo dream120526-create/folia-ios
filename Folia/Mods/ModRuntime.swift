@@ -83,7 +83,7 @@ final class ModRuntime: ModRuntimeProviding {
 
     func install(zipURL: URL) async throws -> InstalledMod {
         let data = try Data(contentsOf: zipURL)
-        let entries = try ZipArchive.parse(data)
+        let entries = try ZipArchive.parse(data: data)
 
         // 定位 mod.json（允许归档带一层顶层目录）
         guard let manifestEntry = entries.first(where: { $0.name.hasSuffix("mod.json") }) else {
@@ -116,7 +116,7 @@ final class ModRuntime: ModRuntimeProviding {
             let dest = targetDir.appendingPathComponent(path)
             let parent = dest.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-            try entry.data.write(to: dest, options: .atomic)
+            try entry.data.write(to: dest, options: Data.WritingOptions.atomic)
         }
 
         let unsupported = Self.unsupportedReason(for: manifest)

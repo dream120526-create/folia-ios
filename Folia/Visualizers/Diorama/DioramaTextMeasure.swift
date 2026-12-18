@@ -12,7 +12,7 @@ public let dioramaRasterFontPx: CGFloat = 128
 /// 上游 DEFAULT_FONT_WEIGHT（:23）：700；主题 fontWeight 覆盖时按上游 normalizeFontWeight 钳进 100..900。
 private func resolvedFontWeight(_ theme: Theme) -> UIFont.Weight {
     let raw = min(900, max(100, theme.fontWeight ?? 700))
-    return UIFont.Weight(raw / 100)
+    return UIFont.Weight(CGFloat(raw) / 100)
 }
 
 /// 上游 BUILTIN_FONT_STACKS（fontStacks.ts:21-25）按 fontStyle 回落。
@@ -54,10 +54,9 @@ public func dioramaRasterFont(theme: Theme) -> UIFont {
     let weight = resolvedFontWeight(theme)
     for family in dioramaThemeFontFamilies(theme) {
         let traits: UIFontDescriptor.SymbolicTraits = weight >= .semibold ? .traitBold : []
-        if let descriptor = UIFontDescriptor(fontAttributes: [.family: family]).withSymbolicTraits(traits),
-           let font = UIFont(descriptor: descriptor, size: dioramaRasterFontPx) {
-            return font
-        }
+        guard let descriptor = UIFontDescriptor(fontAttributes: [.family: family]).withSymbolicTraits(traits) else { continue }
+        let font = UIFont(descriptor: descriptor, size: dioramaRasterFontPx)
+        return font
     }
     return .systemFont(ofSize: dioramaRasterFontPx, weight: weight)
 }

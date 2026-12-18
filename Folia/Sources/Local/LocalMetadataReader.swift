@@ -50,15 +50,23 @@ enum LocalMetadataReader {
             guard let s = text(key) else { return nil }
             return Int(s)
         }
+        func textAny(_ keys: [AVMetadataKey]) -> String? {
+            for key in keys { if let t = text(key) { return t } }
+            return nil
+        }
+        func numberAny(_ keys: [AVMetadataKey]) -> Int? {
+            for key in keys { if let n = number(key) { return n } }
+            return nil
+        }
 
         let rawTitle = text(.commonKeyTitle)
         let rawArtist = text(.commonKeyArtist)
-        let albumArtist = text(.commonKeyAlbumArtist)
+        let albumArtist = textAny([.iTunesMetadataKeyAlbumArtist])
         let album = text(.commonKeyAlbumName)
-        let genre = text(.commonKeyGenre)
-        let year = number(.commonKeyYear)
-        let trackNumber = number(.commonKeyTrackNumber)
-        let discNumber = number(.commonKeyDiscNumber)
+        let genre = textAny([.iTunesMetadataKeyUserGenre, .quickTimeMetadataKeyGenre])
+        let year = numberAny([.id3MetadataKeyYear])
+        let trackNumber = numberAny([.iTunesMetadataKeyTrackNumber, .id3MetadataKeyTrackNumber])
+        let discNumber = numberAny([.iTunesMetadataKeyDiscNumber])
 
         // 封面：commonKeyArtwork 的 dataValue。
         var coverData: Data?
@@ -67,11 +75,14 @@ enum LocalMetadataReader {
             coverData = data
         }
 
-        // 内嵌歌词：部分容器在 commonKeyLyrics 携带原文。
+        // 内嵌歌词：iTunes/ID3 文本歌词键。
         var embeddedLyric: String?
-        if let lyricItem = item(.commonKeyLyrics),
-           let value = lyricItem.value as? String {
-            embeddedLyric = value.isEmpty ? nil : value
+        for lyricKey in [AVMetadataKey.iTunesMetadataKeyLyrics, .id3MetadataKeyUnsynchronizedLyric] {
+            if let lyricItem = item(lyricKey),
+               let value = lyricItem.value as? String {
+                embeddedLyric = value.isEmpty ? nil : value
+                break
+            }
         }
 
         let title = rawTitle ?? Self.fallbackTitle(from: url)

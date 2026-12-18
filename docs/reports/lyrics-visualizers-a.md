@@ -376,3 +376,38 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 - Int/Double 混算：全分区除法与 `max/min` 表达式已 grep 复核；`LyricMatchScorer`、`FumeArticleLayout`、`FumeCamera`、`CadenzaPlacements`、`WordGlow`、`WordOverlap` 等均为同型运算或已显式 `Double(...)` 包裹；唯一混类型点即 125 行，已修。
 - 括号配平：`ParagraphStructure.swift` 剥离字符串/注释后 `()/{}/[]` 均 0 差；分区其余文件前轮已过配平核对。
 - 边界：未触碰 `Folia/Core/`、Stage、Sources、UI、Theme；未执行 git；未改动效参数与行为；临时脚本仅在 `out\`。日志中 NeteaseCrypto、Partita 等其他分区错误不在本轮范围。
+
+### 8.5 CI round22（全量清单 `out/ci-fail-22-full.txt`，共 203 错；本分区 57 错）
+
+> 范围：`Folia/Lyrics/`、`Folia/Visualizers/{Fume,Classic,Cadenza,Shared}/`、`FoliaTests/Lyric*.swift`。逐条对照清单修复，并按 HANDOVER §7（A–Q）模式做同类全查；动效参数 / 行为零改动，Core 契约只读。
+
+**逐文件修复数（合计 57）**
+
+| # | 文件 | 错误数 | 命中模式 | 修复要点 |
+| --- | --- | --- | --- | --- |
+| 1 | `Lyrics/LyricMatchScorer.swift` | 7 | Set 无 `add`（A）；Int→Double（L）；`NSRange` 误用为 `String.Index`（I） | 101/103/106 `Set<String>.add` → `insert`；217 `min(identityScore, componentMissCap)` 常量显式 `Double(...)`；244/246 正则拆分扩展先 `Range(match.range, in: string)` 取 `String.Index` 上下界，消除初始化器失配与 `Range<String.Index>` 误赋 `String.Index` |
+| 2 | `Lyrics/LyricParseCore.swift` | 3 | 构造器 / 函数参数标签缺失（I） | 76 `transitionTiming(rawDuration:mode:reveal:)` 补标签；191/198 `makeInterlude(start:end:)` 补标签，对照被调签名 |
+| 3 | `Lyrics/LyricSegmentation.swift` | 2 | 不存在 API（F）；类型上下文基缺失（I） | 删除不存在的 `CFStringCreateSubstringWithRange`，按 `String.Index(utf16Offset:in:)` 由 `CFRange` 切片取 `String`；`whitespaces` 推断基随类型修正一并消除 |
+| 4 | `Lyrics/LyricTextParser.swift` | 9 | 参数标签缺失；`Substring` 无 `upperBound`；`Double?` 未解包（D）；`PartialRangeFrom<Int>` 下标错（I） | 110 `estimateLrcLineEndTime(text:startTime:nextStartTime:)` 补标签；146 先取匹配 `Range` 再 `.upperBound...` 切片；318/319、459/460 两处 `DraftWord.endTime` / `DraftLine.endTime` 的 `Double?` 补 `?? line.endTime ?? line.startTime`；496 VTT 切片 `lines[timingIndex + 1...]` 改为 `Array(lines[(timingIndex + 1)...])` |
+| 5 | `Visualizers/Cadenza/CadenzaPlacements.swift` | 15 | 参数标签缺失；Int/Double/CGFloat 混型（L）；歧义乘法（I） | 82/91 `WordPainter.measure(_:font:)` 补 `font:`；134 `resolveWordColor(_:wordColors:fallbackColor:)` 补标签；整文件统一为 CGFloat/Double 同型运算：`chooseFontPx` 内部 Double、返回 CGFloat，计数类 Int（graphemeCount/wordCount/graphemes/primary.count）参与运算处显式 `Double(...)`，漂移量 `driftAmount` 参与 CGFloat 运算处显式 `CGFloat(...)`；201 歧义乘法改 `* 2.0` |
+| 6 | `Visualizers/Cadenza/CadenzaRenderer.swift` | 1 | 子类未声明 `required init?(coder:)`（I） | 补 `public required init?(coder: NSCoder) { super.init(coder: coder) }` |
+| 7 | `Visualizers/Classic/ClassicRenderer.swift` | 7 | required coder init；参数标签缺失；Double→Int（L） | 30 补 required coder init；61 `resolveProfile(line:)`；103 `Double(baseRotate)`；112/311 `measure(_:font:)` 补 `font:`；198 `containerMotion(profile:)`；274 `resolveWordColor(_:wordColors:fallbackColor:)` 补标签 |
+| 8 | `Visualizers/Fume/FumeArticleLayout.swift` | 7 | `Range` 误判 `String` 需 `Strideable`（I）；`measure` 缺 `font:`；歧义乘法；本地函数标签缺失 | 120 区间先算 `endCol` 再 `start..<endCol`（消除迭代器 / Sequence 三条连带报错）；156/250 `measure(_:font:)` 补 `font:`；203 歧义乘法改 `* 2.0`；86 `chooseVariant(_:index:total:)` 补 `index:total:` |
+| 9 | `Visualizers/Fume/FumeCamera.swift` | 1 | 参数标签缺失 | 65 `entryFocusPoint(block:)` 补 `block:` |
+| 10 | `Visualizers/Fume/FumeRenderer.swift` | 2 | required coder init；参数标签缺失 | 20 补 required coder init；84 `resolveWordColor(_:wordColors:fallbackColor:)` 补标签 |
+| 11 | `Visualizers/Shared/FontStack.swift` | 2 | 不存在 API（F）；参数标签缺失 | 56 `UIFont.serifSystemFont(ofSize:weight:)` 改为 `UIFont.systemFont(ofSize:weight:design:.serif)`；68 `familyList(theme:)` 补 `theme:` |
+| 12 | `Visualizers/Shared/GlowWordTiming.swift` | 1 | 参数标签缺失 | 56 `activeEndTime(word:profile:)` 补 `word:profile:` |
+
+**同类全查结论**
+
+- 标签一致性：枚举 / 静态命名空间共享 API（`WordPainter`、`WordGlow`、`WordColoring`、`GlowWordTiming`、`FontStackResolver`、`FumeCamera`、`FumeArticleLayoutBuilder`、`CadenzaEnvelopes`、`CadenzaPlacements`）全部调用点逐一核对；首参数按 Swift 规则省略外部标签，其后参数标签齐备。`LyricWord(text:startTime:endTime:syllables:)`、`LyricLine(words:startTime:endTime:fullText:translation:romanization:id:)` 构造器标签与 Core 实际签名一致，未改 Core。
+- Int/Double/CGFloat 混型：全分区除法、`max/min`、`*`、区间运算 grep 复核；64 位平台 `CGFloat` 为 `Double` 别名，同型乘法可直接编译；计数 Int 参与 Double/CGFloat 运算处均已显式包裹。
+- 不存在 API / 遗留名：`serifSystemFont`、`CFStringCreateSubstringWithRange`、`isCombiningMark` 属性、`spacingCombiningMark`、`shadowBlur` 属性、`>>>` 运算符、`Substring.upperBound` 在分区代码内 0 残留。
+- 下标与切片：`PartialRangeFrom<Int>` 下标已改 `Array(...)`；`Range<String.Index>` 仅用于 `String` 切片，未再赋给 `String.Index`。
+- 括号配平：分区 32 个源码 + 3 个测试文件，字符级剥离字符串 / 注释后 `()/{}/[]` 计数均为 0 差（自查脚本 `out\sweep-partition.ps1`，临时 gitignore 内）。
+- 复核过的未报错文件：`LyricService.swift`、`FumeTuning.swift`、`ClassicTuning.swift`、`CadenzaTuning.swift`、`TtmlLyricParser.swift`、`SharedMath.swift`、`WordOverlap.swift`、`WordGlow.swift`、`WordColoring.swift`、`WordPainter.swift`、`RenderHost.swift`、`SpringConverter.swift`、`SubtitleFontSizes.swift`、`TextDirection.swift`、`LyricVisualizersBootstrap.swift` 及三套 `*SettingsPanel.swift`，内部签名与调用标签一致。
+
+**边界与未决**
+
+- 未触碰 `Folia/Core/`、Stage、Sources、UI、Theme、Mods、Playback、Diorama、Partita；清单中 `LocalMetadataReader`、`Diorama*` 等错误属其他分区，本轮未改。
+- 未执行 git；临时脚本仅落 `out\`；本机 Windows 无 Swift 工具链，以上为静态核对，最终以 CI / macOS `xcodebuild` 编译与测试为准。

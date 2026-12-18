@@ -271,24 +271,26 @@ final class BodianAPI {
         }
         let tracks: [Int] = [Int(id) ?? 0]
         _ = try await call(path: "/api/service/playlist/music" + (liked ? "" : "/delete"),
-                           method: "POST", signed: true,
-                           body: ["playListId": fondId, "musicIdList": tracks])
+                           body: ["playListId": fondId, "musicIdList": tracks],
+                           method: "POST", signed: true)
     }
 
     func playlistTracksAdd(playlistId: String, trackIds: [Int]) async throws {
-        _ = try await call(path: "/api/service/playlist/music", method: "POST", signed: true,
-                           body: ["playListId": playlistId, "musicIdList": trackIds])
+        _ = try await call(path: "/api/service/playlist/music",
+                           body: ["playListId": playlistId, "musicIdList": trackIds],
+                           method: "POST", signed: true)
     }
 
     func playlistTracksDelete(playlistId: String, trackIds: [Int]) async throws {
-        _ = try await call(path: "/api/service/playlist/music/delete", method: "POST", signed: true,
-                           body: ["playListId": playlistId, "musicIdList": trackIds])
+        _ = try await call(path: "/api/service/playlist/music/delete",
+                           body: ["playListId": playlistId, "musicIdList": trackIds],
+                           method: "POST", signed: true)
     }
 
     // MARK: 扫码登录
 
     func qrKey() async throws -> String {
-        let data = try await call(path: "/api/ucenter/login/qrCode", anonymous: true, signed: true)
+        let data = try await call(path: "/api/ucenter/login/qrCode", signed: true, anonymous: true)
         let key = BodianJSON.string(data["qrCode"])
         guard !key.isEmpty else { throw SourceError(.invalidResponse, "波点二维码 key 缺失") }
         return key
@@ -297,15 +299,15 @@ final class BodianAPI {
     /// 返回：1 待扫 / 2 过期 / 3 已确认
     func qrStatus(key: String) async throws -> Int {
         let data = try await call(path: "/api/ucenter/login/qrCodeStatus",
-                                  params: ["qrCode": key], anonymous: true, signed: true)
+                                  params: ["qrCode": key], signed: true, anonymous: true)
         return BodianJSON.int(data["status"]) ?? 1
     }
 
     /// 确认登录：返回 token 与用户资料。
     func qrConfirm(key: String) async throws -> (token: String, user: UserAccount) {
-        let data = try await call(path: "/api/ucenter/users/login", method: "POST",
-                                  anonymous: true, signed: true,
-                                  body: ["authType": 10, "qrCode": key])
+        let data = try await call(path: "/api/ucenter/users/login",
+                                  body: ["authType": 10, "qrCode": key],
+                                  method: "POST", signed: true, anonymous: true)
         let token = BodianJSON.string(data["token"])
         let userInfo = BodianJSON.object(data["userInfo"]).isEmpty ? BodianJSON.object(data["user"]) : BodianJSON.object(data["userInfo"])
         let uid = BodianJSON.string(userInfo["uid"]).isEmpty ? BodianJSON.string(userInfo["id"]) : BodianJSON.string(userInfo["uid"])

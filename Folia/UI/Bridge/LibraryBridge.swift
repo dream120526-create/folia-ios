@@ -13,8 +13,8 @@ public final class LibraryBridge: ObservableObject {
     /// 本地音源模块提供的本地曲库存储；成员契约见任务书（songs / importFiles(urls:) / rescan()）。
     public let local: LocalLibraryStore
 
-    public init(local: LocalLibraryStore = LocalLibraryStore()) {
-        self.local = local
+    public init(local: LocalLibraryStore? = nil) {
+        self.local = local ?? LocalLibraryStore()
     }
 
     public var localSongs: [Song] { local.songs }

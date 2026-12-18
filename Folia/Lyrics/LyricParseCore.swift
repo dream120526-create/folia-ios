@@ -73,7 +73,7 @@ public func buildLineRenderHints(_ line: LyricLine) -> LineRenderHints {
         : rawDuration < RenderHintsConst.shortLineDurationThreshold ? .short : .normal
     let transitionMode: LyricTransitionMode = timingClass == .micro ? .none : timingClass == .short ? .fast : .normal
     let reveal: LyricWordRevealMode = timingClass == .micro ? .instant : timingClass == .short ? .fast : .normal
-    let timing = transitionTiming(rawDuration, transitionMode, reveal)
+    let timing = transitionTiming(rawDuration: rawDuration, mode: transitionMode, reveal: reveal)
 
     let lastWordEnd = max(lastWordEndTime(line), line.startTime)
     let linePassStart = lastWordEnd + timing.linePassHold
@@ -188,14 +188,14 @@ public func attachInterludes(_ lines: [LyricLine]) -> [LyricLine] {
     var out: [LyricLine] = []
     guard let first = lines.first else { return [] }
     if first.startTime > 3 {
-        out.append(makeInterlude(0.5, first.startTime - 0.5))
+        out.append(makeInterlude(start: 0.5, end: first.startTime - 0.5))
     }
     for (index, current) in lines.enumerated() {
         out.append(current)
         if let next = lines[safe: index + 1] {
             let gap = next.startTime - current.endTime
             if gap > 3 {
-                out.append(makeInterlude(current.endTime + 0.05, next.startTime - 0.05))
+                out.append(makeInterlude(start: current.endTime + 0.05, end: next.startTime - 0.05))
             }
         }
     }

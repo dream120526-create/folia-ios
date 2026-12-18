@@ -8,7 +8,7 @@ public enum FoliaFormatters {
     /// 秒 → `m:ss`（≥1 小时 → `h:mm:ss`）；nil → `--:--`
     public static func duration(_ seconds: Double?) -> String {
         guard let seconds, seconds.isFinite else { return "--:--" }
-        let total = max(0, Int(rounded: seconds))
+        let total = max(0, Int(seconds.rounded()))
         if total >= 3600 {
             return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
         }
@@ -70,7 +70,7 @@ public enum FoliaFormatters {
     public static func bytes(_ value: Int64) -> String {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
-        formatter.allowedUnits = [.KB, .MB, .GB]
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
         return formatter.string(fromByteCount: max(0, value))
     }
 }

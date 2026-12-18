@@ -77,9 +77,6 @@ enum FFmpegBridge {
             height = size.height
         }
         var bitrateKbps: Double = 0
-        if let bitRate = try? await asset.load(.bitrate) {
-            bitrateKbps = Double(bitRate) / 1000.0
-        }
         return [
             "durationSec": duration.seconds,
             "hasAudio": !audio.isEmpty,
@@ -93,24 +90,20 @@ enum FFmpegBridge {
 
     private static func avFoundationTranscode(input: URL, output: URL, options: [String: Any]) async throws -> [String: Any] {
         let asset = AVAsset(url: input)
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
+        // 预设映射（AVAssetExportSession.presetName 为只读，须在构造器传入）
+        let presetMap: [String: String] = [
+            "low": AVAssetExportPresetLowQuality,
+            "medium": AVAssetExportPresetMediumQuality,
+            "high": AVAssetExportPresetHighestQuality
+        ]
+        let presetName = (options["preset"] as? String).flatMap { presetMap[$0] } ?? AVAssetExportPresetHighestQuality
+        guard let session = AVAssetExportSession(asset: asset, presetName: presetName) else {
             throw FFmpegBridgeError.transcodeFailed("无法创建导出会话")
         }
         session.outputURL = output
         let rawFileType = options["fileType"] as? String
         session.outputFileType = rawFileType.flatMap { AVFileType(rawValue: $0) } ?? .mp4
         session.shouldOptimizeForNetworkUse = true
-        if let preset = options["preset"] as? String {
-            // 允许调用方指定预设（映射到 AVAssetExportPreset*）
-            let map: [String: String] = [
-                "low": AVAssetExportPresetLowQuality,
-                "medium": AVAssetExportPresetMediumQuality,
-                "high": AVAssetExportPresetHighestQuality
-            ]
-            if let p = map[preset] {
-                session.presetName = p
-            }
-        }
         await session.export()
         if session.status != .completed {
             throw FFmpegBridgeError.transcodeFailed(session.error?.localizedDescription ?? "导出未完成")
@@ -134,7 +127,7 @@ enum FFmpegBridge {
             let cgImage = try await generator.image(at: time).image
             let dir = AppPaths.caches.appendingPathComponent("Frames", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let outURL = dir.appendingPathComponent("frame-\(Int(time)).jpg")
+            let outURL = dir.appendingPathComponent("frame-\(Int(CMTimeGetSeconds(time))).jpg")
             let destination = CGImageDestinationCreateWithURL(outURL as CFURL, "public.jpeg" as CFString, 1, nil)
             guard let dest = destination else { throw FFmpegBridgeError.frameFailed("无法写入帧图片") }
             CGImageDestinationAddImage(dest, cgImage, nil)
@@ -172,7 +165,7 @@ extension FFmpegBridge {
         var encoder: UnsafeMutablePointer<AVCodecContext>?
         var swr: OpaquePointer?
         var sws: OpaquePointer?
-        var streamType: AVMediaType
+        var streamType: CFFmpeg.AVMediaType
     }
 
     // MARK: 探测
@@ -194,8 +187,7 @@ extension FFmpegBridge {
         var width = 0
         var height = 0
         for i in 0..<Int(ctx.pointee.nb_streams) {
-            guard let stream = ctx.pointee.streams[i] else { continue }
-            let codec = stream.pointee.codecpar
+            guard let stream = ctx.pointee.streams[i], let codec = stream.pointee.codecpar else { continue }
             if codec.pointee.codec_type == AVMEDIA_TYPE_AUDIO { hasAudio = true }
             if codec.pointee.codec_type == AVMEDIA_TYPE_VIDEO {
                 hasVideo = true
@@ -267,8 +259,20 @@ extension FFmpegBridge {
                         swsBilinear, nil, nil, nil)
                     av_frame_get_buffer(rgbFrame, 0)
                 }
-                sws_scale(sws, rawFrame.pointee.data, rawFrame.pointee.linesize, 0,
-                          decoder.pointee.height, rgbFrame.pointee.data, rgbFrame.pointee.linesize)
+                let srcData = Self.frameDataConst(rawFrame)
+                var dstData = Self.frameDataMutable(rgbFrame)
+                let srcLines = Self.frameLinesize(rawFrame)
+                let dstLines = Self.frameLinesize(rgbFrame)
+                srcData.withUnsafeBufferPointer { srcBuf in
+                    dstData.withUnsafeBufferPointer { dstBuf in
+                        srcLines.withUnsafeBufferPointer { srcStride in
+                            dstLines.withUnsafeBufferPointer { dstStride in
+                                sws_scale(sws, srcBuf.baseAddress, srcStride.baseAddress,
+                                          decoder.pointee.height, dstBuf.baseAddress, dstStride.baseAddress)
+                            }
+                        }
+                    }
+                }
 
                 let jpeg = try encodeMjpeg(frame: rgbFrame, width: decoder.pointee.width, height: decoder.pointee.height)
                 let dir = AppPaths.caches.appendingPathComponent("Frames", isDirectory: true)
@@ -300,12 +304,12 @@ extension FFmpegBridge {
 
         var outputCtx: UnsafeMutablePointer<AVFormatContext>?
         guard avformat_alloc_output_context2(&outputCtx, nil, nil, output.path) == 0,
-              let output = outputCtx else {
+              let outCtx = outputCtx else {
             throw FFmpegBridgeError.transcodeFailed("avformat_alloc_output_context2 失败")
         }
         defer {
-            avio_closep(&output.pointee.pb)
-            avformat_free_context(output)
+            avio_closep(&outCtx.pointee.pb)
+            avformat_free_context(outCtx)
         }
 
         let videoBitRate = Int64((options["videoBitrate"] as? Double) ?? 2_000_000)
@@ -315,16 +319,17 @@ extension FFmpegBridge {
 
         // 为每个输入流创建输出流与编解码上下文
         for i in 0..<Int(input.pointee.nb_streams) {
-            guard let inStream = input.pointee.streams[i] else { continue }
-            let type = inStream.pointee.codecpar.pointee.codec_type
+            guard let inStream = input.pointee.streams[i],
+                  let codecpar = inStream.pointee.codecpar else { continue }
+            let type = codecpar.pointee.codec_type
             guard type == AVMEDIA_TYPE_VIDEO || type == AVMEDIA_TYPE_AUDIO else { continue }
 
             var decoder: UnsafeMutablePointer<AVCodecContext>?
             let decIndex = openBestDecoder(input, type: type, decoderCtx: &decoder)
             guard decIndex >= 0, let decCtx = decoder else { continue }
 
-            guard let outStream = avformat_new_stream(output, nil) else { continue }
-            outStream.pointee.id = Int32(output.pointee.nb_streams - 1)
+            guard let outStream = avformat_new_stream(outCtx, nil) else { continue }
+            outStream.pointee.id = Int32(outCtx.pointee.nb_streams - 1)
 
             var encoder: UnsafeMutablePointer<AVCodecContext>?
             var sws: OpaquePointer?
@@ -382,10 +387,10 @@ extension FFmpegBridge {
         }
 
         // 写文件头（MP4 等复用器自带文件句柄；图片类 NOFILE 复用器不经此路径）
-        guard avio_open(&output.pointee.pb, output.path, avioFlagWrite) >= 0 else {
+        guard avio_open(&outCtx.pointee.pb, output.path, avioFlagWrite) >= 0 else {
             throw FFmpegBridgeError.transcodeFailed("avio_open 失败")
         }
-        guard avformat_write_header(output, nil) == 0 else {
+        guard avformat_write_header(outCtx, nil) == 0 else {
             throw FFmpegBridgeError.transcodeFailed("avformat_write_header 失败")
         }
 
@@ -406,7 +411,7 @@ extension FFmpegBridge {
             guard avcodec_send_packet(decoder, pkt) == 0 else { continue }
             while avcodec_receive_frame(decoder, inFrame) == 0 {
                 try encodeAndMux(pair: pair, encoder: encoder, inFrame: inFrame,
-                                 output: output, outStreamIndex: pair.outputIndex)
+                                 output: outCtx, outStreamIndex: pair.outputIndex)
                 av_frame_unref(inFrame)
             }
         }
@@ -418,24 +423,24 @@ extension FFmpegBridge {
             while avcodec_receive_frame(decoder, inFrame) == 0 {
                 guard let inFrame = inFrame, let encoder = pair.encoder else { break }
                 try encodeAndMux(pair: pair, encoder: encoder, inFrame: inFrame,
-                                 output: output, outStreamIndex: pair.outputIndex)
+                                 output: outCtx, outStreamIndex: pair.outputIndex)
                 av_frame_unref(inFrame)
             }
             avcodec_send_frame(pair.encoder, nil)
             while true {
                 var encPkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
                 let rc = avcodec_receive_packet(pair.encoder, encPkt)
-                guard rc == 0, let encPkt else { av_packet_free(&encPkt); break }
-                encPkt.pointee.stream_index = Int32(pair.outputIndex)
-                av_interleaved_write_frame(output, encPkt)
-                av_packet_unref(encPkt)
+                guard rc == 0, let packet = encPkt else { av_packet_free(&encPkt); break }
+                packet.pointee.stream_index = Int32(pair.outputIndex)
+                av_interleaved_write_frame(outCtx, packet)
+                av_packet_unref(packet)
                 av_packet_free(&encPkt)
             }
             if pair.swr != nil { swr_free(&pair.swr) }
             if pair.sws != nil { sws_freeContext(pair.sws) }
         }
 
-        av_write_trailer(output)
+        av_write_trailer(outCtx)
         return ["ok": true, "outputPath": output.path]
     }
 
@@ -444,7 +449,7 @@ extension FFmpegBridge {
     /// 打开指定类型的最佳流解码器，返回流下标（失败返回 -1）。
     private static func openBestDecoder(
         _ input: UnsafeMutablePointer<AVFormatContext>,
-        type: AVMediaType,
+        type: CFFmpeg.AVMediaType,
         decoderCtx: inout UnsafeMutablePointer<AVCodecContext>?
     ) -> Int {
         var codec: UnsafePointer<AVCodec>?
@@ -456,6 +461,30 @@ extension FFmpegBridge {
         guard avcodec_open2(ctx, codec, nil) == 0 else { return -1 }
         decoderCtx = ctx
         return index
+    }
+
+    // MARK: AVFrame 平面数组桥接（C 固定数组被 Swift 导入为 8 元组，转连续指针供 sws/swr 使用）
+
+    private static func frameDataConst(_ frame: UnsafeMutablePointer<AVFrame>) -> [UnsafePointer<UInt8>?] {
+        let d = frame.pointee.data
+        return [d.0.map { UnsafePointer(mutating: $0) },
+                d.1.map { UnsafePointer(mutating: $0) },
+                d.2.map { UnsafePointer(mutating: $0) },
+                d.3.map { UnsafePointer(mutating: $0) },
+                d.4.map { UnsafePointer(mutating: $0) },
+                d.5.map { UnsafePointer(mutating: $0) },
+                d.6.map { UnsafePointer(mutating: $0) },
+                d.7.map { UnsafePointer(mutating: $0) }]
+    }
+
+    private static func frameDataMutable(_ frame: UnsafeMutablePointer<AVFrame>) -> [UnsafeMutablePointer<UInt8>?] {
+        let d = frame.pointee.data
+        return [d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7]
+    }
+
+    private static func frameLinesize(_ frame: UnsafeMutablePointer<AVFrame>) -> [Int32] {
+        let l = frame.pointee.linesize
+        return [l.0, l.1, l.2, l.3, l.4, l.5, l.6, l.7]
     }
 
     /// 单帧编码入输出流；音频经 swr 重采样到编码器格式后送编码器。
@@ -475,14 +504,20 @@ extension FFmpegBridge {
                 throw FFmpegBridgeError.transcodeFailed("音频帧缓冲分配失败")
             }
             outFrame.pointee.sample_rate = encoder.pointee.sample_rate
-            outFrame.pointee.format = encoder.pointee.sample_fmt
+            outFrame.pointee.format = Int32(encoder.pointee.sample_fmt.rawValue)
             outFrame.pointee.nb_samples = inFrame.pointee.nb_samples
             outFrame.pointee.ch_layout = encoder.pointee.ch_layout
             guard av_frame_get_buffer(outFrame, 0) >= 0 else {
                 throw FFmpegBridgeError.transcodeFailed("音频重采样缓冲分配失败")
             }
-            swr_convert(swr, outFrame.pointee.data, outFrame.pointee.nb_samples,
-                        inFrame.pointee.data, inFrame.pointee.nb_samples)
+            let dstData = Self.frameDataMutable(outFrame)
+            let srcData = Self.frameDataConst(inFrame)
+            dstData.withUnsafeBufferPointer { dstBuf in
+                srcData.withUnsafeBufferPointer { srcBuf in
+                    swr_convert(swr, dstBuf.baseAddress, outFrame.pointee.nb_samples,
+                                srcBuf.baseAddress, inFrame.pointee.nb_samples)
+                }
+            }
             frameToEncode = outFrame
         }
 
@@ -491,10 +526,10 @@ extension FFmpegBridge {
         while true {
             var encPkt: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
             let rc = avcodec_receive_packet(encoder, encPkt)
-            guard rc == 0, let encPkt else { av_packet_free(&encPkt); break }
-            encPkt.pointee.stream_index = Int32(outStreamIndex)
-            av_interleaved_write_frame(output, encPkt)
-            av_packet_unref(encPkt)
+            guard rc == 0, let packet = encPkt else { av_packet_free(&encPkt); break }
+            packet.pointee.stream_index = Int32(outStreamIndex)
+            av_interleaved_write_frame(output, packet)
+            av_packet_unref(packet)
             av_packet_free(&encPkt)
         }
     }

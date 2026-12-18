@@ -83,7 +83,7 @@ enum FumeArticleLayoutBuilder {
             var heroTieCursor = 0
 
             for (blockIndex, entry) in filtered.enumerated() {
-                let variant = chooseVariant(entry.line, blockIndex, filtered.count)
+                let variant = chooseVariant(entry.line, index: blockIndex, total: filtered.count)
                 let heroSpanColumns = variant == "hero" ? min(columns, columns <= 1 ? 1 : 2) : 1
                 let heroSpanWidth = heroSpanColumns > 1
                     ? columnWidth * CGFloat(heroSpanColumns) + gap * CGFloat(heroSpanColumns - 1)
@@ -117,7 +117,8 @@ enum FumeArticleLayoutBuilder {
                         var candidates: [Int] = []
                         for start in 0...(columns - heroSpanColumns) {
                             var covered: CGFloat = 0
-                            for c in start..<(start + heroSpanColumns) {
+                            let endCol = start + heroSpanColumns
+                            for c in start..<endCol {
                                 covered = max(covered, columnHeights[c])
                             }
                             if covered < bestHeight { bestHeight = covered; candidates = [start] }
@@ -128,7 +129,8 @@ enum FumeArticleLayoutBuilder {
                         y = bestHeight
                         x = horizontalMargin + CGFloat(target) * (columnWidth + gap)
                             + max((heroSpanWidth - blockWidth) * 0.5, 0)
-                        for c in target..<(target + heroSpanColumns) {
+                        let targetEndCol = target + heroSpanColumns
+                        for c in target..<targetEndCol {
                             columnHeights[c] = y + lineHeight * CGFloat(linesForBlock.count) + blockGap
                         }
                     }
@@ -151,7 +153,7 @@ enum FumeArticleLayoutBuilder {
                 var renderLines: [FumeRenderLine] = []
                 for (li, text) in linesForBlock.enumerated() {
                     let font = WordPainter.font(theme: theme, size: fontPx)
-                    let lw = WordPainter.measure(text, font)
+                    let lw = WordPainter.measure(text, font: font)
                     let left = variant == "hero" ? max((blockWidth - lw) * 0.08, 0) : 0
                     renderLines.append(FumeRenderLine(text: text, left: left, top: CGFloat(li) * lineHeight, width: lw))
                 }
@@ -198,7 +200,7 @@ enum FumeArticleLayoutBuilder {
             blocks: blocks,
             blockBySourceLineIndex: byIndex,
             chronologicalBlocks: chronological,
-            width: paperWidth + max(viewport.width * 0.86, 280) * 2,
+            width: paperWidth + max(viewport.width * 0.86, 280) * 2.0,
             height: finalLayout.height,
             lastChronologicalRenderEndTime: chronological.last.map { lineRenderEndTime($0.line) } ?? -.infinity)
     }
@@ -245,7 +247,7 @@ enum FumeArticleLayoutBuilder {
         var current = ""
         var currentWidth: CGFloat = 0
         for token in tokens {
-            let w = WordPainter.measure(token, font)
+            let w = WordPainter.measure(token, font: font)
             let spaceWidth = current.isEmpty ? 0 : fontPx * 0.15
             if currentWidth + spaceWidth + w > innerWidth, !current.isEmpty {
                 lines.append(current)

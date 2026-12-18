@@ -48,7 +48,7 @@ final class ModRuntimeContext: @unchecked Sendable {
     private var locales: [String: String] = [:]
     private let tree = MirrorTree()
     private var disposers: [JSValue] = []
-    private var timers: [Int: DispatchSourceTimer] = []
+    private var timers: [Int: DispatchSourceTimer] = [:]
     private var timerNextId = 1
     private var rpcListeners: [String: [Int: JSValue]] = [:]
     private var rpcNextId = 1
@@ -132,9 +132,9 @@ final class ModRuntimeContext: @unchecked Sendable {
     /// 激活后把注册表内的视觉器条目包装成渲染器并注册到宿主样式注册表。
     func registerHostRenderers() {
         let regs = registry.snapshot(.visualizer)
-        let newRenderers = regs.map { ModVisualizerRenderer(context: self, registration: $0) }
-        renderers = newRenderers
         Task { @MainActor in
+            let newRenderers = regs.map { ModVisualizerRenderer(context: self, registration: $0) }
+            renderers = newRenderers
             for renderer in newRenderers {
                 VisualizerRegistry.shared.registerMod(renderer, styleID: renderer.styleID)
             }
@@ -146,11 +146,11 @@ final class ModRuntimeContext: @unchecked Sendable {
     /// 宿主向模组派发事件；在模组串行队列内回调处理器。
     func dispatchEvent(type: String, payload: [String: Any] = [:]) {
         queue.async { [weak self] in
-            guard let self, let handlers = self.eventHandlers[type] else { return }
+            guard let self, let context = self.context, let handlers = self.eventHandlers[type] else { return }
             let jsonPayload: [String: JSONValue] = payload.mapValues { ModJSONBridge.jsonValue($0) }
-            let payloadValue = Self.jsValue(.object(jsonPayload), in: self.context)
+            let payloadValue = Self.jsValue(.object(jsonPayload), in: context)
             for handler in handlers.values {
-                try? self.callJS(handler, arguments: [payloadValue ?? JSValue(undefinedIn: self.context)])
+                try? self.callJS(handler, arguments: [payloadValue ?? JSValue(undefinedIn: context)])
             }
         }
     }
@@ -192,11 +192,12 @@ final class ModRuntimeContext: @unchecked Sendable {
     private func setupContext(localesFolder: String?, files: [String: Data]) throws {
         filesCache = files
         let js = JSContext()
-        js.exceptionHandler = { _, exc in
+        self.context = js
+        js.exceptionHandler = { [weak self] _, exc in
+            guard let self else { return }
             let msg = exc?.toString() ?? "unknown"
             FoliaLog.info("mod.\(self.modId)", "JS 异常：\(msg)")
         }
-        self.context = js
 
         loadLocales(folder: localesFolder, files: files)
         installBootstrap()
@@ -218,12 +219,12 @@ final class ModRuntimeContext: @unchecked Sendable {
             let msg = message.toString() ?? ""
             FoliaLog.info("mod.\(self.modId)", "[\(lvl)] \(msg)")
         }
-        context.globalObject.setObject(logBlock, forKey: "__foliumLog")
+        context.globalObject["__foliumLog"] = logBlock
 
         // MARK: 存储桥
         let storageGet: @convention(block) (JSValue) -> JSValue? = { key in
             guard let k = key.toString() else { return nil }
-            return Self.jsValue(self.storage.get(k), in: context)
+            return Self.jsValue(self.storage.get(k) ?? .null, in: context)
         }
         let storageSet: @convention(block) (JSValue, JSValue) -> JSValue? = { key, value in
             guard let k = key.toString() else { return nil }
@@ -244,11 +245,11 @@ final class ModRuntimeContext: @unchecked Sendable {
         let storageKeys: @convention(block) () -> JSValue? = {
             JSValue(object: self.storage.keys(), in: context)
         }
-        context.globalObject.setObject(storageGet, forKey: "__foliumStorageGet")
-        context.globalObject.setObject(storageSet, forKey: "__foliumStorageSet")
-        context.globalObject.setObject(storageHas, forKey: "__foliumStorageHas")
-        context.globalObject.setObject(storageDelete, forKey: "__foliumStorageDelete")
-        context.globalObject.setObject(storageKeys, forKey: "__foliumStorageKeys")
+        context.globalObject["__foliumStorageGet"] = storageGet
+        context.globalObject["__foliumStorageSet"] = storageSet
+        context.globalObject["__foliumStorageHas"] = storageHas
+        context.globalObject["__foliumStorageDelete"] = storageDelete
+        context.globalObject["__foliumStorageKeys"] = storageKeys
 
         // MARK: 定时器桥
         let timerAdd: @convention(block) (JSValue, JSValue, JSValue) -> Void = { ms, repeats, callback in
@@ -258,7 +259,7 @@ final class ModRuntimeContext: @unchecked Sendable {
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
             let repeating = repeats.toBool()
             timer.schedule(deadline: .now() + interval / 1000.0,
-                           repeating: repeating ? interval / 1000.0 : .never)
+                           repeating: repeating ? .milliseconds(Int(interval)) : .never)
             timer.setEventHandler { [weak self] in
                 guard let self else { return }
                 try? self.callJS(cb, arguments: [])
@@ -268,11 +269,11 @@ final class ModRuntimeContext: @unchecked Sendable {
             timer.resume()
         }
         let timerRemove: @convention(block) (JSValue) -> Void = { id in
-            guard let t = self.timers.removeValue(forKey: id.toInt32()) else { return }
+            guard let t = self.timers.removeValue(forKey: Int(id.toInt32())) else { return }
             t.cancel()
         }
-        context.globalObject.setObject(timerAdd, forKey: "__foliumTimerAdd")
-        context.globalObject.setObject(timerRemove, forKey: "__foliumTimerRemove")
+        context.globalObject["__foliumTimerAdd"] = timerAdd
+        context.globalObject["__foliumTimerRemove"] = timerRemove
 
         // MARK: DOM 镜像桥
         let allocNode: @convention(block) (JSValue) -> JSValue? = { tag in
@@ -301,15 +302,15 @@ final class ModRuntimeContext: @unchecked Sendable {
             default: break
             }
         }
-        context.globalObject.setObject(allocNode, forKey: "__foliumAllocNode")
-        context.globalObject.setObject(domOp, forKey: "__foliumDomOp")
+        context.globalObject["__foliumAllocNode"] = allocNode
+        context.globalObject["__foliumDomOp"] = domOp
 
         // MARK: i18n 桥
         let i18nText: @convention(block) (JSValue, JSValue) -> JSValue? = { key, params in
             let text = self.lookupI18n(key.toString() ?? "", params: Self.dict(params))
             return JSValue(object: text, in: context)
         }
-        context.globalObject.setObject(i18nText, forKey: "__foliumI18nText")
+        context.globalObject["__foliumI18nText"] = i18nText
 
         // MARK: 注册表桥
         let register: @convention(block) (JSValue, JSValue) -> JSValue? = { kind, def in
@@ -322,13 +323,13 @@ final class ModRuntimeContext: @unchecked Sendable {
             self.registry.register(kind: modKind, reg: reg)
             return JSValue(object: ["id": "\(self.modId):\(localId)"], in: context)
         }
-        context.globalObject.setObject(register, forKey: "__foliumRegister")
+        context.globalObject["__foliumRegister"] = register
 
         // MARK: dispose 桥
         let onDispose: @convention(block) (JSValue) -> Void = { disposer in
             if let fn = disposer as JSValue? { self.disposers.append(fn) }
         }
-        context.globalObject.setObject(onDispose, forKey: "__foliumOnDispose")
+        context.globalObject["__foliumOnDispose"] = onDispose
 
         // MARK: 网络桥（Promise 由原生回调 resolve/reject）
         let netFetch: @convention(block) (JSValue, JSValue, JSValue, JSValue) -> Void =
@@ -336,7 +337,7 @@ final class ModRuntimeContext: @unchecked Sendable {
             guard let resolveFn = resolve as JSValue?, let rejectFn = reject as JSValue? else { return }
             Task { await self.performNetFetch(url: url, options: options, resolve: resolveFn, reject: rejectFn) }
         }
-        context.globalObject.setObject(netFetch, forKey: "__foliumNetFetch")
+        context.globalObject["__foliumNetFetch"] = netFetch
 
         // MARK: FFmpeg 桥（probe / transcode / extractFrame，Promise 回调）
         let ffmpegProbe: @convention(block) (JSValue, JSValue, JSValue) -> Void = { input, resolve, reject in
@@ -349,15 +350,15 @@ final class ModRuntimeContext: @unchecked Sendable {
         let ffmpegExtract: @convention(block) (JSValue, JSValue, JSValue) -> Void = { options, resolve, reject in
             Task { await self.ffmpegExtract(options: Self.dict(options), resolve: resolve, reject: reject) }
         }
-        context.globalObject.setObject(ffmpegProbe, forKey: "__foliumFfmpegProbe")
-        context.globalObject.setObject(ffmpegTranscode, forKey: "__foliumFfmpegTranscode")
-        context.globalObject.setObject(ffmpegExtract, forKey: "__foliumFfmpegExtract")
+        context.globalObject["__foliumFfmpegProbe"] = ffmpegProbe
+        context.globalObject["__foliumFfmpegTranscode"] = ffmpegTranscode
+        context.globalObject["__foliumFfmpegExtract"] = ffmpegExtract
 
         // MARK: 帧监听桥
         let frameOn: @convention(block) (JSValue) -> Void = { listener in
             if let fn = listener as JSValue? { self.frameListeners.append(fn) }
         }
-        context.globalObject.setObject(frameOn, forKey: "__foliumFrameOn")
+        context.globalObject["__foliumFrameOn"] = frameOn
 
         // MARK: 事件总线桥（on 校验类型；未知事件抛 unknown-event，实验接口未声明抛 experimental-not-declared）
         let unsubscribe: @convention(block) (JSValue) -> Void = { idValue in
@@ -368,7 +369,7 @@ final class ModRuntimeContext: @unchecked Sendable {
                 self.eventHandlers[type] = table
             }
         }
-        context.globalObject.setObject(unsubscribe, forKey: "__foliumEventsUnsubscribe")
+        context.globalObject["__foliumEventsUnsubscribe"] = unsubscribe
 
         let eventsOn: @convention(block) (JSValue, JSValue, JSValue) -> JSValue? = { type, handler, _ in
             guard let typeStr = type.toString() else { return nil }
@@ -391,7 +392,7 @@ final class ModRuntimeContext: @unchecked Sendable {
             })()
             """)
         }
-        context.globalObject.setObject(eventsOn, forKey: "__foliumEventsOn")
+        context.globalObject["__foliumEventsOn"] = eventsOn
 
         // MARK: RPC 桥
         let rpcOn: @convention(block) (JSValue, JSValue) -> Void = { name, listener in
@@ -406,8 +407,8 @@ final class ModRuntimeContext: @unchecked Sendable {
                 try? self.callJS(resolveFn, arguments: [JSValue(undefinedIn: self.context)])
             }
         }
-        context.globalObject.setObject(rpcOn, forKey: "__foliumRpcOn")
-        context.globalObject.setObject(rpcCall, forKey: "__foliumRpcCall")
+        context.globalObject["__foliumRpcOn"] = rpcOn
+        context.globalObject["__foliumRpcCall"] = rpcCall
     }
 
     private func installFoliaAPI() {
@@ -519,7 +520,7 @@ final class ModRuntimeContext: @unchecked Sendable {
         let defaultTimeout = sourceExempt ? 15_000 : 15_000
         let maxTimeout = sourceExempt ? nil : 60_000
         let asked = (opts["timeoutMs"] as? Double) ?? Double(defaultTimeout)
-        let timeoutMs = maxTimeout.map { min($0, asked) } ?? asked
+        let timeoutMs = maxTimeout.map { Swift.min(Double($0), asked) } ?? asked
         let maxBody = sourceExempt ? nil : 5_242_880
 
         do {

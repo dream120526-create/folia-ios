@@ -3,7 +3,7 @@ import Combine
 
 // MARK: - 命令面板（对齐上游命令系统简化入口：切样式 / 切音源 / 播放控制 / 模组命令）
 
-private struct PaletteCommand: Identifiable {
+struct PaletteCommand: Identifiable {
     let id: String
     let title: String
     let keywords: [String]
@@ -30,15 +30,15 @@ final class CommandPaletteModel: ObservableObject {
         // 播放控制
         list.append(PaletteCommand(id: "play-toggle", title: FoliaStrings.play,
                                    keywords: ["play", "pause", "播放", "暂停"]) {
-            playback.togglePlayPause()
+            self.playback.togglePlayPause()
         })
         list.append(PaletteCommand(id: "next", title: "下一首",
                                    keywords: ["next", "下一首", "切歌"]) {
-            playback.next()
+            self.playback.next()
         })
         list.append(PaletteCommand(id: "previous", title: "上一首",
                                    keywords: ["previous", "上一首"]) {
-            playback.previous()
+            self.playback.previous()
         })
 
         // 歌词样式切换（内置六套 + 模组样式，统一用 styleID）
@@ -53,7 +53,7 @@ final class CommandPaletteModel: ObservableObject {
         }
 
         // 音源切换
-        for source in env.sources.sources {
+        for source in self.env.sources.sources {
             list.append(PaletteCommand(id: "source-\(source.id)",
                                        title: "音源：\(source.displayName)",
                                        keywords: ["source", "音源", source.id]) {
@@ -62,7 +62,7 @@ final class CommandPaletteModel: ObservableObject {
         }
 
         // 模组注册命令（执行入口由模组运行时提供；面板先列出可调用项）
-        for command in env.modRuntime?.modCommands() ?? [] {
+        for command in self.env.modRuntime?.modCommands() ?? [] {
             list.append(PaletteCommand(id: command.id, title: command.title,
                                        keywords: command.keywords) { })
         }

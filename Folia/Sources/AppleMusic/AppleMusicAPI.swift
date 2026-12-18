@@ -104,7 +104,7 @@ final class AppleMusicAPI {
         let id = AppleMusicJSON.string(item["id"])
         let name = AppleMusicJSON.string(attrs["name"])
         let artwork = AppleMusicJSON.object(attrs["artwork"])
-        let avatar = artworkURL(AppleMusicJSON.string(artwork["url"]))
+        let avatar = Self.artworkURL(AppleMusicJSON.string(artwork["url"]))
         guard !id.isEmpty else { throw SourceError(.invalidResponse, "Apple Music 账号资料缺失") }
         return UserAccount(id: id, nickname: name.isEmpty ? "Apple Music" : name, avatarUrl: avatar.isEmpty ? nil : avatar)
     }
@@ -114,6 +114,7 @@ final class AppleMusicAPI {
     func search(term: String, storefront: String, limit: Int, offset: Int) async throws -> [Any] {
         let json = try await request(method: "GET", path: "/catalog/\(storefront)/search",
                                     query: ["term": term, "types": "songs", "limit": String(limit), "offset": String(offset)])
+            as? [String: Any] ?? [:]
         let results = AppleMusicJSON.object(json["results"])
         let songs = AppleMusicJSON.object(results["songs"])
         return AppleMusicJSON.array(songs["data"])
@@ -126,37 +127,37 @@ final class AppleMusicAPI {
 
     func albumTracks(id: String, storefront: String, limit: Int, offset: Int) async throws -> [Any] {
         let json = try await request(method: "GET", path: "/catalog/\(storefront)/albums/\(id)/tracks",
-                                    query: ["limit": String(limit), "offset": String(offset)])
+                                    query: ["limit": String(limit), "offset": String(offset)]) as? [String: Any] ?? [:]
         return AppleMusicJSON.array(json["data"])
     }
 
     func artistSongs(id: String, storefront: String, limit: Int, offset: Int) async throws -> [Any] {
         let json = try await request(method: "GET", path: "/catalog/\(storefront)/artists/\(id)/view/top-songs",
-                                    query: ["limit": String(limit), "offset": String(offset)])
+                                    query: ["limit": String(limit), "offset": String(offset)]) as? [String: Any] ?? [:]
         return AppleMusicJSON.array(json["data"])
     }
 
     func librarySongs(limit: Int, offset: Int) async throws -> [Any] {
         let json = try await request(method: "GET", path: "/me/library/songs",
-                                    query: ["limit": String(limit), "offset": String(offset), "include": "catalog"])
+                                    query: ["limit": String(limit), "offset": String(offset), "include": "catalog"]) as? [String: Any] ?? [:]
         return AppleMusicJSON.array(json["data"])
     }
 
     func libraryAlbums(limit: Int, offset: Int) async throws -> [Any] {
         let json = try await request(method: "GET", path: "/me/library/albums",
-                                    query: ["limit": String(limit), "offset": String(offset)])
+                                    query: ["limit": String(limit), "offset": String(offset)]) as? [String: Any] ?? [:]
         return AppleMusicJSON.array(json["data"])
     }
 
     func playlists(limit: Int, offset: Int) async throws -> [Any] {
         let json = try await request(method: "GET", path: "/me/library/playlists",
-                                    query: ["limit": String(limit), "offset": String(offset), "extend": "tags"])
+                                    query: ["limit": String(limit), "offset": String(offset), "extend": "tags"]) as? [String: Any] ?? [:]
         return AppleMusicJSON.array(json["data"])
     }
 
     func playlistTracks(id: String, limit: Int, offset: Int) async throws -> [Any] {
         let json = try await request(method: "GET", path: "/me/library/playlists/\(id)/tracks",
-                                    query: ["limit": String(limit), "offset": String(offset), "include": "catalog"])
+                                    query: ["limit": String(limit), "offset": String(offset), "include": "catalog"]) as? [String: Any] ?? [:]
         return AppleMusicJSON.array(json["data"])
     }
 
@@ -164,7 +165,8 @@ final class AppleMusicAPI {
         let json = try await request(method: "GET", path: "/catalog/\(storefront)/songs/\(songId)/syllable-lyrics") as? [String: Any] ?? [:]
         let data = AppleMusicJSON.array(json["data"])
         guard let first = data.first else { return nil }
-        let attrs = AppleMusicJSON.object(first["attributes"])
+        let root = AppleMusicJSON.object(first)
+        let attrs = AppleMusicJSON.object(root["attributes"])
         let ttml = AppleMusicJSON.string(attrs["ttml"])
         return ttml.isEmpty ? nil : ttml
     }

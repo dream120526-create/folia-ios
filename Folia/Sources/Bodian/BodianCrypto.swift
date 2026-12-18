@@ -38,8 +38,9 @@ enum BodianCrypto {
         guard content.range(of: "<-?\\d+,-?\\d+>", options: .regularExpression) != nil else { return nil }
         var factors = 11
         if let regex = try? NSRegularExpression(pattern: "\\[kuwo:([0-7]+)"),
-           let match = regex.firstMatch(in: content, range: NSRange(content.startIndex..., in: content)) {
-            factors = Int(String(content[match.range(at: 1)]), radix: 8) ?? 11
+           let match = regex.firstMatch(in: content, range: NSRange(content.startIndex..., in: content)),
+           let capture = Range(match.range(at: 1), in: content) {
+            factors = Int(String(content[capture]), radix: 8) ?? 11
         }
         let startFactor = factors / 10
         let durationFactor = factors % 10
@@ -49,13 +50,14 @@ enum BodianCrypto {
         guard let regex = try? NSRegularExpression(pattern: "<(-?\\d+),(-?\\d+)>") else { return nil }
         var result = cleaned
         for match in regex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)).reversed() {
-            guard let lRange = Range(match.range(at: 1), in: result),
+            guard let wholeRange = Range(match.range, in: result),
+                  let lRange = Range(match.range(at: 1), in: result),
                   let rRange = Range(match.range(at: 2), in: result) else { continue }
             let left = Int(result[lRange]) ?? 0
             let right = Int(result[rRange]) ?? 0
             let start = Int(abs(Double(left + right) / (2.0 * Double(startFactor))))
             let duration = Int(abs(Double(left - right) / (2.0 * Double(durationFactor))))
-            result.replaceSubrange(match.range, with: "<\(start),\(duration)>")
+            result.replaceSubrange(wholeRange, with: "<\(start),\(duration)>")
         }
         return result
     }

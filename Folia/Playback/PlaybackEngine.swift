@@ -156,14 +156,12 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         deckB = Deck(engine: engine)
 
         let chain = equalizer.chain
-        engine.attach(chain.dynamics)
         engine.attach(chain.reverb)
         engine.attach(equalizer.eqNode)
 
-        // 双节点汇入同一效果链：滤波/染色在样本级（SignalDsp），压缩 → 混响 → 十段 EQ → 主混音。
-        engine.connect(deckA.pitch, to: chain.dynamics, format: nil)
-        engine.connect(deckB.pitch, to: chain.dynamics, format: nil)
-        engine.connect(chain.dynamics, to: chain.reverb, format: nil)
+        // 双节点汇入同一效果链：滤波/染色/压缩在样本级（SignalDsp），混响 → 十段 EQ → 主混音。
+        engine.connect(deckA.pitch, to: chain.reverb, format: nil)
+        engine.connect(deckB.pitch, to: chain.reverb, format: nil)
         engine.connect(chain.reverb, to: equalizer.eqNode, format: nil)
         engine.connect(equalizer.eqNode, to: engine.mainMixerNode, format: nil)
 

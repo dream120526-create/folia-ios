@@ -90,9 +90,10 @@ public final class DioramaParticleModel {
         let accent = colorToSIMD(Color(css: input.theme.accentColor))
         let secondary = colorToSIMD(Color(css: input.theme.secondaryColor))
         let rate = dioramaColorDampRate
-        dampPrimary = dampPrimary + (primary - dampPrimary) * (1 - Foundation.exp(-rate * dt))
-        dampAccent = dampAccent + (accent - dampAccent) * (1 - Foundation.exp(-rate * dt))
-        dampSecondary = dampSecondary + (secondary - dampSecondary) * (1 - Foundation.exp(-rate * dt))
+        let k = Float(1 - Foundation.exp(-rate * dt))
+        dampPrimary = dampPrimary + (primary - dampPrimary) * k
+        dampAccent = dampAccent + (accent - dampAccent) * k
+        dampSecondary = dampSecondary + (secondary - dampSecondary) * k
     }
 
     /// 上游 DIORAMA_CLUSTER_COLLISION_LINE_SPAN（dioramaGeometry.ts:13）：簇间冲突检测跨度。
@@ -129,10 +130,13 @@ public final class DioramaParticleModel {
                 case .cone: guard visibility.ribbons else { continue }
                 case .torus: guard visibility.rings else { continue }
                 }
+                let localR = Float(spec.r)
+                let localU = Float(spec.u)
+                let localD = Float(spec.d)
                 let world = frame.position
-                    + frame.right * spec.r
-                    + frame.up * spec.u
-                    + frame.forward * spec.d
+                    + frame.right * localR
+                    + frame.up * localU
+                    + frame.forward * localD
                     + frame.right * Float(placement.offsetR)
                     + frame.up * Float(placement.offsetU)
                 let anchor = DioramaClusterAnchor(

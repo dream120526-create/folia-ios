@@ -43,7 +43,10 @@ public enum LyricSegmentation {
             var range = CFRangeMake(0, 0)
             while CFStringTokenizerAdvanceToNextToken(cfTokenizer) != CFStringTokenizerTokenType(rawValue: 0) {
                 range = CFStringTokenizerGetCurrentTokenRange(cfTokenizer)
-                let token = (CFStringCreateSubstringWithRange(kCFAllocatorDefault, cfString, range) as String?) ?? ""
+                guard range.location >= 0, range.location + range.length <= trimmed.utf16.count else { continue }
+                let start = String.Index(utf16Offset: range.location, in: trimmed)
+                let end = String.Index(utf16Offset: range.location + range.length, in: trimmed)
+                let token = String(trimmed[start..<end])
                 if !token.trimmingCharacters(in: .whitespaces).isEmpty { tokens.append(token) }
             }
         }

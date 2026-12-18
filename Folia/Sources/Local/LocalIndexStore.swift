@@ -202,7 +202,7 @@ final class LocalIndexStore: @unchecked Sendable {
     }
 
     func folders() -> [(name: String, count: Int)] {
-        grouped(column: "folder")
+        grouped(column: "folder").map { ($0.name, $0.count) }
     }
 
     private func grouped(column: String) -> [(name: String, count: Int, artist: String?)] {
@@ -213,7 +213,7 @@ final class LocalIndexStore: @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         var out: [(name: String, count: Int, artist: String?)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            let name = String(cString: sqlite3_column_text(stmt, 0) ?? "")
+            let name = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
             let count = Int(sqlite3_column_int(stmt, 1))
             if !name.isEmpty { out.append((name, count, nil)) }
         }
@@ -232,7 +232,7 @@ final class LocalIndexStore: @unchecked Sendable {
 
     private func tracks(where ids: [String]) -> [LocalTrack] {
         guard let db, !ids.isEmpty else { return [] }
-        let placeholders = ids.map { "?" }.joined(separator: ",")
+        let placeholders = ids.map { _ in "?" }.joined(separator: ",")
         var stmt: OpaquePointer?
         let sql = "SELECT payload FROM tracks WHERE id IN (\(placeholders));"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
@@ -269,11 +269,11 @@ final class LocalIndexStore: @unchecked Sendable {
             }
         }
         for scalar in normalized.unicodeScalars {
-            if scalar.isASCII, scalar.isLetter || scalar.isNumber {
+            if scalar.isASCII, scalar.properties.isLetter || scalar.properties.isNumber {
                 latinRun.append(Character(scalar))
             } else {
                 flushLatin()
-                if !scalar.properties.isWhitespace, !scalar.properties.isPunctuation {
+                if !scalar.properties.isWhitespace, !CharacterSet.punctuationCharacters.contains(scalar) {
                     tokens.append(String(scalar))
                 }
             }

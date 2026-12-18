@@ -4,8 +4,8 @@ import AVFoundation
 // MARK: - 自定义样本级 DSP（上游无对应公开 AU 节点的效果在此实现）
 // 曲线/参数行为对齐上游 src/services/audioEffects：
 //   highpass/lowpass 二阶 Butterworth 双二阶；drive tanh 饱和；crush 阶梯量化；
-//   wow 慢 LFO 调制短延迟；noise 黑胶底噪；width 立体声 mid/side 宽度矩阵。
-// punch(压缩)/space(混响) 由 AudioEffectChain 内的 AU 节点承担。
+//   wow 慢 LFO 调制短延迟；noise 黑胶底噪；width 立体声 mid/side 宽度矩阵；
+//   punch 前馈压缩（阈值/比率/attack/release/补偿增益）；space(混响) 由 AudioEffectChain 内 AU 节点承担。
 
 final class SignalDsp {
     private var driveAmount: Double = 0
@@ -17,6 +17,15 @@ final class SignalDsp {
     private var lowpassFreq: Double = 20000
     private var sampleRate: Double = 44100
     private var enabled: Bool = false
+
+    // punch 压缩器状态（跨缓冲保持）
+    private var punchAmount: Double = 0
+    private var compEnvDB: [Float] = []
+    private var compThresholdDB: Double = 0
+    private var compRatio: Double = 1
+    private var compMakeupDB: Double = 0
+    private var compAttackCoeff: Double = 0
+    private var compReleaseCoeff: Double = 0
 
     private let hp = BiquadFilter()
     private let lp = BiquadFilter()
@@ -36,6 +45,19 @@ final class SignalDsp {
         width = effects.value(.width)
         highpassFreq = effects.value(.highpass)
         lowpassFreq = effects.value(.lowpass)
+
+        punchAmount = effects.value(.punch)
+        if punchAmount > 0 {
+            // 阈值 −6−punch×26 dB；比率 1+punch×7；attack 8ms / release 180ms；补偿增益 punch×3 dB
+            compThresholdDB = -6.0 - punchAmount * 26.0
+            compRatio = 1.0 + punchAmount * 7.0
+            compMakeupDB = punchAmount * 3.0
+            compAttackCoeff = exp(-1.0 / (0.008 * sampleRate))
+            compReleaseCoeff = exp(-1.0 / (0.180 * sampleRate))
+        } else {
+            compEnvDB.removeAll(keepingCapacity: true)
+        }
+
         if wowAmount == 0 {
             wowBuffer.removeAll(keepingCapacity: true)
             wowWriteIndex = 0
@@ -72,6 +94,9 @@ final class SignalDsp {
         }
         if wowAmount > 0 {
             applyWow(channels: channels, count: channelCount, frames: frameCount, amount: wowAmount)
+        }
+        if punchAmount > 0 {
+            applyCompressor(channels: channels, count: channelCount, frames: frameCount)
         }
     }
 
@@ -224,6 +249,34 @@ final class SignalDsp {
                 wowWriteIndex = (wowWriteIndex + 1) % capacity
                 samples[i] = Float(Double(samples[i]) * (1 - wet) + Double(delayed) * wet)
             }
+        }
+    }
+
+    // MARK: - Punch 前馈压缩（阈值/比率/包络跟随/补偿增益）
+
+    private func applyCompressor(channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        if compEnvDB.count != count {
+            compEnvDB = [Float](repeating: 0, count: count)
+        }
+        let threshold = compThresholdDB
+        let ratio = compRatio
+        let makeup = compMakeupDB
+        let attack = compAttackCoeff
+        let release = compReleaseCoeff
+        for ch in 0..<count {
+            let samples = channels[ch]
+            var env = Double(compEnvDB[ch])
+            for i in 0..<frames {
+                let x = Double(samples[i])
+                let levelDB = 20 * log10(abs(x) + 1e-7)
+                let over = max(0.0, levelDB - threshold)
+                let targetDB = -over * (1.0 - 1.0 / ratio)
+                let coeff = targetDB < env ? attack : release
+                env = targetDB + coeff * (env - targetDB)
+                let gainDB = env + makeup
+                samples[i] = Float(x * pow(10.0, gainDB / 20.0))
+            }
+            compEnvDB[ch] = Float(env)
         }
     }
 }

@@ -98,7 +98,7 @@ final class AudioAnalysisProvider: AudioAnalysisProviding {
         }
 
         var split = DSPSplitComplex(realp: &packedRe, imagp: &packedIm)
-        vDSP_fft_zrip(setup, &split, 1, log2n, kFFTDirection_Forward)
+        vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
 
         var magnitudes = [Float](repeating: 0, count: n / 2 + 1)
         magnitudes[0] = abs(packedRe[0])

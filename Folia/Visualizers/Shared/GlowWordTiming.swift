@@ -53,7 +53,7 @@ public enum GlowWordTiming {
     }
 
     public static func displayDuration(word: LyricWord, profile: GlowWordRenderProfile) -> Double {
-        let activeEnd = activeEndTime(word, profile)
+        let activeEnd = activeEndTime(word: word, profile: profile)
         let minDuration: Double
         switch profile.wordRevealMode {
         case .instant: minDuration = 0.08

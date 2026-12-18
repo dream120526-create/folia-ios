@@ -9,6 +9,7 @@ import Foundation
 // 目录/资料库/TTML 歌词/红心/歌单改动走 Web API（api.music.apple.com，developer token + music-user-token）。
 // Apple DRM 曲目不对外暴露可直接播放的公开直链；audioStream 如实抛 notAvailable。
 
+@MainActor
 final class AppleMusicSource: AudioSource {
     let id = "appleMusic"
     let displayName = "Apple Music"
@@ -250,6 +251,7 @@ final class AppleMusicSource: AudioSource {
 
 // MARK: - Companion 网页登录会话（可见 WKWebView 拦截回跳后调 complete）
 
+@MainActor
 final class AppleMusicCompanionLoginSession: QRLoginSession {
     let qrPayload: String
     private let driver: AppleMusicCompanionDriver

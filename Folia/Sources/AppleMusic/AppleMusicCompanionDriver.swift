@@ -13,9 +13,6 @@ import WebKit
 //   status: mk.nowPlayingItem.attributes.playParams.catalogId || item.id；isPlaying；currentPlaybackTime；
 //           attributes.durationInMillis
 
-/// 持久化标识（与可见登录 WebView 共用同一数据 store，cookie 不随会话丢失）。
-private let companionDataStoreIdentifier = "folia-appleMusic-companion"
-
 @MainActor
 final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
 
@@ -26,11 +23,7 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
 
     init(storefront: String) {
         self.storefront = storefront
-        if let identifier = WKWebsiteDataStoreIdentifier(rawValue: companionDataStoreIdentifier) {
-            self.dataStore = WKWebsiteDataStore(forIdentifier: identifier)
-        } else {
-            self.dataStore = .default()
-        }
+        self.dataStore = .default()
     }
 
     // MARK: - 页面加载

@@ -23,8 +23,8 @@
 | `Folia/Playback/PlaybackBootstrap.swift` | `PlaybackBootstrap.bootstrap()`：预热最近播放历史与输出路由，装配 `AppEnvironment.playback` 与 `.analysis` |
 | `Folia/Playback/PlaybackSettings.swift` | 模块私有设置键：完整 EQ/效果模型（键 `audio.equalizer`）、缓存上限 MB、自动跳过 |
 | `Folia/Playback/AudioEqualizer.swift` | 完整 EQ/效果链装配：十段 `AVAudioUnitEQ` + 引用效果链与样本级 DSP；按 Core `AudioEqualizerSettings` 即时重配 |
-| `Folia/Playback/AudioEffectChain.swift` | 九效果中的 AU 节点部分：高通/低通滤波、动态压缩、混响；参数行为对齐上游 graph |
-| `Folia/Playback/SignalDsp.swift` | 样本级自定义 DSP：drive 饱和曲线、crush 阶梯量化、wow LFO 调制短延迟、noise 底噪混合、width 立体声宽度矩阵 |
+| `Folia/Playback/AudioEffectChain.swift` | 九效果中的 AU 节点部分：混响；滤波/压缩/染色均由 SignalDsp 样本级实现，参数行为对齐上游 graph |
+| `Folia/Playback/SignalDsp.swift` | 样本级自定义 DSP：highpass/lowpass 双二阶、drive 饱和曲线、crush 阶梯量化、wow LFO 调制短延迟、noise 底噪混合、width 立体声宽度矩阵、punch 前馈压缩 |
 | `Folia/Playback/SpotifyResourceLoaderDelegate.swift` | `folia-spotify://` 自定义 scheme 的 AVAssetResourceLoader 代理：Range 取流、过期重解析、转 `SpotifyAudioLoader` 解密 |
 | `Folia/Playback/PlaybackFailurePolicy.swift` | 失败分类与动作纯逻辑：可重试延迟、账号不可播、需停下处理 |
 | `Folia/Playback/SongCacheStore.swift` | 歌曲缓存：Caches/Songs 落盘、LRU 修剪、用量发布、`clear()` 清除接口 |
@@ -140,7 +140,7 @@
 | noise | `SignalDsp` 底噪混合 | 增益 amount^1.4×0.55；hiss 0.12 随机噪声 |
 | width | `SignalDsp` mid/side 矩阵 | direct=(1+width)/2、cross=(1−width)/2 四支路增益 |
 | space | `AVAudioUnitReverb` | wet=amount×0.75（wetDryMix 0–100），largeHall 预设；dry=1−amount×0.2 |
-| punch | `AVAudioUnitDynamicsProcessor` | 阈值 −6−punch×26 dB；比率 1+punch×7；attack 8ms / release 180ms；补偿增益 punch×3 dB |
+| punch | `SignalDsp` 前馈压缩 | 阈值 −6−punch×26 dB；比率 1+punch×7；attack 8ms / release 180ms；补偿增益 punch×3 dB（AVFoundation 无公开 DynamicsProcessor 包装，样本级替代） |
 
 - 近似与限制：AVFoundation 未公开 waveshaper / 调制器 / 独立高/低通滤波包装节点，highpass/lowpass/drive/crush/wow/noise/width 均为 `SignalDsp` 样本级自定义实现；wow 延迟线当前为单缓冲跨声道复用，未做每声道独立延迟线。压缩器 knee（上游 30−punch×18）Swift 包装未公开属性，未映射；其余参数已对齐。
 - 外部播放路线不经本引擎增益链，EQ/效果自然不作用于外部播放器（对齐上游：外部播放不走宿主音频图）。
@@ -264,3 +264,23 @@
 **N 修订结论**：ActivityKit 新签名（`request`/`ActivityContent`/`update`/`end(_:dismissalPolicy:)`）按 16.2 门禁；`FoliaWidgetBundle.swift` 的 `ActivityConfiguration`/DynamicIsland 维持 16.1 标注，本轮日志无 widget 报错，未改。
 
 - 配平自查通过；分区外 `PendoloView`/`SourceCrypto`/`ZipArchive`/`QQ/*` 报错未触碰；未执行 git 操作。
+
+### round22（run 50401541799，全量清单 ci-fail-22-full.txt）— 播放分区 5 错
+
+**逐文件修复**：
+1. `AudioAnalysisProvider.swift:101` — `vDSP_fft_zrip` 方向常量 `kFFTDirection_Forward` 导入为 `Int`，需 `FFTDirection`（Int32）；显式 `FFTDirection(kFFTDirection_Forward)` 转换。
+2. `AudioEffectChain.swift:9/16` — `AVAudioUnitDynamicsProcessor` 在 AVFoundation 无此类型包装（公开子类仅 EQ/Distortion/Delay/Reverb/TimePitch/Varispeed/Filter）；系统 AU 又只支持异步实例化，无法接入同步引擎图。决议：**压缩器改样本级实现**，`AudioEffectChain` 只保留混响节点；`dynamics` 属性及其 threshold/ratio/attack/release/masterGain 配置移除。
+3. `SignalDsp.swift`（配套样本级 punch 压缩器）— 新增前馈压缩：阈值 `−6−punch×26 dB`、比率 `1+punch×7`、attack 8ms / release 180ms（指数包络跟随）、补偿增益 `punch×3 dB`；包络状态跨缓冲保持；`punch=0` 清空状态。处理顺序在其余 DSP 之后，对齐上游「滤波 → drive/crush/wow/width/noise → punch → space」。
+4. `PlaybackEngine.swift` 图接线 — 移除 `chain.dynamics` 的 attach/连接；双 pitch 节点直接接混响 → EQ → 主混音。
+5. `AudioStreamResolver.swift:94` — `resourceLoader.setDelegate` 参数标签误写 `delegateQueue:`，改为实际标签 `queue:`。
+6. `AudioStreamResolver.swift:131` — `AVURLAssetOverrideMIMETypeKey` 仅 iOS 17+；包 `if #available(iOS 17.0, *)`，16.x 不写该选项（mime 不再经此键传递）。
+
+**同类清查（HANDOVER §7 A–Q）**：
+- E（C/vDSP）：分区内其余 vDSP 调用（hann_window/vmul/fft_zrip stride/log2n）形参类型已核；无 z_stream/CCCryptor/Compression 误用。
+- F（常量名）：`AVLinearPCMIsNonInterleaved`、seek 事件成员、`NSShadow`/`CGAffineTransform`/`Hasher` 等清单项复核零命中；`min/max` 无遮蔽。
+- G/N（availability）：`AudioStreamResolver` 内无其余 17+ 键；ActivityKit 引用维持 round15 的 16.2 门禁；Widget 无 request/end/update。
+- D（可选）：改动文件无新增强制解包；`headers ?? [:]`、`mimeType` 判空保留。
+- 测试目录无 `dynamics`/`AudioEffectChain` 直接引用。
+- 配平自查通过；分区外 `PendoloView`/`SourceCrypto`/`ZipArchive`/`QQ/*` 报错未触碰；未执行 git 操作。
+
+**待真机验证**：压缩器听感与阈值/比率/释放时间对齐上游；混响 wet 比例；样本级链路在缓冲边界的包络连续性。

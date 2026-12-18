@@ -27,6 +27,7 @@ public final class CadenzaRenderer: VisualizerRenderHost {
     private var lastDt: Double = 1.0 / 60.0
 
     public init() { super.init(mode: .cadenza) }
+    public required init?(coder: NSCoder) { super.init(coder: coder) }
 
     public override var defaultTuning: [String: JSONValue] { CadenzaTuning.default.asJSON }
 

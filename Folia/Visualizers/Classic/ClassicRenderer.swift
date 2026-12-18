@@ -27,6 +27,7 @@ public final class ClassicRenderer: VisualizerRenderHost {
     private var lastDt: Double = 1.0 / 60.0
 
     public init() { super.init(mode: .classic) }
+    public required init?(coder: NSCoder) { super.init(coder: coder) }
 
     public override var defaultTuning: [String: JSONValue] { ClassicTuning.default.asJSON }
 
@@ -58,7 +59,7 @@ public final class ClassicRenderer: VisualizerRenderHost {
             states.removeAll()
         }
 
-        let profile = GlowWordTiming.resolveProfile(activeLine)
+        let profile = GlowWordTiming.resolveProfile(line: activeLine)
         let hints = buildLineRenderHints(activeLine)
 
         // 字号：clamp(2.25rem, 6vw, 4.5rem)，1rem = 16pt（对齐上游 mainFontSize）
@@ -100,7 +101,7 @@ public final class ClassicRenderer: VisualizerRenderHost {
             let r4 = random(seedValue: wordSeed, offset: 4)
             let r8 = random(seedValue: wordSeed, offset: 8)
             let scale = isChaotic ? 0.8 + r4 * 0.6 : 1.1 + r4 * 0.2
-            let rotate = tuning.enableWordRotation ? (r3 - 0.5) * baseRotate * 2 : 0
+            let rotate = tuning.enableWordRotation ? (r3 - 0.5) * Double(baseRotate) * 2 : 0
             let passedRotate = tuning.enableWordRotation ? (r8 - 0.5) * 45 : 0
             return WordConfig(x: CGFloat((r1 - 0.5) * baseSpread * 2),
                               y: CGFloat((r2 - 0.5) * baseSpread * 2),
@@ -109,7 +110,7 @@ public final class ClassicRenderer: VisualizerRenderHost {
 
         // 词宽实测（CoreText/NSAttributedString，对齐 measureGlowWordWidth，不做近似）
         var widths: [CGFloat] = []
-        for word in activeLine.words { widths.append(WordPainter.measure(word.text, font)) }
+        for word in activeLine.words { widths.append(WordPainter.measure(word.text, font: font)) }
 
         let direction = LyricTextDirectionResolver.resolve(activeLine.fullText)
         let avoidOverlap = tuning.avoidOverlap && !tuning.useLegacyLayout
@@ -195,7 +196,7 @@ public final class ClassicRenderer: VisualizerRenderHost {
         let breathScale = 1 + (floatMultiplier > 0 ? 0.01 * floatMultiplier * sin(2 * .pi * time / breath.duration) : 0)
 
         // 整行容器入场/离场（对齐 activeLineContainerMotion）
-        let motion = GlowWordTiming.containerMotion(profile)
+        let motion = GlowWordTiming.containerMotion(profile: profile)
         let containerAlpha = motion.animate.opacity
         let containerScale = motion.animate.scale * breathScale
         let containerBlur = motion.animate.blur
@@ -270,7 +271,7 @@ public final class ClassicRenderer: VisualizerRenderHost {
                 state.activeMix = mix(state.activeMix, targetActiveMix, visualLerp)
                 state.blur = mix(state.blur, targetBlur, visualLerp)
 
-                let activeColor = WordColoring.resolveWordColor(word.text, theme.wordColors, theme.accentColor)
+                let activeColor = WordColoring.resolveWordColor(word.text, wordColors: theme.wordColors, fallbackColor: theme.accentColor)
                 let bodyColor = Color.mixColors(theme.primaryColor, activeColor, state.activeMix)
                 let glowEnvelope = WordGlow.normalGlowEnvelope(time: time, reveal: hints.wordRevealMode, word: word)
                 let glowRadii = WordGlow.glowRadii(reveal: hints.wordRevealMode)
@@ -308,7 +309,7 @@ public final class ClassicRenderer: VisualizerRenderHost {
     private func drawEmpty(_ ctx: CGContext, rect: CGRect, input: VisualizerInput) {
         let font = WordPainter.font(theme: input.theme, size: 24 * input.lyricsFontScale)
         let text = "♪"
-        let size = WordPainter.measure(text, font)
+        let size = WordPainter.measure(text, font: font)
         let attr: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: UIColor(css: input.theme.secondaryColor).withAlphaComponent(0.5),

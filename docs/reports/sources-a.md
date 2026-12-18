@@ -308,6 +308,48 @@
   - `mapSong`：`replayGain` 解析后未写入 `Song`，改为先构造 `var song` 再赋值 `song.replayGain = replayGain`（`Song` 模型 `replayGain` 为可变属性），消除未读告警并保留解析值。
 - 行为与加解密语义不变；本轮未改 `project.yml`。
 
+### 4.22 CI round22 全量清单修复记录（音源A 分区 27 错）
+- **来源**：`out/ci-fail-22-full.txt`（完整构建日志 203 错；此前各轮 `gh --log-failed` 输出被截断）。音源A 27 错分布：KugouModels 5、LocalAudioSource 6、LocalIndexStore 6、LocalLibraryStore 4、LocalMetadataReader 6。
+
+**KugouModels.swift（5）**
+1. `:29:36` `Any` 不符合 Hashable：`[String: Any]` 字典无可哈希值，原 `dict.hashValue` 非法。改为稳定字符串指纹 `dict.keys.sorted().joined(separator: "|").hashValue`。
+2. `:140:13` Any 无法转 `Double(...)` 实参：`Double(valueOf(...) ?? ... ?? 0)` 内层类型是 `Any`。先取 `durationRaw`，再 `Double(String(describing: durationRaw)) ?? 0`。
+3. `:165:55` / `:166:54` `Range<String.Index>` 无成员 `range`：原 `range(of:options:)` 只返回整段匹配、拿不到分组。改用 `NSRegularExpression(pattern: #"^(.+?)\s+-\s+(.+)$"#)`，`firstMatch(in:range:)` 取 `match.range(at:1/2)`，`(rawTitle as NSString).substring(with:)`。
+4. `:168:51` `.whitespaces` 推断失败：165/166 连带错误，随正则修复消除。
+
+**LocalAudioSource.swift（6）**
+- **根因**：`LocalLibraryStore` 为 `@MainActor`，非隔离音源在同步上下文调其 init/方法全部违规。核对 `SourceRegistry` 整体 `@MainActor`、`BuiltinSourcesBootstrap` 在 MainActor 构造音源，将 `LocalAudioSource` 标注 `@MainActor`；init 默认 `LocalLibraryStore()` 与 `searchSongs` / `track(byID:)` / `songs(inAlbum:)` / `songs(byArtist:)` 调用点转为 MainActor 直访。未改 store 隔离域与协议签名。
+
+**LocalIndexStore.swift（6）**
+1. `:205:9` 元组返回类型不符：`folders()` 声明 `[(name: String, count: Int)]` 而 `grouped` 返回三元组。照 `artists()` 写法 `grouped(column: "folder").map { ($0.name, $0.count) }`。
+2. `:216:72` 指针转换：`String(cString: ptr ?? "")` 把可选指针错配成 String。改 `sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""`。
+3. `:235:36` 闭包参数隐式忽略：`ids.map { "?" }` 改 `ids.map { _ in "?" }`。
+4. `:272:39` / `:272:58` `Unicode.Scalar` 无 `isLetter` / `isNumber`：改 `scalar.properties.isLetter` / `scalar.properties.isNumber`。
+5. `:276:72` `Properties` 无 `isPunctuation`：改 `CharacterSet.punctuationCharacters.contains(scalar)`；`scalar.properties.isWhitespace` 保留。
+
+**LocalLibraryStore.swift（4）**
+1. `:203:33` / `:204:32` String 无 `deletingPathExtension` / `pathExtension`：`uniqueDestination` 内转 `fileName as NSString` 取 `deletingPathExtension` / `pathExtension`。
+2. `:54:22` 缺标签 `keyword:`：`index.search(keyword)` → `index.search(keyword: keyword)`。
+3. `:57:17` public 方法结果用内部类型：`track(byID:) -> LocalTrack?` 的 `public` 去掉（`LocalTrack` 为内部类型）；其余 public 方法返回 `[Song]`（public），不受影响。
+
+**LocalMetadataReader.swift（6）**
+- **根因**：AVMetadataKey common 键集合里没有 AlbumArtist / Genre / Year / TrackNumber / DiscNumber / Lyrics。已按 Apple 官方文档核对可用键并改为多键回退：
+  - albumArtist → `.iTunesMetadataKeyAlbumArtist`
+  - genre → `.iTunesMetadataKeyUserGenre`，回退 `.quickTimeMetadataKeyGenre`
+  - year → `.id3MetadataKeyYear`
+  - trackNumber → `.iTunesMetadataKeyTrackNumber`，回退 `.id3MetadataKeyTrackNumber`
+  - discNumber → `.iTunesMetadataKeyDiscNumber`
+  - lyrics → `.iTunesMetadataKeyLyrics`，回退 `.id3MetadataKeyUnsynchronizedLyric`
+- 新增 `textAny([AVMetadataKey])` / `numberAny([AVMetadataKey])` 循环取首个非空；现存可用 common 键（title / artist / albumName / artwork）未动。
+
+**同类清扫（§7 A–Q）**
+- 全分区 grep `hashValue` / `cString:` / `scalar.is*` / `deletingPathExtension` / `pathExtension` / `as? String ??`：无其它双重可选或指针错配；URL 方法调用保持原样。
+- MainActor 调用点核对：NavidromeClient `save` 已 `@MainActor`（round20），`clear()` / `storedAccount` 仅调非隔离 Keychain；范围内无其它 nonisolated 调 MainActor 成员点。
+- NSError / CFError：范围内无其它 Security API 错误类型混用。
+- 括号配平自查：5 文件 `{}` / `()` / `[]` 计数全部成对（见本轮脚本输出）。
+- 范围外错误（`LibraryBridge.swift:16` MainActor init、ModRuntimeContext JSValue、Netease / Spotify / Partita / Pendolo 等）归其它分区，未触碰。
+- 行为与加解密语义不变；本轮未改 `project.yml`。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。

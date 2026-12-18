@@ -594,3 +594,61 @@ round17 对 `PartitaLayout.swift:77` 的遮蔽修复有误：把函数引用 `Sw
 - 改动文件：`Partita/PartitaLayout.swift:76-78`；未越界改其他目录。
 - 括号配平：`PartitaLayout.swift` 复扫 `()`=111/111、`{}`=41/41、`[]`=24/24，配平。
 - 本机仍无法编译运行；本轮纠正随 round18 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。
+
+---
+
+## 15. CI 修复记录（ci-fail-22，全量清单 17 错，4 文件）
+
+全量清单 `out/ci-fail-22-full.txt`（原始日志 `out/build-logs-22/build.log`）共 203 错，本分区（Partita/Diorama/Pendolo/Stage + Stage 测试）命中 17 错，全部在 Diorama。动效参数、13 镜头编队规格、擒纵齿数 24/秒轮 15 与刚度/阻尼零改动；Core 冻结；除下列文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 15.1 命中并修复（按文件计数）
+
+**`Diorama/DioramaFormation.swift` — 7 错 / 4 处**
+
+| # | 行 | 错误 | 修复（数值与语义不变） |
+| --- | --- | --- | --- |
+| 1 | 47 | `*` 不可用于 Double×Double（47:38）、Double×Float（47:42）；`side` 为 Double，链路 `(side-0.5)*2*Float(maxYaw)` 两侧类型不一致 | `Float(side - 0.5) * 2 * Float(dioramaMaxYaw)`，整条链统一为 Float |
+| 2 | 48 | 同类 Double/Double（48:41）、Double/Float（48:45） | `Float(ahead - 0.5) * 2 * Float(dioramaMaxPitch)` |
+| 3 | 53 | Double→Float（53:73 / 53:80）；roll 是 Float， seeded unit 差值为 Double | `roll = Float(dioramaSeededUnit(...) - 0.5) * 2 * Float(dioramaTextRoll)` |
+| 4 | 60 | 参数顺序错误：`forward` 必须先于 `right` | 按 `DioramaFrame` 初始化器签名（position, forward, right, up, …）改为 `forward: forward, right: right, up: up` |
+
+**`Diorama/DioramaMetalView.swift` — 2 错 / 2 处**
+
+| # | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 5 | 97 | `cannot find 'renderPassDescriptor' in scope`；MTKView 上当前绘制体的渲染描述符属性名是 `currentRenderPassDescriptor` | 改 `buffer.makeRenderCommandEncoder(descriptor: currentRenderPassDescriptor)` |
+| 6 | 104 | `cannot infer contextual base in reference to member 'point'`；`drawPrimitives(type:)` 的参数类型未推断出来 | 显式 `MTLPrimitiveType.point` |
+
+**`Diorama/DioramaParticleModel.swift` — 6 错 / 2 处**
+
+| # | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 7 | 93 / 94 / 95 | 类型推断超时（type-check in reasonable time）；阻尼式 `SIMD3<Float> + (SIMD - SIMD) * (1 - exp(...))` 右端乘子是 Double，SIMD3<Float> 未定义乘 Double，重载歧义 | 先提标量 `let k = Float(1 - Foundation.exp(-rate * dt))`，三行改写为 `dampPrimary = dampPrimary + (primary - dampPrimary) * k`（accent/secondary 同形） |
+| 8 | 132 | 类型推断超时；世界坐标链 `frame.right * spec.r …` 右轴 SIMD3<Float> 乘 Double（spec.r/u/d），类型不一致 | 先提 `localR/localU/localD = Float(spec.r/u/d)`，世界坐标链全程 SIMD3<Float> 运算；连带消除 151:48 / 152:48 的 `SIMD3<Float>` 与 `simd_double3` 不匹配（`simd_distance` 两端同型） |
+
+**`Diorama/DioramaTextMeasure.swift` — 2 错 / 2 处**
+
+| # | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 9 | 15 | Int→CGFloat：`UIFont.Weight(raw / 100)` 初始化器收 CGFloat | `UIFont.Weight(CGFloat(raw) / 100)` |
+| 10 | 58 | `UIFont(descriptor:size:)` 返回非可选 UIFont，`if let` 条件绑定非可选 | descriptor 保留 `guard let … withSymbolicTraits` 守卫，font 改直接 `let font = UIFont(descriptor:size:)` 返回 |
+
+### 15.2 全分区同类清查（Partita / Diorama / Pendolo / Stage）
+
+**SIMD / Metal / 数值类型（模式 L、E 补充）**
+- 分区内全部 `SIMD3<Float>` 使用点逐一核对：`DioramaMoteField`（帧三轴、锚点位置、编队点）与 `DioramaParticleModel`（颜色阻尼、编队世界坐标、涟漪环、微尘）乘子均为 Float 或已显式 `Float(...)`；`dioramaComposeLocal` 入参 Double 已在函数体内包 `Float(r/u/d)`；`StageBackgroundView` 颜色阻尼乘子已包 `Float(blend)`。除 15.1 #8 外无 SIMD×Double 混算。
+- Metal 调用点全分区仅 `DioramaMetalView` 一处：渲染描述符改用 `currentRenderPassDescriptor`；`drawPrimitives` 显式 `MTLPrimitiveType.point`；未再发现裸 `.point` / `.line` 推断基址不明的形态。
+- 其余 `UIFont.Weight(...)` / `systemFont(ofSize:)` 调用点：Int 字面量由编译器推断为 CGFloat，`CGFloat(reference)` / `CGFloat(1.2 * …)` 显式转换到位，无 Int 直传 CGFloat。
+
+**可选绑定（模式 D 再补）**
+- 分区内 83 处 `if let` / `guard let` 逐一过目：字典下标、可选链、`as?`、`UIImage(data:)`、`URL(string:)`、`[safe:]`、可选属性、弱引用 self、可选结构体/元组均为可选来源；`DioramaTextMeasure:58` 的非可选绑定已修。`StageBackgroundView:202` `spec.iconSlot` 为 `Double?`、`PendoloClockworkMotion:86` `beat` 为 `PendoloClockworkBeatInput?`、`DioramaFormation:148` `line/prev` 为 `LyricLine?`，复核通过。
+
+**import / 成员名（模式 I、F 再补）**
+- 分区内 SwiftUI / UIKit / QuartzCore / Metal / simd / CoreText 引入与符号使用核对一致；`CAMediaTimingFunctionName` 仅见 `.easeInEaseOut`（`SpringConverter:39`），无残留 `.easeInOut`；`GlowWordTiming:80` 的 `.easeInOut` 是自定义 `MotionEase` 枚举成员，非 CoreAnimation 类型，有效。
+- Partita/Pendolo/Stage 在全量清单中 0 命中错误。
+
+### 15.3 自查
+
+- 改动文件：`DioramaFormation.swift`、`DioramaMetalView.swift`、`DioramaParticleModel.swift`、`DioramaTextMeasure.swift`；未越界改其他目录。
+- 括号配平：分区 33 个 Swift 文件复扫，`()` / `{}` / `[]` 除 `DioramaMoteField.swift` 注释内 `[0,1)` 文本（`[]` 16/15、`()` 92/93，已核对为注释 artifact，非代码失衡）外全部配平。
+- 本机仍无法编译运行；本轮修复待全量构建 + 真机/Xcode 首构建验证。Metal 管线（顶点描述符/点精灵/混合状态/`makeDefaultLibrary()` 空安全）、单测与既有保留 warning（`StageStyleTransition` Sendable、`StageVideoLayerView` 废弃 API 与主隔离闭包引用）一并待后续轮评估。

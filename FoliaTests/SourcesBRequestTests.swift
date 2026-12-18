@@ -24,7 +24,7 @@ final class SourcesBRequestTests: XCTestCase {
                 ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "Song"]]]]],
                 ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [
                     ["text": "Artist", "navigationEndpoint": ["browseEndpoint": ["browseId": "UCxxx"]]]
-                ]]]]],
+                ]]]],
                 ["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "Album"]]]]],
             ],
         ]

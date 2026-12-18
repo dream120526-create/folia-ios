@@ -53,7 +53,7 @@ public enum FontStackResolver {
     public static func systemFont(style: String, weight: UIFont.Weight, size: CGFloat) -> UIFont {
         switch style {
         case "serif":
-            return .serifSystemFont(ofSize: size, weight: weight)
+            return UIFont.systemFont(ofSize: size, weight: weight, design: .serif)
         case "mono":
             return .monospacedSystemFont(ofSize: size, weight: weight)
         default:
@@ -65,7 +65,7 @@ public enum FontStackResolver {
     public static func font(theme: Theme, size: CGFloat, weight: Int? = nil) -> UIFont {
         let resolvedWeight = UIFont.Weight(rawValue: CGFloat(Double(weight ?? self.weight(for: theme)) / 1000.0))
         let base = systemFont(style: theme.fontStyle, weight: resolvedWeight, size: size)
-        for family in familyList(theme) {
+        for family in familyList(theme: theme) {
             let descriptor = base.fontDescriptor.withFamily(family)
             let candidate = UIFont(descriptor: descriptor, size: size)
             // withFamily 对未知族名仍回退到系统族，以 familyName 是否保留来判定可用性。

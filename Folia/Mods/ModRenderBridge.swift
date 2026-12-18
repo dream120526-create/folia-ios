@@ -151,16 +151,16 @@ struct ModSettingRow: View {
                 get: { current().boolValue ?? false },
                 set: { patch(.bool($0)) }))
         case "number":
-            let min = (field["min"] as? Double) ?? 0
-            let max = (field["max"] as? Double) ?? 100
+            let lo = (field["min"] as? Double) ?? 0
+            let hi = (field["max"] as? Double) ?? 100
             let step = (field["step"] as? Double) ?? 1
-            let value = current().doubleValue ?? min
+            let value = current().doubleValue ?? lo
             VStack(alignment: .leading) {
                 Text(label)
                 Slider(value: Binding(
                     get: { value },
-                    set: { patch(.number(min(max, max(min, $0)))) }),
-                       in: min...max, step: step)
+                    set: { patch(.number(Swift.min(hi, Swift.max(lo, $0)))) }),
+                       in: lo...hi, step: step)
                 Text(String(format: "%.2f", value)).font(.caption)
             }
         case "select":
@@ -228,12 +228,12 @@ enum ModMirrorRenderer {
                     let childHeight = fontSize + 8
                     let childFrame = CGRect(x: frame.midX - frame.width / 2, y: y,
                                            width: frame.width, height: childHeight)
-                    visit(child, childFrame)
+                    visit(child, frame: childFrame)
                     y += childHeight
                 }
             }
         }
-        visit(tree.root, rect)
+        visit(tree.root, frame: rect)
     }
 
     private static func drawText(_ node: MirrorNode, in frame: CGRect, context: CGContext) {
@@ -242,7 +242,7 @@ enum ModMirrorRenderer {
         let weight = node.style["fontWeight"]
         let traits: CTFontSymbolicTraits = (weight == "bold" || weight == "700" || weight == "800")
             ? .traitBold : []
-        let font = CTFontCreateWithName("Helvetica", fontSize, nil)
+        let font = CTFontCreateWithName("Helvetica" as CFString, fontSize, nil)
         let color = node.style["color"].map { uiColor(css: $0) } ?? .white
         let shadow = node.style["textShadow"]
 
@@ -252,7 +252,7 @@ enum ModMirrorRenderer {
         ]
         let attr = NSAttributedString(string: text, attributes: attrs)
         let line = CTLineCreateWithAttributedString(attr)
-        let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil).width
+        let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
         let x = frame.midX - lineWidth / 2
         let y = frame.midY - fontSize / 2
         context.saveGState()
