@@ -459,3 +459,26 @@
 - `ZipArchive.swift:65` 未使用局部值 `crc` 为编译告警（非错误），解析器不校验 CRC，本轮未改动，留待后续轮处理。
 - 分区外同模式（`SourcesACryptoTests.swift:89` 不可变基址赋值）延续 §11.3，未越界修改；其余日志失败均在分区外。
 
+---
+
+## 13. CI 修复记录（round16，run 50386849025，日志 `out/ci-fail-16.log`）
+
+### 13.1 分区内编译错误（1 条，行为不变，仅修编译）
+
+| 文件 | 行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| `Folia/Mods/ZipArchive.swift` | 151:80 | `missing argument for parameter #2 in call`：libz C 函数 `inflate(strm, flush)` 为两参；本地方法改名 `inflateStream` 避让后，循环内 `inflate($0)` 漏传 flush 参数 | 补 flush 实参：`inflate($0, Z_NO_FLUSH)`，与音源 `SourceCrypto.inflate:116` 同口径；解压循环语义不变（`Z_NO_FLUSH`=0，流式解压） |
+
+### 13.2 同类模式全分区清扫（zlib C 调用点参数核对）
+
+- **`ZipArchive.swift`**：`inflateInit2_` 四参（strm/windowBits/version/size）、`inflateEnd` 一参、`inflate` 两参（已修），参数形态齐备；无其他单参漏传。
+- **`ZipTestBuilder.swift`**：`deflateInit2_` 八参（strm/level/method/windowBits/memLevel/strategy/version/size）、`deflateEnd` 一参、`deflate($0, Z_FINISH)` 两参，参数形态齐备，无需改动。
+- **`FFmpegBridge.swift`**：无 `inflate`/`deflate` 调用；`av_*` C 调用参数形态延续 §11.2 核对结论，无缺参。
+- **`Folia/Sync/`、`Folia/Theme/`**：无 zlib C 调用，已查无。
+- **配平自查**：`ZipArchive.swift`、`ZipTestBuilder.swift` 剥离字符串/注释后 paren/brace/bracket 差值均为 0（`out/balance.py`、`out/check_paren.py`）。
+
+### 13.3 备注
+
+- `ZipArchive.swift:65` 未使用局部值 `crc` 仍为编译告警（非错误），解析器不校验 CRC，本轮未改动。
+- 分区外同坑（音源 A 侧）生产实现 `SourceCrypto.swift:116` 已是两参口径；`SourcesACryptoTests.swift` `deflate` 亦两参。其余日志失败均在分区外，未越界修改。
+

@@ -50,7 +50,7 @@ public struct PendoloChorusPresentation: Equatable, Sendable {
 /// 上游 resolvePendoloChorusPresentation（motionProfile.ts:70-84）：副歌强调只落在当前被唱的行。
 public func resolvePendoloChorusPresentation(isChorus: Bool?, isPlaybackActive: Bool,
                                              profile: PendoloMotionProfile) -> PendoloChorusPresentation {
-    let isActive = Bool(isChorus) && isPlaybackActive
+    let isActive = (isChorus ?? false) && isPlaybackActive
     return PendoloChorusPresentation(
         isActive: isActive,
         accentMix: isActive ? 0.58 : 0.32,

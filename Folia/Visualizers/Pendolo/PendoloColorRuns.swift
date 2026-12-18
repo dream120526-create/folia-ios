@@ -16,8 +16,8 @@ public func buildPendoloColorRuns(text: String, graphemeStart: Int,
     Array(text).enumerated().forEach { localIndex, grapheme in
         let key = String(graphemeStart + localIndex)
         let color = tokenColors[key] ?? fallbackColor
-        if let previous = runs.last, previous.color == color {
-            previous.text += String(grapheme)
+        if let last = runs.last, last.color == color {
+            runs[runs.count - 1].text += String(grapheme)
             return
         }
         runs.append(PendoloColorRun(key: "\(graphemeStart + localIndex)-\(color)",

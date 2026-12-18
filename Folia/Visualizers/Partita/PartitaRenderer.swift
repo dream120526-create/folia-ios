@@ -90,7 +90,7 @@ private final class PartitaStageView: UIView {
         guard let provider else { return }
         let input = provider.currentInput
         let tuning = PartitaTuningResolver.resolve(
-            AppEnvironment.shared.tunings.tuning(for: .partita, defaults: defaultTuning))
+            AppEnvironment.shared.tunings.tuning(for: .partita, defaults: PartitaTuningResolver.dictionary(.default)))
 
         guard let activeLine = activeLine(from: input) else {
             showEmptyState(input: input)
@@ -115,7 +115,7 @@ private final class PartitaStageView: UIView {
 
     private func currentTuning() -> PartitaTuning {
         PartitaTuningResolver.resolve(
-            AppEnvironment.shared.tunings.tuning(for: .partita, defaults: defaultTuning))
+            AppEnvironment.shared.tunings.tuning(for: .partita, defaults: PartitaTuningResolver.dictionary(.default)))
     }
 
     private func rebuildChunks(layout: PartitaSequentialLayout, input: VisualizerInput, tuning: PartitaTuning) {
@@ -142,7 +142,7 @@ private final class PartitaStageView: UIView {
         }
 
         guard tuning.avoidOverlap else { return }
-        let spacing = getPartitaOverlapSpacing(rows)
+        let spacing = getPartitaOverlapSpacing(rows: rows)
         for (index, rowSpacing) in spacing.enumerated() {
             let chunk = layout.columns.first?.words[index]
             chunkViews[chunk?.config.id ?? ""]?.applyOverlapSpacing(rowSpacing)
@@ -177,18 +177,18 @@ private final class PartitaStageView: UIView {
 
     private func applyFloatAnimation(intensity: String) {
         let config = partitaFloatConfig(intensity)
-        let yValues: [NSNumber] = [0, -config.distance, 0, config.distance * 0.45, 0]
+        let yValues: [NSNumber] = [NSNumber(value: 0), NSNumber(value: -config.distance), NSNumber(value: 0), NSNumber(value: config.distance * 0.45), NSNumber(value: 0)]
         let scaleValues: [NSNumber] = [1, 1.01, 1, 0.995, 1]
         let yAnim = CAKeyframeAnimation(keyPath: "transform.translation.y")
         yAnim.values = yValues
         yAnim.duration = config.duration
         yAnim.repeatCount = .infinity
-        yAnim.timingFunction = CAMediaTimingFunction(name: .easeInOut)
+        yAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         let scaleAnim = CAKeyframeAnimation(keyPath: "transform.scale")
         scaleAnim.values = scaleValues
         scaleAnim.duration = config.duration
         scaleAnim.repeatCount = .infinity
-        scaleAnim.timingFunction = CAMediaTimingFunction(name: .easeInOut)
+        scaleAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         container.layer.removeAnimation(forKey: "partitaFloat")
         container.layer.add(yAnim, forKey: "partitaFloatY")
         container.layer.add(scaleAnim, forKey: "partitaFloatScale")

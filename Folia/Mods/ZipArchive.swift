@@ -148,7 +148,7 @@ enum ZipArchive {
                 guard let outBase = chunk.withUnsafeMutableBytes({ $0.baseAddress }) else { return nil }
                 stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
                 stream.avail_out = uInt(chunk.count)
-                let status = withUnsafeMutablePointer(to: &stream) { inflate($0) }
+                let status = withUnsafeMutablePointer(to: &stream) { inflate($0, Z_NO_FLUSH) }
                 let produced = chunk.count - Int(stream.avail_out)
                 if produced > 0 { out.append(contentsOf: chunk[0..<produced]) }
                 if status == Z_STREAM_END { break }

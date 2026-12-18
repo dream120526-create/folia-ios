@@ -456,3 +456,64 @@
 - 改动文件：`Pendolo/PendoloView.swift`、`Pendolo/PendoloGeometry.swift`；未越界改其他目录。
 - 括号配平：分区 34 个 Swift 文件复扫，`()` / `{}` / `[]` 均配平，仅 `DioramaMoteField.swift` 注释内 `[0,1)` 统计偏差（已核对为注释文本）。
 - 本机仍无法编译运行；本轮修复随 round15 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。
+
+---
+
+## 12. CI 修复记录（ci-fail-16）
+
+本轮 9 错、3 文件，归并为四类：跨类型作用域引用、参数标签、`NSNumber` 数组元素、`let` 变异 / `Bool?` 直用（模式 D）。仅修编译错误，动效参数、13 镜头编队、擒纵齿数与刚度/阻尼规格 100% 未动；除下列文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 12.1 命中并修复（3 个文件，9 处）
+
+**`Partita/PartitaRenderer.swift`（7 处）**
+
+| # | 行 | 错误 | 修复（行为不变） |
+| --- | --- | --- | --- |
+| 1 | 93 | `cannot find 'defaultTuning' in scope`：`defaultTuning` 是 `PartitaRenderer` 类的协议属性，调用点在独立类型 `PartitaStageView` 内，作用域不可见 | 改全限定引用 `PartitaTuningResolver.dictionary(.default)`，与属性返回值一致；`.default` 即 `PartitaTuning.default` |
+| 2 | 118 | 同上（`currentTuning()` 内） | 同上，改 `PartitaTuningResolver.dictionary(.default)` |
+| 3 | 145 | `missing argument label 'rows:'`：`getPartitaOverlapSpacing(rows:)` 形参带标签 | 调用补 `rows: rows` |
+| 4 | 180 | `Double` 表达式传入 `[NSNumber]` 数组元素（`-config.distance`、`config.distance * 0.45` 无法作为 NSNumber 字面量推断） | 显式 `NSNumber(value:)` 包裹五个元素；`scaleValues` 全为数字字面量，NSNumber 字面量协议可推断，保留未动 |
+| 5 | 186 | `CAMediaTimingFunctionName` 无成员 `.easeInOut` | 改 `.easeInEaseOut`（即原 easeInOut 语义） |
+| 6 | 191 | 同上（scale 动画） | 同上，改 `.easeInEaseOut` |
+
+**`Pendolo/PendoloColorRuns.swift:19-21`（1 处）**
+
+| # | 错误 | 修复（行为不变） |
+| --- | --- | --- |
+| 7 | `left side of mutating operator isn't mutable: 'previous' is a 'let'`：`if let previous = runs.last` 是值拷贝，对 `previous.text` 变异写不回数组 | 改索引回写：`if let last = runs.last, last.color == color { runs[runs.count - 1].text += String(grapheme) }`；同色合并规则不变 |
+
+**`Pendolo/PendoloMotionProfile.swift:53`（1 处）**
+
+| # | 错误 | 修复（行为不变） |
+| --- | --- | --- |
+| 8 | `value of optional type 'Bool?' must be unwrapped`：`Bool(isChorus)` 不是合法解包写法 | `let isActive = (isChorus ?? false) && isPlaybackActive`；保留播放态闸门，副歌强调只落在被唱行的语义不变 |
+
+### 12.2 全分区同类清查（Partita / Diorama / Pendolo / Stage + Stage 测试）
+
+**跨类型 `defaultTuning` 引用：**
+- 全分区 grep `defaultTuning`：`DioramaRenderer:10/18`、`PendoloRenderer:10`、`PartitaRenderer:33` 为 `VisualizerRendering` 协议要求的属性（`Core/Visualizer.swift:115`）；`DioramaRenderer` 调用点在本类 `makeRendererView` 内，属性在作用域内，编译通过；`PendoloRenderer` 未在视图内裸引用；`PartitaRenderer` 两处跨类型引用已修。
+- 其他渲染器（Cadenza/Classic/Fume）同类属性在本类内引用，属其他分区，未触碰。
+
+**`CAMediaTimingFunctionName` 成员：**
+- 分区内 CAKeyframeAnimation 仅 `PartitaRenderer:182-191` 两处；缓动成员已全部为 `.easeInEaseOut`。`Shared/SpringConverter.swift:39` 字符串 `"easeInOut"` 已正确映射到 `.easeInEaseOut`；`Shared/GlowWordTiming.swift:80/100` 的 `.easeInOut` 是自有 `MotionEase` 枚举 case，与 CAMediaTimingFunctionName 无关，保留。
+- 其余 `.default/.linear/.easeIn/.easeOut` 未在本分区出现。
+
+**`NSNumber` / Double 数组：**
+- 分区内 `[NSNumber]` 仅 `PartitaRenderer:180,181`；非字面量 Double 表达式已显式 `NSNumber(value:)`；字面量元素经 NSNumber 字面量协议推断，无需包裹。
+
+**`let` 变异 / `Bool?` 直用：**
+- 分区内全部 `+=` / `-=` 目标复核：状态结构体属性、`var` 局部、可变数组元素回写；除 12.1 #7 外无 `let` 拷贝变异。
+- `Bool?` 入参复核：`resolvePendoloChorusPresentation(isChorus:)` 已解包；`DioramaFormation:146` `line?.isChorus ?? false` 已正确；`StageBackgroundView`/`StageLucideIcons` 等无 `Bool?` 直用点。
+- Stage 测试：`StagePartitaLayoutTests:49` 已用 `rows:` 标签；无 `defaultTuning` / `NSNumber` 错配调用。
+
+### 12.3 保留项（warning，非 error，本轮未改）
+
+- `StageStyleTransition.swift:36`：`StageShownLayer<T>` 泛型值非 Sendable（Swift 6 提示性 warning）；改 `T: Sendable` 波及调用点与测试，留待后续轮评估。
+- `StageVideoLayerFrame.swift:11`：`max(...)` 结果未使用 warning。
+- `StageVideoLayerView.swift:65,66,69,70`：主隔离属性在 Sendable 闭包引用、`tracks(withMediaType:)`/`naturalSize` 废弃 API 警告；异步改造会改变加载流程，保留。
+
+### 12.4 自查
+
+- 改动文件：`Partita/PartitaRenderer.swift`、`Pendolo/PendoloColorRuns.swift`、`Pendolo/PendoloMotionProfile.swift`；未越界改其他目录。
+- 括号配平：分区 34 个 Swift 文件复扫，`()` / `{}` / `[]` 均配平，仅 `DioramaMoteField.swift` 注释内 `[0,1)` 统计偏差（已核对为注释文本）。
+- 本机仍无法编译运行；本轮修复随 round16 之后全量构建验证，Metal 管线与单测待真机/Xcode 首构建。
