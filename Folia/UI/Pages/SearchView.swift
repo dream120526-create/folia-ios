@@ -122,7 +122,7 @@ public struct SearchView: View {
                     Text(kind.title).tag(kind)
                 }
             }
-            .pickerStyle(.segmentedControl)
+            .pickerStyle(.segmented)
             .padding(.horizontal, 24)
 
             resultsContent

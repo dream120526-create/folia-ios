@@ -206,3 +206,8 @@
 ## 6. CI 记录
 
 - **round7**：`SpotifyResourceLoaderDelegate.swift` 解析条目处 `MainActor.run` 为可抛错调用，原未标 `try`；已补 `try await`，错误路径仍由 `catch` 统一 `finishLoading(with:)` 收尾。行为不变；括号配平自查通过。其余日志报错位于 `Folia/Sources/Shared/SourceCrypto.swift`（分区外，未改动）。
+- **round10（run 50369138272）**：
+  1. `RemoteStreamDecoder.swift` PCM 输出设置常量误用 `AVLinearPCMIsNonInterleavedKey`，已改为正确无 `Key` 后缀的 `AVLinearPCMIsNonInterleaved`。
+  2. `SignalDsp.swift` 区间夹紧处 `min`/`max` 被解析为实例成员，已限定为全局 `Swift.min`/`Swift.max`。
+  3. `SignalDsp` 各处理辅助方法外层指针形参原声明为 `UnsafeMutablePointer<UnsafeMutablePointer<Float>>`，而 `buffer.floatChannelData` 外层为 `UnsafePointer<UnsafeMutablePointer<Float>>`；已统一改为 `UnsafePointer` 外层形参（内层通道指针仍可变，样本级 DSP 行为不变）。
+  - 配平自查通过；改动仅限 `Folia/Playback/`，未改 `Core/`、`Sources/`，未执行 git 操作。

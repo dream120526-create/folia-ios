@@ -101,7 +101,7 @@ final class SignalDsp {
             a2 = (1 - alpha) / a0
         }
 
-        func process(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        func process(channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
             if x1.count != count {
                 x1 = [Float](repeating: 0, count: count)
                 x2 = [Float](repeating: 0, count: count)
@@ -122,7 +122,7 @@ final class SignalDsp {
         }
     }
 
-    private func applyBiquad(_ filter: BiquadFilter, channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+    private func applyBiquad(_ filter: BiquadFilter, channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
         filter.process(channels: channels, count: count, frames: frames)
     }
 
@@ -138,7 +138,7 @@ final class SignalDsp {
         }
     }
 
-    private func applyDrive(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, amount: Double) {
+    private func applyDrive(channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, amount: Double) {
         let curve = SignalDsp.saturationCurve(amount: amount)
         let curveCount = curve.count
         for ch in 0..<count {
@@ -158,7 +158,7 @@ final class SignalDsp {
         return max(2, Int(pow(2.0, max(1.0, bits - 1.0))))
     }
 
-    private func applyCrush(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, amount: Double) {
+    private func applyCrush(channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, amount: Double) {
         let steps = SignalDsp.crushSteps(amount: amount)
         for ch in 0..<count {
             let samples = channels[ch]
@@ -171,7 +171,7 @@ final class SignalDsp {
 
     // MARK: - Width 立体声宽度矩阵
 
-    private func applyWidth(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, width: Double) {
+    private func applyWidth(channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, width: Double) {
         guard width != 0, frames > 0, count >= 2 else { return }
         let direct = (1.0 + width) / 2.0
         let cross = (1.0 - width) / 2.0
@@ -187,7 +187,7 @@ final class SignalDsp {
 
     // MARK: - Noise 黑胶底噪
 
-    private func applyNoise(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, amount: Double) {
+    private func applyNoise(channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, amount: Double) {
         let gain = pow(max(0, amount), 1.4) * 0.55
         for ch in 0..<count {
             let samples = channels[ch]
@@ -200,7 +200,7 @@ final class SignalDsp {
 
     // MARK: - Wow 慢 LFO 调制短延迟
 
-    private func applyWow(channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, amount: Double) {
+    private func applyWow(channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int, amount: Double) {
         let baseDelay = 0.012
         let maxDepth = amount * 0.0045
         let flutterDepth = amount * 0.0006
@@ -230,6 +230,6 @@ final class SignalDsp {
 
 private extension Int {
     func clamped(to range: ClosedRange<Int>) -> Int {
-        min(max(self, range.lowerBound), range.upperBound)
+        Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
 }

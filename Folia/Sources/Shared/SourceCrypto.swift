@@ -1,15 +1,12 @@
 import Foundation
 import CommonCrypto
-import Compression
+import CZlib
 
-// JS `>>>` 为 32 位无符号右移；Swift 无此运算符，这里按 UInt32 语义定义。
-infix operator >>> : BitwiseShiftPrecedence
-infix operator >>>= : AssignmentPrecedence
-
+// JS `>>>` 为 32 位无符号右移；运算符声明见 Operators.swift，实现留在本文件。
 private func >>> (lhs: UInt32, rhs: Int) -> UInt32 { lhs >> UInt32(truncatingIfNeeded: rhs) }
 private func >>>= (lhs: inout UInt32, rhs: Int) { lhs = lhs >> UInt32(truncatingIfNeeded: rhs) }
 
-// MARK: - 共享加密 / 解码工具（仅系统框架：CommonCrypto / Compression）
+// MARK: - 共享加密 / 解码工具（仅系统框架：CommonCrypto / libz）
 // 对齐上游 packages/folium-source-kit/src/krcDecrypt.ts、qrcDecrypt.ts。
 // KRC：base64 → 跳 4 字节头 → XOR 静态密钥 → zlib 解压。
 // QRC：十六进制密文 → 手写 DES/3DES 解密（标准 DES S-box/置换，逐位移植，不猜签名）→ zlib 解压。
@@ -82,25 +79,42 @@ enum SourceCrypto {
         return String(data: inflated, encoding: .utf8)
     }
 
-    // MARK: 解压（Compression zlib，回退 raw deflate）
+    // MARK: 解压（系统 libz；先 zlib 流，回退裸 deflate）
 
     static func decompressZlib(_ data: Data) -> Data? {
-        if let zlib = decode(data, algorithm: COMPRESSION_ZLIB) { return zlib }
-        return decode(data, algorithm: COMPRESSION_DEFLATE)
+        guard !data.isEmpty else { return nil }
+        if let out = inflate(data, windowBits: 15) { return out }
+        return inflate(data, windowBits: -15)
     }
 
-    private static func decode(_ data: Data, algorithm: compression_algorithm) -> Data? {
-        guard !data.isEmpty else { return nil }
-        var dst = Data(count: data.count * 8 + 1024)
-        let written: Int = dst.withUnsafeMutableBytes { dstBytes -> Int in
-            guard let dstBase = dstBytes.baseAddress else { return 0 }
-            return data.withUnsafeBytes { srcBytes -> Int in
-                guard let srcBase = srcBytes.baseAddress else { return 0 }
-                return compression_decode_buffer(dstBase, dst.count, srcBase, data.count, nil, algorithm)
-            }
+    private static func inflate(_ data: Data, windowBits: Int32) -> Data? {
+        var stream = z_stream()
+        stream.zalloc = nil
+        stream.zfree = nil
+        stream.opaque = nil
+        let initErr = inflateInit2_(&stream, windowBits, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        guard initErr == Z_OK else { return nil }
+        defer { inflateEnd(&stream) }
+
+        let srcBase: UnsafeRawPointer? = data.withUnsafeBytes { $0.baseAddress }
+        guard let srcBase else { return nil }
+        stream.next_in = UnsafeMutablePointer(mutating: srcBase)
+        stream.avail_in = uInt(data.count)
+
+        var output = Data()
+        var chunk = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let outBase: UnsafeMutableRawPointer? = chunk.withUnsafeMutableBytes { $0.baseAddress }
+            guard let outBase else { return nil }
+            stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
+            stream.avail_out = uInt(chunk.count)
+            let status = inflate(&stream)
+            let produced = chunk.count - Int(stream.avail_out)
+            if produced > 0 { output.append(contentsOf: chunk[0..<produced]) }
+            if status == Z_STREAM_END { return output }
+            if status != Z_OK { return nil }
+            if stream.avail_out == uInt(chunk.count) { return nil } // 无进展，避免死循环
         }
-        guard written > 0 else { return nil }
-        return dst.prefix(written)
     }
 
     // MARK: 字节 / 编码辅助

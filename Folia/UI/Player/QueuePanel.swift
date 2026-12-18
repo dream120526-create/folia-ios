@@ -25,7 +25,8 @@ public struct QueuePanel: View {
                             .listRowBackground(GlassRowBackground { Color.clear })
                     }
                     .onMove { from, to in
-                        playback.moveInQueue(from: from, to: to)
+                        guard let source = from.first else { return }
+                        playback.moveInQueue(from: source, to: to)
                     }
                     .onDelete { indexSet in
                         indexSet.forEach { playback.removeFromQueue(at: $0) }

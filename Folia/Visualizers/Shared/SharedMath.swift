@@ -69,7 +69,11 @@ public func splitLyricGraphemes(_ text: String) -> [String] {
     // 先按 unicodeScalar 边界拆分，再把组合标记合并到前一字符
     var current = ""
     for scalar in scalars {
-        if scalar.properties.isCombiningMark && !current.isEmpty {
+        let scalarCategory = scalar.properties.generalCategory
+        let isCombiningMark = scalarCategory == .nonspacingMark
+            || scalarCategory == .spacingCombiningMark
+            || scalarCategory == .enclosingMark
+        if isCombiningMark && !current.isEmpty {
             current.append(String(scalar))
         } else {
             if !current.isEmpty { graphemes.append(current) }
@@ -106,7 +110,8 @@ public func mulberry32(_ seed: UInt32) -> () -> Double {
         var t = a
         t = (t ^ (t >> 15)) &* (t | 1)
         t ^= t + (t ^ (t >> 7)) &* (t | 61)
-        return Double((t ^ (t >> 14)) >>> 0) / 4294967296.0
+        // UInt32 为无符号整数，>> 即逻辑右移，与 JS >>> 0 语义等价；Swift 无 >>> 运算符
+        return Double((t ^ (t >> 14)) >> 0) / 4294967296.0
     }
 }
 
@@ -148,7 +153,8 @@ extension Color {
         let ca = rgba(from: a), cb = rgba(from: b)
         let k = clamp(t, 0, 1)
         return String(format: "rgba(%.3f, %.3f, %.3f, %.3f)",
-                      mix(ca.r, cb.r, k), mix(ca.g, cb.g, k), mix(ca.b, cb.b, k), mix(ca.a, cb.a, k))
+                      Folia.mix(ca.r, cb.r, k), Folia.mix(ca.g, cb.g, k),
+                      Folia.mix(ca.b, cb.b, k), Folia.mix(ca.a, cb.a, k))
     }
 }
 

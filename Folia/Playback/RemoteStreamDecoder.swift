@@ -35,7 +35,7 @@ final class RemoteStreamDecoder {
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsNonInterleavedKey: true,
+            AVLinearPCMIsNonInterleaved: true,
             AVLinearPCMIsBigEndianKey: false,
             AVSampleRateKey: targetSampleRate,
             AVNumberOfChannelsKey: targetChannels,

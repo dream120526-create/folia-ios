@@ -255,3 +255,10 @@
   - 修复：把外层 setter 参数显式命名为 `enabled`，内层只写 `$0.enabled = enabled`；同文件「不静音」开关（`$0.muted = !$1`）为同一根因的相同写法，一并改为 `unmuted` 命名参数。行为不变，仅对齐闭包签名。
 - 本轮仅修复本分区（`Folia/UI/`）列出的错误；日志中 `Folia/Visualizers/` 等其它模块报错不在本分区范围，留待后续轮次。
 - 自查：全 `Folia/UI/` 38 个 Swift 文件括号配平复核 bad=0；未改 `Folia/Core/` 及其它目录，未执行 git 操作。
+
+### CI 第十轮（run 50369138272，Release / iphoneos）
+
+1. **`Pages/RecentView.swift:23:56`**：`playback.play(song)` 缺参数标签。对照 Core `PlaybackControlling.play(song: Song)` 与桥接 `PlaybackBridge.play(song:)`，补为 `playback.play(song: song)`。
+2. **`Pages/SearchView.swift:125:27`**：`.pickerStyle(.segmentedControl)` 为非法枚举值；SwiftUI 正确值为 `.segmented`。同根因的相同写法见于 `Pages/LibraryView.swift:116`，一并改为 `.segmented`。
+3. **`Player/QueuePanel.swift:28:52`**：`moveInQueue(from:to:)` 形参为 `Int`（Core `PlaybackControlling.moveInQueue(from: Int, to: Int)`），而 List 的 `onMove` 首参是 `IndexSet`；改为取 `from.first` 传入（`guard let source = from.first else { return }`），批量删除语义仍由 `onDelete` 逐个 `removeFromQueue(at:)` 承担。
+- 自查：全 `Folia/UI/` 38 个 Swift 文件括号配平复核 bad=0（脚本 `out/check-balance.ps1`）；未改 `Folia/Core/` 及其它目录，未执行 git 操作。本机无 Xcode，编译验证待统一环境。

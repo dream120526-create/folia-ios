@@ -20,7 +20,7 @@ public struct RecentView: View {
                 } else {
                     ForEach(history.songs, id: \.uid) { song in
                         SongRow(song: song,
-                                onTap: { playback.play(song) },
+                                onTap: { playback.play(song: song) },
                                 onAddToQueue: { playback.appendToQueue([song]) },
                                 onPlayNext: { playback.insertNext([song]) })
                             .listRowBackground(GlassRowBackground { Color.clear })

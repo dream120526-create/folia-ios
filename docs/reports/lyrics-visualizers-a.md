@@ -315,3 +315,14 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 
 - 配平自查：上述两文件字符级剥离字符串 / 注释后，`()/[]{}` 计数均为 0 差。
 - 本轮仍未触碰 `Folia/Core/`、Stage、Sources、UI、Theme 等其他分区；未改动效参数与行为。
+
+### 8.2 CI round10（run 50369138272，日志 `out/ci-fail-10.log`）
+
+| # | 文件 | 行 | 错误 | 修复 |
+| --- | --- | --- | --- | --- |
+| 1 | `Shared/SharedMath.swift` | 72 | `Unicode.Scalar.Properties` 无 `isCombiningMark` 成员 | 改用 `generalCategory` 三分类判定：`.nonspacingMark` / `.spacingCombiningMark` / `.enclosingMark`，覆盖全部组合记号，语义与原意图一致 |
+| 2 | `Shared/SharedMath.swift` | 109 | `cannot find operator '>>>' in scope`：上游 `>>>` 由 `SourceCrypto.swift` 的私有运算符提供，跨文件不可见；未在本文件重复声明同名运算符（避免冲突） | 对照音源A实现确认其语义为 UInt32 逻辑右移；`UInt32` 上 `>>` 即无符号逻辑右移，与 `>>> 0` 等价，故改写为 `(t ^ (t >> 14)) >> 0`，注释说明等价依据 |
+| 3 | `Shared/SharedMath.swift` | 151（4 处） | `use of 'mix' refers to instance method rather than global function 'mix' in module 'Folia'`：`Color` 扩展上下文内实例方法遮蔽全局 `mix` | 四处全局插值调用显式限定为 `Folia.mix(...)`；未改名全局函数，其他分区（Stage 等）调用点零波及 |
+
+- 配平自查：`SharedMath.swift` 字符级剥离字符串 / 注释后，`()/[]{}` 计数均为 0 差；分区内 grep 确认无残留 `>>>` 运算调用与 `isCombiningMark` 引用。
+- 本轮未触碰 `Folia/Core/`、Stage、Sources、UI、Theme 等其他分区；未改动效参数与行为；未执行 git；无落盘临时脚本。

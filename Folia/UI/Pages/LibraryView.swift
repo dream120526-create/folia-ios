@@ -113,7 +113,7 @@ public struct LibraryView: View {
                     Text(segment.title).tag(segment)
                 }
             }
-            .pickerStyle(.segmentedControl)
+            .pickerStyle(.segmented)
             .padding(.horizontal, 24)
 
             switch viewModel.segment {

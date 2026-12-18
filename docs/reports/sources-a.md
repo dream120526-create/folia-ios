@@ -8,7 +8,9 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `Folia/Sources/Shared/SourceCrypto.swift` | 共享加密：MD5/SHA256、KRC 解密（XOR + zlib）、QRC 手写 3DES/DES 解密、zlib/raw deflate 解压、hex 解析、随机串 |
+| `Folia/Sources/Shared/SourceCrypto.swift` | 共享加密：MD5/SHA256、KRC 解密（XOR + libz 解压）、QRC 手写 3DES/DES 解密、libz/raw deflate 解压、hex 解析、随机串 |
+| `Folia/Sources/Shared/Operators.swift` | 自定义运算符声明（`>>>` / `>>>=`，UInt32 语义）；实现函数在 SourceCrypto.swift |
+| `Folia/Sources/CZlib/module.modulemap`、`shim.h` | 系统 libz C 模块桥：`#include <zlib.h>`，供 Swift `import CZlib` 调 inflate/deflate |
 | `Folia/Sources/Shared/SourceHTTP.swift` | 共享 JSON 取值（dict/array/string/int/double/node）、HTTP→SourceError 映射、查询串拼装；失败抛错，不吞成 nil |
 | `Folia/Sources/Local/LocalTrack.swift` | 本地曲库持久化记录（Codable/Hashable/Sendable） |
 | `Folia/Sources/Local/LocalIndexStore.swift` | SQLite3 索引：`tracks` 表 + `tokens` 倒排表；全量重建/upsert/交集搜索；按文件夹/专辑/歌手分组；分词（拉丁按词、CJK 单字 + 二元组） |
@@ -109,7 +111,7 @@
 
 | 测试文件 | 覆盖点 |
 | --- | --- |
-| `SourcesACryptoTests` | MD5 已知向量（`abc` / 空串）、SHA256 向量、hex 解析非法拒绝；KRC 自造明文往返（压缩→XOR→base64→解密还原）；QRC 上游固定向量密文→明文（含小写/空白容差）；空/非法密文拒绝 |
+| `SourcesACryptoTests` | MD5 已知向量（`abc` / 空串）、SHA256 向量、hex 解析非法拒绝；KRC 自造明文往返（libz 压缩→XOR→base64→解密还原）；QRC 上游固定向量密文→明文（含小写/空白容差）；zlib 与裸 deflate 黄金向量解码；空/非法密文拒绝 |
 | `SourcesASignatureTests` | 酷狗安卓/网页/匿名搜索签名与 MD5 拼装一致；trackKey 向量；mid 32 位、dfid 24 位形状 |
 | `SourcesAIndexTests` | 拉丁分词、CJK 单字 + 二元组、标点拆分；标题+艺人交集搜索；分组统计计数 |
 | `SourcesASubsonicTests` | token=md5(password+salt)；`v=1.16.1 / c=Folia / f=json`；salt 16 位十六进制；stream/coverArt 直链含 id 与 format/size |
@@ -199,6 +201,15 @@
 - **解压算法常量**：`COMPRESSION_DEFLATE_RAW` 在 Apple Compression 框架不存在；改为 `COMPRESSION_DEFLATE`（raw deflate，无 zlib 头），zlib 路径仍走 `COMPRESSION_ZLIB`。
 - **指针解包**：`compression_decode_buffer` 的 `dstBytes.baseAddress` / `srcBytes.baseAddress` 为可选指针，先 `guard let` 解包为非可选再传入；解包失败返回 0，不强制解包。
 - 单测口径不变：MD5/SHA256/KRC 往返/QRC 固定向量/hex 解析仍由 `SourcesACryptoTests` 覆盖。
+
+### 4.13 CI round10 修复记录：解压改系统 libz + 运算符声明拆分
+- **解压链路改 libz**：Apple Compression 框架无裸 deflate 常量（仅 ZLIB/LZFSE/LZ4/LZMA；ZLIB 带 2 字节头 + adler32 尾，与酷狗裸 deflate 流不符）。新增系统 C 模块 target `CZlib`：
+  - `Folia/Sources/CZlib/module.modulemap`：`module CZlib { header "shim.h" export * }`；`shim.h` 仅 `#include <zlib.h>`。
+  - `project.yml` 新增 `CZlib`（`type: library.static`，sources `Folia/Sources/CZlib`）；Folia / FoliaWidget / FoliaTests 依赖 `CZlib`；Folia `OTHER_LDFLAGS` 追加 `-lz`（保留 `-lsqlite3`）。
+  - Swift 侧 `import CZlib`，`inflateInit2_(&stream, windowBits, ZLIB_VERSION, MemoryLayout<z_stream>.size)`：先 `windowBits=15` 解 zlib 流，失败回退 `windowBits=-15` 裸 deflate；`inflateEnd` 收尾；无进展即返回 nil，避免死循环。
+- **运算符声明拆分**：`>>>` / `>>>=` 的 `infix operator` 声明移到独立文件 `Folia/Sources/Shared/Operators.swift`；实现函数留在 `SourceCrypto.swift`。这样 SourceCrypto 编译失败时不再连带 SharedMath 等模块报「cannot find operator '>>>'」（round7 已出现该连带错）。
+- **单测覆盖**：`SourcesACryptoTests` 去除 Compression 依赖；新增两条已知 zlib/裸 deflate 黄金向量解码（zlib：`789cf348…`→`Hello zlib`；裸 deflate：`f348cdc9…`→`Hello raw deflate`）；KRC 往返改走 libz `deflateInit2_`/`deflate` 压缩。
+- **工程配置**：本轮 `project.yml` 由本分区改动（CZlib target + 依赖 + `-lz`），已用 PyYAML 解析自查：4 个 target、依赖与链接标志齐全；后续并行修改仍请主控合并。
 
 ## 5. 已知限制（待真机验证）
 

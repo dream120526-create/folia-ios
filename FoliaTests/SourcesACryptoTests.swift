@@ -1,8 +1,8 @@
 import XCTest
-import Compression
+import CZlib
 @testable import Folia
 
-// MARK: - 加密 / 解密单测：MD5/SHA256、KRC、QRC 固定向量
+// MARK: - 加密 / 解密单测：MD5/SHA256、KRC、QRC、libz 解压
 
 final class SourcesACryptoTests: XCTestCase {
 
@@ -25,7 +25,7 @@ final class SourcesACryptoTests: XCTestCase {
 
     func testKRCRoundTrip() throws {
         let plain = "[00:10.00]Hello Kugou KRC lyrics"
-        let compressed = try XCTUnwrap(compressDeflate(Data(plain.utf8)))
+        let compressed = try XCTUnwrap(compressRawDeflate(Data(plain.utf8)))
         let key: [UInt8] = [64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105]
         var body = Data([107, 114, 99, 49]) // "krc1" 4 字节头
         for i in 0..<compressed.count {
@@ -33,6 +33,21 @@ final class SourcesACryptoTests: XCTestCase {
         }
         let decrypted = SourceCrypto.krcDecrypt(base64Text: body.base64EncodedString())
         XCTAssertEqual(decrypted, plain)
+    }
+
+    func testDecompressZlibGoldenVector() {
+        // zlib（带 2 字节头 + adler32 尾）已知向量。
+        let zlibHex = "789cf348cdc9c957a8cac94c0200145503c6"
+        let data = Data(hexString: zlibHex)
+        XCTAssertEqual(data.count, 18)
+        XCTAssertEqual(SourceCrypto.decompressZlib(data), Data("Hello zlib".utf8))
+    }
+
+    func testDecompressRawDeflateGoldenVector() {
+        // 裸 deflate（windowBits=-15，无 zlib 头）已知向量，回退路径。
+        let deflateHex = "f348cdc9c957284a2c5748494dcb492c490500"
+        let data = Data(hexString: deflateHex)
+        XCTAssertEqual(SourceCrypto.decompressZlib(data), Data("Hello raw deflate".utf8))
     }
 
     func testQRCFixedVector() throws {
@@ -48,18 +63,47 @@ final class SourcesACryptoTests: XCTestCase {
         XCTAssertNil(SourceCrypto.qrcDecrypt(hex: "zz"))
     }
 
-    // MARK: 压缩辅助（raw deflate，对齐上游 CompressionStream('deflate')）
+    // MARK: 压缩辅助（libz 裸 deflate，windowBits=-15）
 
-    private func compressDeflate(_ data: Data) -> Data? {
-        var dst = Data(count: data.count * 4 + 1024)
-        let written = dst.withUnsafeMutableBytes { dstB -> Int in
-            data.withUnsafeBytes { srcB in
-                compression_encode_buffer(dstB.baseAddress, dst.count,
-                                          srcB.baseAddress, data.count,
-                                          nil, COMPRESSION_DEFLATE_RAW)
-            }
+    private func compressRawDeflate(_ data: Data) -> Data? {
+        var stream = z_stream()
+        guard deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) == Z_OK else {
+            return nil
         }
-        guard written > 0 else { return nil }
-        return dst.prefix(written)
+        defer { deflateEnd(&stream) }
+
+        let srcBase: UnsafeRawPointer? = data.withUnsafeBytes { $0.baseAddress }
+        guard let srcBase else { return nil }
+        stream.next_in = UnsafeMutablePointer(mutating: srcBase)
+        stream.avail_in = uInt(data.count)
+
+        var out = Data()
+        var chunk = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let outBase: UnsafeMutableRawPointer? = chunk.withUnsafeMutableBytes { $0.baseAddress }
+            guard let outBase else { return nil }
+            stream.next_out = outBase.assumingMemoryBound(to: Bytef.self)
+            stream.avail_out = uInt(chunk.count)
+            let status = deflate(&stream, Z_FINISH)
+            let produced = chunk.count - Int(stream.avail_out)
+            if produced > 0 { out.append(contentsOf: chunk[0..<produced]) }
+            if status == Z_STREAM_END { return out }
+            if status != Z_OK { return nil }
+        }
+    }
+}
+
+private extension Data {
+    init(hexString: String) {
+        let cleaned = hexString.dropFirst(0)
+        var bytes: [UInt8] = []
+        var index = cleaned.startIndex
+        while index < cleaned.endIndex {
+            let next = cleaned.index(index, offsetBy: 2, limitedBy: cleaned.endIndex) ?? cleaned.endIndex
+            let pair = cleaned[index..<next]
+            bytes.append(UInt8(pair, radix: 16) ?? 0)
+            index = next
+        }
+        self.init(bytes)
     }
 }
