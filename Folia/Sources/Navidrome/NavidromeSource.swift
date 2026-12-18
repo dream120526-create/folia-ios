@@ -36,7 +36,7 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
     // MARK: auth@1
 
     public func login(username: String, password: String, serverURL: String?) async throws -> UserAccount {
-        let trimmed = (serverURL ?? "").trimmingCharacters(in: .slashes)
+        let trimmed = (serverURL ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else {
             throw SourceError(.notConfigured, "缺少 Navidrome 服务器地址")
         }

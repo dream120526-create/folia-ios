@@ -153,7 +153,7 @@ public final class NavidromeClient: @unchecked Sendable {
     // MARK: 请求
 
     private func get(config: Config, endpoint: String, params: [String: String] = [:]) async throws -> [String: Any] {
-        let base = config.serverURL.trimmingCharacters(in: .slashes)
+        let base = config.serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var query = authParams(config: config)
         for (k, v) in params { query[k] = v }
 
@@ -324,7 +324,7 @@ public final class NavidromeClient: @unchecked Sendable {
         var params = authParams(config: config)
         params["id"] = songID
         if let format { params["format"] = format }
-        let base = config.serverURL.trimmingCharacters(in: .slashes)
+        let base = config.serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return URL(string: "\(base)/rest/stream?\(SourceQuery.encoded(params))")!
     }
 
@@ -332,7 +332,7 @@ public final class NavidromeClient: @unchecked Sendable {
         var params = authParams(config: config)
         params["id"] = coverArtID
         params["size"] = String(size)
-        let base = config.serverURL.trimmingCharacters(in: .slashes)
+        let base = config.serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return URL(string: "\(base)/rest/getCoverArt?\(SourceQuery.encoded(params))")!
     }
 }
