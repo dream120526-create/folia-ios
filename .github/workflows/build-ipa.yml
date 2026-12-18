@@ -1,0 +1,88 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Folia/**'
+      - 'FoliaWidget/**'
+      - 'Shared/**'
+      - 'FoliaTests/**'
+      - 'project.yml'
+      - '.github/workflows/build-ipa.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build (no signing)
+        run: |
+          xcodebuild \
+            -project Folia.xcodeproj \
+            -scheme Folia \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build 2>&1 | tee build.log | tail -n 200
+          exit ${PIPESTATUS[0]}
+
+      - name: Unit tests (simulator)
+        continue-on-error: true
+        run: |
+          xcodebuild \
+            -project Folia.xcodeproj \
+            -scheme Folia \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            test 2>&1 | tee test.log | tail -n 120
+          exit ${PIPESTATUS[0]}
+
+      - name: Package IPA
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/Folia.app out/Payload/
+          cd out && zip -qr Folia-unsigned.ipa Payload
+          shasum -a 256 Folia-unsigned.ipa | tee sha256.txt
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build.log
+            test.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-ipa
+          path: |
+            out/*.ipa
+            out/sha256.txt

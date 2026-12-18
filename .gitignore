@@ -1,0 +1,13 @@
+HANDOVER.md
+out/
+build/
+DerivedData/
+*.xcodeproj
+.DS_Store
+*.ipa
+*.log
+__pycache__/
+*.p12
+*.mobileprovision
+*.cer
+.env

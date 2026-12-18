@@ -1,0 +1,79 @@
+name: Folia
+options:
+  bundleIdPrefix: com.folia
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGN_ENTITLEMENTS: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    DEAD_CODE_STRIPPING: "YES"
+
+targets:
+  Folia:
+    type: application
+    platform: iOS
+    sources:
+      - Folia
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.folia.player
+        PRODUCT_NAME: Folia
+        INFOPLIST_FILE: Folia/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.1.0"
+    dependencies:
+      - target: FoliaWidget
+        embed: true
+
+  FoliaWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - FoliaWidget
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.folia.player.widget
+        INFOPLIST_FILE: FoliaWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        SKIP_INSTALL: "YES"
+
+  FoliaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - FoliaTests
+    dependencies:
+      - target: Folia
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Folia.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Folia"
+
+schemes:
+  Folia:
+    build:
+      targets:
+        Folia: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - FoliaTests
+    archive:
+      config: Release
