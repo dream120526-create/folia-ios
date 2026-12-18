@@ -106,11 +106,20 @@ public protocol VisualizerInputProviding: AnyObject {
 @MainActor
 public protocol VisualizerRendering: AnyObject {
     var mode: VisualizerMode { get }
+    /// 样式全局 id：内置 = mode.rawValue；模组 = "mod:<modId>:<styleId>"
+    var styleID: String { get }
+    /// 样式展示名（模组样式用模组自己的名字）
+    var styleDisplayName: String { get }
     func makeRendererView(inputProvider: VisualizerInputProviding) -> UIView
     /// 该模式的默认调参（对齐上游 tuning 默认值，逐字段对照源码）
     var defaultTuning: [String: JSONValue] { get }
     /// 设置面板（SwiftUI）；无面板返回 nil
     func makeSettingsPanel(tuning: TuningBinding) -> AnyView?
+}
+
+public extension VisualizerRendering {
+    var styleID: String { mode.rawValue }
+    var styleDisplayName: String { mode.displayName }
 }
 
 /// 调参绑定：读当前值 / 写 patch（持久化由 VisualizerTuningStore 负责）
@@ -154,6 +163,22 @@ public final class VisualizerTuningStore: ObservableObject {
         tunings.removeValue(forKey: mode.rawValue)
         persist()
     }
+    // 按全局样式 id（含模组样式）的等价接口
+    public func tuning(forStyle id: String, defaults: [String: JSONValue]) -> [String: JSONValue] {
+        var merged = defaults
+        if let saved = tunings[id] { for (k, v) in saved { merged[k] = v } }
+        return merged
+    }
+    public func patch(_ p: [String: JSONValue], forStyle id: String) {
+        var t = tunings[id] ?? [:]
+        for (k, v) in p { t[k] = v }
+        tunings[id] = t
+        persist()
+    }
+    public func reset(styleID: String) {
+        tunings.removeValue(forKey: styleID)
+        persist()
+    }
     private func persist() {
         if let data = try? JSONEncoder().encode(tunings) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
@@ -166,9 +191,28 @@ public final class VisualizerTuningStore: ObservableObject {
 public final class VisualizerRegistry: ObservableObject {
     public static let shared = VisualizerRegistry()
     @Published public private(set) var renderers: [VisualizerMode: VisualizerRendering] = [:]
+    /// 模组注册的样式（styleID = "mod:<modId>:<styleId>"）
+    @Published public private(set) var modRenderers: [String: VisualizerRendering] = [:]
     private init() {}
     public func register(_ r: VisualizerRendering) { renderers[r.mode] = r }
+    public func registerMod(_ r: VisualizerRendering, styleID: String) {
+        modRenderers[styleID] = r
+        objectWillChange.send()
+    }
+    public func unregisterMod(styleID: String) {
+        modRenderers.removeValue(forKey: styleID)
+        objectWillChange.send()
+    }
     public func renderer(for mode: VisualizerMode) -> VisualizerRendering? { renderers[mode] }
+    /// 按全局样式 id 解析（内置 rawValue 或模组 styleID）
+    public func renderer(forStyle id: String) -> VisualizerRendering? {
+        if let m = VisualizerMode(rawValue: id), let r = renderers[m] { return r }
+        return modRenderers[id]
+    }
+    /// 全部可选样式 id（内置六套在前，模组在后）
+    public var allStyleIDs: [String] {
+        VisualizerMode.allCases.map(\.rawValue) + modRenderers.keys.sorted()
+    }
 }
 
 // MARK: - 播放页视频背景契约（对齐上游 videoLayer/ + useVideoLayerSettingsStore）

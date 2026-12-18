@@ -79,6 +79,32 @@ public struct SourceCapabilities: OptionSet, Sendable {
     public static let crossSourceLyrics = SourceCapabilities(rawValue: 1 << 10)
 }
 
+/// 外部播放器驱动（对齐上游 playback.external@1：DRM 音源由音源自己的播放器出声，
+/// 宿主驱动并跟随其时钟；Apple Music WKWebView companion 走此路线）。
+@MainActor
+public protocol ExternalPlaybackDriving: AnyObject {
+    func play(song: Song, startSec: Double) async throws
+    func pause() async
+    func resume() async
+    func seek(to seconds: Double) async
+    /// 0...1
+    func setVolume(_ volume: Float) async
+    /// 宿主每 500ms 轮询；nil = 未加载
+    func status() async -> ExternalPlaybackStatus?
+    func stop() async
+}
+
+public struct ExternalPlaybackStatus: Hashable, Sendable {
+    public var songId: String?
+    public var isPlaying: Bool
+    public var positionSec: Double
+    public var durationSec: Double
+    public init(songId: String? = nil, isPlaying: Bool = false, positionSec: Double = 0, durationSec: Double = 0) {
+        self.songId = songId; self.isPlaying = isPlaying
+        self.positionSec = positionSec; self.durationSec = durationSec
+    }
+}
+
 /// 统一音源协议。所有方法 async；不支持的能力抛 SourceError(.notAvailable)。
 /// 实现放 Folia/Sources/<Name>/，在 SourceBootstrap.registerBuiltins 注册。
 public protocol AudioSource: AnyObject {
@@ -131,6 +157,9 @@ public protocol AudioSource: AnyObject {
 
     // covers@1：按尺寸取封面 URL
     func coverURL(for song: Song, size: Int) -> URL?
+
+    /// playback.external@1：非 nil 时该音源的歌走外部播放路线（audioStream 不会被调用）
+    @MainActor var externalPlayback: ExternalPlaybackDriving? { get }
 }
 
 /// 默认实现：未声明的能力统一抛 notAvailable，实现方只写自己有的
@@ -159,6 +188,7 @@ public extension AudioSource {
     func removeSongs(_ songIds: [String], fromPlaylist id: String) async throws { throw SourceError(.notAvailable, "\(id) 不支持歌单改动") }
     func createPlaylist(name: String) async throws -> PlaylistSummary { throw SourceError(.notAvailable, "\(id) 不支持建歌单") }
     func coverURL(for song: Song, size: Int) -> URL? { song.coverUrl.flatMap(URL.init(string:)) }
+    @MainActor var externalPlayback: ExternalPlaybackDriving? { nil }
 }
 
 /// 音源注册表：设置页「音源」一行一个；启用/停用即时生效

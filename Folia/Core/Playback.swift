@@ -56,6 +56,31 @@ public protocol PlaybackControlling: AnyObject {
     func jump(to index: Int)
 }
 
+// MARK: - 切歌交接契约（crossfade 期间；PlaybackEngine 实现，Stage 消费）
+
+/// 自动过渡进行中的交接状态：旧歌仍在播，新歌已进入混合。
+public struct PlaybackHandoff: Sendable {
+    public var incomingSong: Song
+    /// 0...1，混合进度（与 crossfade 增益曲线同步）
+    public var progress: Double
+    public var incomingLyrics: LyricData?
+    public var incomingTheme: Theme?
+    public var incomingCurrentTime: Double
+    public init(incomingSong: Song, progress: Double, incomingLyrics: LyricData? = nil,
+                incomingTheme: Theme? = nil, incomingCurrentTime: Double = 0) {
+        self.incomingSong = incomingSong; self.progress = progress
+        self.incomingLyrics = incomingLyrics; self.incomingTheme = incomingTheme
+        self.incomingCurrentTime = incomingCurrentTime
+    }
+}
+
+/// 播放引擎可选实现：`playback as? PlaybackHandoffProviding`。无 crossfade 时恒 nil。
+@MainActor
+public protocol PlaybackHandoffProviding: AnyObject {
+    var handoffPublisher: AnyPublisher<PlaybackHandoff?, Never> { get }
+    var handoff: PlaybackHandoff? { get }
+}
+
 // MARK: - 音频分析契约（Visualizers 消费；对齐上游 AudioBands / audioPower / beatFx）
 
 /// 频段能量 0...1（对齐上游 AudioBands 注释的频段划分）
