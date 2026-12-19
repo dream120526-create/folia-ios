@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import UIKit
 
 // MARK: - Apple Music WKWebView companion 驱动（ExternalPlaybackDriving）
 //
@@ -109,6 +110,10 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
             let view = WKWebView(frame: .zero, configuration: config)
             webView = view
             musicKitReady = false
+            // 隐藏 WKWebView 也要挂进窗口：不挂窗口时 WebKit 可能把页面当 hidden，
+            // 隐藏页的媒体加载/播放会被推迟或暂停（上游 Windows companion 有同样的 visibility pin，
+            // 见 sources/appleMusic/main/nativeSpawn.cjs）。1×1 透明挂到窗口角落，不挡任何按钮。
+            attachToVisibleWindow(view)
             let path = storefront.isEmpty ? "" : "/\(storefront)/"
             guard let url = URL(string: "https://music.apple.com\(path)") else { return }
             view.load(URLRequest(url: url))
@@ -127,6 +132,20 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
     }
 
     /// 页内 MusicKit 实例是否已配置可用。
+    /// 1×1 透明 WKWebView 挂进当前窗口，让 WebKit 认为页面可见（visibilityState=visible）。
+    private func attachToVisibleWindow(_ view: WKWebView) {
+        guard view.superview == nil else { return }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        guard let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first else { return }
+        view.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        view.alpha = 0.01
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        window.addSubview(view)
+    }
+
     private func probeMusicKitReady() async -> Bool {
         guard let view = webView else { return false }
         let js = "try { return !!(window.MusicKit && window.MusicKit.getInstance && window.MusicKit.getInstance()); } catch (e) { return false; }"
@@ -228,6 +247,7 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
         }
         webView?.stopLoading()
         webView?.loadHTMLString("<html><body></body></html>", baseURL: nil)
+        webView?.removeFromSuperview()
         webView = nil
         companionLoaded = false
         musicKitReady = false

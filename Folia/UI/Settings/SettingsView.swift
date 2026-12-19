@@ -20,7 +20,10 @@ public struct SettingsView: View {
             Section(FoliaStrings.groupVideoLayer) { VideoLayerSection() }
             Section(FoliaStrings.groupMods) { ModsSection() }
             Section(FoliaStrings.groupSync) { SyncSection() }
-            Section(FoliaStrings.groupAbout) { aboutRow }
+            Section(FoliaStrings.groupAbout) {
+                aboutRow
+                NavigationLink("播放诊断日志") { PlaybackDiagnosticsView() }
+            }
         }
         .navigationTitle(FoliaStrings.settings)
         .sheet(isPresented: $showAbout) { AboutView() }

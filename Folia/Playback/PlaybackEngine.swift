@@ -81,7 +81,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private var positionSec: Double = 0
     private var durationSec: Double = 0
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     /// 双 deck 汇总混音器：AVAudioUnitReverb/EQ 只有单个输入总线（非 AVAudioMixerNode），
     /// 若把 deckA、deckB 先后 connect 到同一个输入总线，后一次会替换掉前一次（Apple 文档：
     /// 目标输入总线已有连接会被中断）。结果 deckA 被静默断开，点播放时 AVAudioPlayerNode.play()
@@ -145,29 +145,70 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             .filter { $0 == AudioEQ.settingsKey }
             .sink { [weak self] _ in self?.applyEqualizer() }
             .store(in: &cancellables)
-        // 路由/硬件采样率变化时 AVAudioEngine 会停机并发出该通知：播放中则按当前位置重新装载恢复，
-        // 避免 UI 仍显示「播放中」却没有声音，或再次点播放时撞上未启动的引擎。
-        NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange, object: engine)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.handleEngineConfigurationChange() }
-            .store(in: &cancellables)
+        observeEngineConfigurationChanges()
     }
 
     private var configurationRecoveryTask: Task<Void, Never>?
+    private var engineConfigurationCancellable: AnyCancellable?
+
+    private func observeEngineConfigurationChanges() {
+        // 路由/硬件采样率变化时 AVAudioEngine 会停机并发出该通知。
+        // 订阅绑在当前 engine 实例上；重建音频图后需要重新订阅（在 rebuildAudioGraph 里调用）。
+        engineConfigurationCancellable = NotificationCenter.default.publisher(
+            for: .AVAudioEngineConfigurationChange, object: engine
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.handleEngineConfigurationChange() }
+    }
 
     private func handleEngineConfigurationChange() {
         FoliaLog.info("Playback", "engine configuration changed; running=\(engine.isRunning) playing=\(isPlaying)")
         guard !isExternalRoute, let song = currentSong, isPlaying else { return }
+        // 引擎还在跑：这次通知只是格式协商之类的提示，不打断播放。
+        if engine.isRunning { return }
         let position = positionSec
         configurationRecoveryTask?.cancel()
         configurationRecoveryTask = Task { [weak self] in
-            // 等系统完成本次路由切换后再重建输出；失败会被 handleLoadFailure 收敛为停止，不会崩。
+            // 等系统完成本次路由切换。
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled, let self, self.currentSong?.uid == song.uid, self.isPlaying else { return }
             FoliaLog.info("Playback", "recovering after configuration change at \(position)")
-            self.isPlaying = false
+            // 先原地重启引擎（不翻转 isPlaying，避免 UI 闪一下暂停）；0.5s 后位置还在走才算恢复成功。
+            if self.tryRestartEngineInPlace() {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if !Task.isCancelled, self.isPlaying, self.positionSec > position + 0.05 {
+                    FoliaLog.info("Playback", "engine restarted in place")
+                    return
+                }
+            }
+            // 原地起不来（硬件格式已变、旧连接可能失效）：重建整张图再按原位置重载。
+            FoliaLog.info("Playback", "in-place recovery failed; rebuilding audio graph at \(position)")
+            self.rebuildAudioGraph()
             self.reload(song: song, at: position, autoplay: true)
         }
+    }
+
+    /// 引擎停机但图还连着时，直接重启引擎并让当前 deck 继续出声。
+    private func tryRestartEngineInPlace() -> Bool {
+        do {
+            try ensureEngineRunning()
+            if !activeDeck.node.isPlaying {
+                activeDeck.node.play()
+            }
+            return engine.isRunning
+        } catch {
+            FoliaLog.info("Playback", "engine restart failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// 整张音频图重建（硬件格式变化后旧连接可能失效）：换一个新的 AVAudioEngine 重跑 buildGraph，
+    /// 并重新订阅它的配置变化通知。调用方负责 reload 当前曲目。
+    private func rebuildAudioGraph() {
+        engine.stop()
+        engine = AVAudioEngine()
+        buildGraph()
+        observeEngineConfigurationChanges()
     }
 
     /// 把当前完整 EQ/效果设置写入链节点（changePublisher 即时重配）。
@@ -252,9 +293,18 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     }
 
     private func bindSession() {
-        session.onInterruptionBegan = { [weak self] in self?.pause() }
-        session.onInterruptionEndedShouldResume = { [weak self] in self?.resume() }
-        session.onRouteDisconnected = { [weak self] in self?.pause() }
+        session.onInterruptionBegan = { [weak self] in
+            FoliaLog.info("Playback", "interruption began → pause")
+            self?.pause()
+        }
+        session.onInterruptionEndedShouldResume = { [weak self] in
+            FoliaLog.info("Playback", "interruption ended (shouldResume) → resume")
+            self?.resume()
+        }
+        session.onRouteDisconnected = { [weak self] in
+            FoliaLog.info("Playback", "audio route lost → pause")
+            self?.pause()
+        }
         session.onNetworkSatisfied = { [weak self] in self?.retryAfterNetworkRestore() }
         session.onNetworkUnsatisfied = { [weak self] in
             guard let self else { return }
@@ -266,7 +316,10 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private func installRemoteControls() {
         remoteControls.install(handlers: RemoteCommandHandlers(
             play: { [weak self] in self?.resume() },
-            pause: { [weak self] in self?.pause() },
+            pause: { [weak self] in
+                FoliaLog.info("Playback", "remote pause command → pause")
+                self?.pause()
+            },
             toggle: { [weak self] in self?.togglePlayPause() },
             next: { [weak self] in self?.advanceToNext() },
             previous: { [weak self] in self?.goPrevious() },
@@ -322,6 +375,12 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         } catch {
             // 启动失败时保持暂停态并回报真实原因，绝不在引擎未运行时调用 node.play()（会抛 NSException 崩溃）。
             FoliaLog.info("Playback", "resume failed: \(error.localizedDescription)")
+            // 配置变化后旧图可能已经失效：重建整张图并按原位重载一次（reload 内部会重试并在失败时收敛为停止）。
+            if let song = currentSong {
+                FoliaLog.info("Playback", "resume failed → rebuild audio graph and reload")
+                rebuildAudioGraph()
+                reload(song: song, at: positionSec, autoplay: true)
+            }
             publishSnapshot()
             return
         }
@@ -501,6 +560,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         }
 
         guard let next = playbackQueue.nextIndex() else {
+            FoliaLog.info("Playback", "queue ended → pause")
             pause()
             return
         }
@@ -724,6 +784,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
                     status: status, song: song,
                     fallbackPosition: self.positionSec, fallbackDuration: self.durationSec
                 )
+                if fields.isPlaying != self.isPlaying {
+                    FoliaLog.info("Playback", "external isPlaying \(self.isPlaying) → \(fields.isPlaying) (statusSong=\(status.songId ?? "nil") expected=\(song.id) pos=\(status.positionSec) dur=\(status.durationSec))")
+                }
                 self.positionSec = fields.positionSec
                 self.durationSec = fields.durationSec
                 self.isPlaying = fields.isPlaying
@@ -984,7 +1047,10 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         let timer = DispatchSource.makeTimerSource(queue: .main)
         let deadline = DispatchTime.now() + sleepDeadline!.timeIntervalSinceNow
         timer.schedule(deadline: deadline)
-        timer.setEventHandler { [weak self] in self?.pause() }
+        timer.setEventHandler { [weak self] in
+            FoliaLog.info("Playback", "sleep timer fired → pause")
+            self?.pause()
+        }
         timer.resume()
         sleepTimer = timer
     }

@@ -86,7 +86,8 @@ final class PlaybackRemoteControls {
         info[MPMediaItemPropertyAlbumTitle] = snapshot.song?.album?.name ?? ""
         info[MPMediaItemPropertyPlaybackDuration] = snapshot.durationSec
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = snapshot.positionSec
-        info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+        // 暂停时速率必须是 0：之前无论播没播都填 _rate(1.0)，控制中心会认为仍在播放。
+        info[MPNowPlayingInfoPropertyPlaybackRate] = snapshot.isPlaying ? rate : 0
         info[MPNowPlayingInfoPropertyIsLiveStream] = snapshot.durationSec <= 0
         if let artwork {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(image: artwork)

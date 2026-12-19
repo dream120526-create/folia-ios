@@ -64,12 +64,19 @@ final class PlaybackSession {
 
     func activate() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(
-            .playback,
-            mode: .default,
-            policy: .longFormAudio,
-            options: []
-        )
+        // 只在类别/模式/策略确实不同时才 setCategory：会话已激活时重复 setCategory 会让系统
+        // 重新协商路由/采样率并发出 AVAudioEngineConfigurationChange（引擎随之停机），
+        // 我们的恢复流程又会调 activate() —— 形成「播一下就停」的循环（真机反馈）。
+        if session.category != .playback
+            || session.mode != .default
+            || session.routeSharingPolicy != .longFormAudio {
+            try session.setCategory(
+                .playback,
+                mode: .default,
+                policy: .longFormAudio,
+                options: []
+            )
+        }
         try session.setActive(true)
     }
 
