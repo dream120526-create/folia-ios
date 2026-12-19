@@ -8,9 +8,11 @@ import Combine
 //   4 套模板 × 4 镜像、12 槽精确铺满、6×6 聚焦卡让位表、周期格重复。
 // - src/library/suites/bravais/BravaisTile.tsx / BravaisFocusCardBody.tsx / wall.css / bravais.css：
 //   封面铺满 + 底部渐变压字、左上类型/序号徽标、集合叠页边、播放中强调色描边；
-//   点歌曲 → 就地展开 6×6 聚焦卡（所在块 12 格实时让位），再点聚焦卡上的播放键才播放；
-//   双击歌曲直接播放；点歌单/功能卡直接打开；点空白墙面收起聚焦卡。
-// - 相机：拖动画布（带惯性），展开时把聚焦卡移到视口中心，缩放按一屏 14 列（1440pt 与上游 0.76 一致）。
+//   点歌曲 → 就地展开 6×6 聚焦卡（所在块 12 格实时让位），卡上播放键播放/暂停当前；
+//   双击歌曲或聚焦卡直接播放（正在播时不暂停）；「进入播放页」/底部迷你条才打开 PlayerView；
+//   点歌单/功能卡直接打开；点空白墙面收起聚焦卡。
+// - 相机：拖动画布（带惯性），展开时把聚焦卡移到视口中心，缩放按一屏 14 列（1440pt 与上游 0.76 一致），
+//   并为顶部 chrome 与底部迷你播放条预留安全空间。
 //
 // 交互全部用普通 Button / onTapGesture + 单层自绘画面，不使用嵌套 ScrollView / 全屏透明遮罩，
 // 避免手势冲突导致「点不动」。
@@ -58,6 +60,25 @@ struct HomeWallCanvas: View {
                     .zIndex(40)
             }
             .frame(width: viewport.width, height: viewport.height)
+            .onChange(of: viewport) { newSize in
+                // 横竖屏/窗口尺寸变化后保持聚焦卡居中，避免卡片跑到可视区外。
+                if let currentFocus = focus,
+                   let rect = WallHomeLayout.expandedRect(
+                     blockColumn: currentFocus.blockColumn,
+                     blockRow: currentFocus.blockRow,
+                     slotIndex: currentFocus.slotIndex,
+                     itemCount: feed.tiles.count
+                   ) {
+                    cameraCenter = WallHomeLayout.revealCenter(for: rect)
+                } else if cameraCenter == .zero {
+                    // 极端情况：onAppear 时几何尺寸尚未就绪（拿到 0×0），尺寸到位后补一次初始相机。
+                    let newScale = WallHomeLayout.cameraScale(
+                        viewportWidth: Double(newSize.width), viewportHeight: Double(newSize.height))
+                    cameraCenter = WallHomeLayout.initialCenter(
+                        viewportWidth: Double(newSize.width), viewportHeight: Double(newSize.height),
+                        scale: newScale)
+                }
+            }
             .overlay(alignment: .top) {
                 if let errorMessage, !isLoading {
                     errorToast(errorMessage)
@@ -69,7 +90,7 @@ struct HomeWallCanvas: View {
             .overlay(alignment: .bottom) {
                 if let song = playback.snapshot.song {
                     miniPlayerBar(song: song)
-                        .padding(.bottom, 8)
+                        .padding(.bottom, 22)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
@@ -84,6 +105,8 @@ struct HomeWallCanvas: View {
                 }
             }
         }
+        // 画布本身尊重安全区（竖屏避开刘海/状态栏与 Home Indicator，横屏避开两侧缺口）；
+        // 背景 WallBackdrop 单独 ignoresSafeArea 铺满全屏。
         .background(Color(red: 0.027, green: 0.027, blue: 0.027).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -118,10 +141,12 @@ struct HomeWallCanvas: View {
         let queueUIDs = Set(playback.queue.map(\.uid))
 
         return ZStack(alignment: .topLeading) {
-            // 空白墙面：点按收起聚焦卡（对应上游点墙面 collapse）。
+            // 空白墙面：点按收起聚焦卡（对应上游点墙面 collapse）；若是双击的第二下则直接播放当前聚焦曲。
             Color.black.opacity(0.001)
                 .contentShape(Rectangle())
-                .onTapGesture { collapseFocus() }
+                .onTapGesture {
+                    if !playFocusedSongIfRecent() { collapseFocus() }
+                }
 
             ForEach(instances) { instance in
                 let tile = feed.tiles[instance.itemIndex]
@@ -147,10 +172,11 @@ struct HomeWallCanvas: View {
                     isExpanded: instance.isExpanded,
                     isPlayingNow: isCurrent && playback.isPlaying,
                     onTap: { handleTileTap(tile, instance: instance) },
-                    onPlay: { handlePlay(tile) },
-                    onToggleCurrent: { playback.togglePlayPause() },
+                    onExpandedTap: { handleExpandedTap(tile) },
+                    onPlay: { handleFocusPlay(tile) },
                     onEnqueue: { enqueue(tile) },
-                    onEnterPlayer: onOpenPlayer
+                    onEnterPlayer: onOpenPlayer,
+                    onDismiss: { collapseFocus() }
                 )
                 .frame(width: w, height: h)
                 .position(x: sx, y: sy)
@@ -219,18 +245,14 @@ struct HomeWallCanvas: View {
 
     private func handleTileTap(_ tile: WallTile, instance: WallHomeLayout.WallLatticeInstance) {
         guard canAcceptTap() else { return }
+        // 双击的第二下：无论它落在展开后的卡面、还是相机移动途中的其它磁贴/空白处，
+        // 只要距第一下 <0.36s 就按「双击当前聚焦歌曲直接播放」处理（展开动画期间坐标会漂移）。
+        if playFocusedSongIfRecent() { return }
         switch tile.kind {
         case .song:
-            // 双击歌曲磁贴：直接播放（上游 #834）。第一下已经将该卡就地展开。
             let now = Date()
-            let wasDoubleTap = lastTapSlotId == instance.id && now.timeIntervalSince(lastTapDate) < 0.42
             lastTapSlotId = instance.id
             lastTapDate = now
-            if wasDoubleTap, let f = focus,
-               f.blockColumn == instance.blockColumn, f.blockRow == instance.blockRow, f.slotIndex == instance.slotIndex {
-                handlePlay(tile)
-                return
-            }
             let target = WallHomeLayout.WallFocusLocation(
                 blockColumn: instance.blockColumn,
                 blockRow: instance.blockRow,
@@ -269,25 +291,57 @@ struct HomeWallCanvas: View {
         lastTapSlotId = nil
     }
 
-    private func handlePlay(_ tile: WallTile) {
+    /// 点已展开的聚焦卡（非按钮区域）：快速第二下视为双击，直接播放（正在播时不暂停，上游 #834）。
+    /// 展开时磁贴从 Button 换成聚焦卡，系统级双击手势会跨视图失效，因此用时间戳手动判定双击。
+    private func handleExpandedTap(_ tile: WallTile) {
+        guard canAcceptTap() else { return }
+        if playFocusedSongIfRecent() { return }
+        lastTapSlotId = "expanded:\(tile.id)"
+        lastTapDate = Date()
+    }
+
+    /// 若 0.36s 内刚点过一张歌曲磁贴（已就地展开），把这次点按当作双击的第二下，直接播放该歌曲。
+    /// 比系统双击手势更稳：磁贴在展开时从 Button 换成聚焦卡且相机同步移动，系统双击会跨视图丢失。
+    private func playFocusedSongIfRecent() -> Bool {
+        guard focus != nil, lastTapSlotId != nil,
+              Date().timeIntervalSince(lastTapDate) < 0.36,
+              let f = focus, feed.tiles.indices.contains(f.itemIndex) else { return false }
+        let tile = feed.tiles[f.itemIndex]
+        guard case .song = tile.kind else { return false }
+        lastTapSlotId = nil
+        lastTapDate = .distantPast
+        playFromWall(tile)
+        return true
+    }
+
+    /// 双击墙面歌曲（或双击已展开的聚焦卡）：直接播放；当前曲正在播时不暂停、暂停时继续（上游 #834）。
+    private func playFromWall(_ tile: WallTile) {
+        guard case .song(let song) = tile.kind else { return }
+        if playback.snapshot.song?.uid == song.uid {
+            if !playback.isPlaying { playback.resume() }
+            return
+        }
+        startSong(song)
+    }
+
+    /// 聚焦卡「立即播放」键：当前曲暂停/继续，其它曲目立即播放；不自动跳转播放页（上游语义）。
+    private func handleFocusPlay(_ tile: WallTile) {
         guard case .song(let song) = tile.kind else {
             onActivate(tile)
             return
         }
         if playback.snapshot.song?.uid == song.uid {
-            if playback.isPlaying {
-                onOpenPlayer()
-            } else {
-                playback.resume()
-                onOpenPlayer()
-            }
+            playback.togglePlayPause()
+            return
+        }
+        startSong(song)
+    }
+
+    private func startSong(_ song: Song) {
+        if let index = feed.playableSongs.firstIndex(where: { $0.uid == song.uid }) {
+            playback.play(songs: feed.playableSongs, startAt: index)
         } else {
-            if let index = feed.playableSongs.firstIndex(where: { $0.uid == song.uid }) {
-                playback.play(songs: feed.playableSongs, startAt: index)
-            } else {
-                playback.play(song: song)
-            }
-            onOpenPlayer()
+            playback.play(song: song)
         }
     }
 
@@ -299,37 +353,19 @@ struct HomeWallCanvas: View {
     // MARK: - 顶部极简 chrome（只占顶部一条，不做全屏透明容器）
 
     private var topChrome: some View {
-        ZStack {
-            HStack {
-                roundButton(systemName: "arrow.clockwise", label: FoliaStrings.retry,
-                            identifier: "wall-tool-refresh", action: onRetry, showsProgress: isLoading)
-                Spacer(minLength: 0)
-                HStack(spacing: 8) {
-                    roundButton(systemName: "magnifyingglass", label: FoliaStrings.search,
-                                identifier: "wall-tool-search", action: onOpenSearch)
-                    roundButton(systemName: "gearshape.fill", label: "设置",
-                                identifier: "wall-tool-settings", action: onOpenSettings)
-                }
-            }
+        HStack {
+            roundButton(systemName: "arrow.clockwise", label: FoliaStrings.retry,
+                        identifier: "wall-tool-refresh", action: onRetry, showsProgress: isLoading)
+            Spacer(minLength: 0)
             HStack(spacing: 6) {
-                Text("FOLIA")
-                    .font(.system(size: 10.5, weight: .black))
-                    .tracking(2.4)
-                    .foregroundStyle(.white.opacity(0.72))
-                Circle().fill(accent).frame(width: 3.5, height: 3.5)
-                Text("音乐墙")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .tracking(1.0)
-                    .foregroundStyle(.white.opacity(0.46))
+                roundButton(systemName: "magnifyingglass", label: FoliaStrings.search,
+                            identifier: "wall-tool-search", action: onOpenSearch)
+                roundButton(systemName: "gearshape.fill", label: "设置",
+                            identifier: "wall-tool-settings", action: onOpenSettings)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.black.opacity(0.24), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.07), lineWidth: 0.8))
-            .allowsHitTesting(false)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
     }
 
     private func roundButton(systemName: String, label: String, identifier: String,
@@ -368,11 +404,11 @@ struct HomeWallCanvas: View {
         return Button(action: onOpenPlayer) {
             HStack(spacing: 8) {
                 Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.white.opacity(0.92))
                 Text(Self.timeString(pos))
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.66))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.68))
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.22))
@@ -382,14 +418,14 @@ struct HomeWallCanvas: View {
                     .frame(height: 2.5)
                     .frame(maxHeight: .infinity, alignment: .center)
                 }
-                .frame(width: 86, height: 14)
+                .frame(width: 92, height: 14)
                 Text(Self.timeString(dur))
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.66))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.68))
             }
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background(Color.black.opacity(0.58), in: Capsule())
+            .padding(.horizontal, 13)
+            .frame(height: 30)
+            .background(Color.black.opacity(0.62), in: Capsule())
             .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 0.8))
             .contentShape(Capsule())
         }
@@ -500,14 +536,26 @@ private struct WallTileView: View {
     let isExpanded: Bool
     let isPlayingNow: Bool
     let onTap: () -> Void
+    let onExpandedTap: () -> Void
     let onPlay: () -> Void
-    let onToggleCurrent: () -> Void
     let onEnqueue: () -> Void
     let onEnterPlayer: () -> Void
+    let onDismiss: () -> Void
 
     private var accent: Color { Color(css: theme.accentColor) }
     private var gapPx: CGFloat { CGFloat(WallHomeLayout.cellGap) * scale }
-    private var worldScale: CGFloat { scale }
+
+    /// 按卡片宽度取比例字号：复刻桌面截图上「标题约占 2 列卡宽 14%」的视觉比例，
+    /// 同时给极小的 2×2 卡设可读下限、给大功能卡设上限。
+    private var compactTitleSize: CGFloat {
+        min(20, max(11, size.width * 0.14))
+    }
+    private var compactSubtitleSize: CGFloat {
+        min(12, max(7, size.width * 0.06))
+    }
+    private var compactInset: CGFloat {
+        min(16, max(7, size.width * 0.085))
+    }
 
     var body: some View {
         Group {
@@ -534,8 +582,8 @@ private struct WallTileView: View {
             ZStack(alignment: .bottomLeading) {
                 WallArtwork(tile: tile, size: size, scale: scale)
                 WallShadeOverlay(expanded: false)
-                WallBadge(tile: tile, scale: scale, isCurrent: isCurrent)
-                WallCompactCopy(tile: tile, size: size, scale: scale)
+                WallBadge(tile: tile, size: size, accent: accent, isCurrent: isCurrent)
+                compactCopy
             }
             .frame(width: size.width, height: size.height)
             .clipped()
@@ -546,6 +594,32 @@ private struct WallTileView: View {
             }
         }
         .frame(width: size.width, height: size.height)
+    }
+
+    private var compactCopy: some View {
+        VStack(alignment: .leading, spacing: max(1.5, size.width * 0.014)) {
+            Text(tile.title)
+                .font(.system(size: compactTitleSize, weight: .heavy))
+                .tracking(-0.045 * compactTitleSize)
+                .lineLimit(3)
+                .minimumScaleFactor(0.62)
+                .multilineTextAlignment(.leading)
+                .foregroundStyle(.white)
+                .shadow(color: Color.black.opacity(0.42), radius: 2, x: 0, y: 1)
+            if let subtitle = tile.subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: compactSubtitleSize, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(.white.opacity(0.78))
+                    .shadow(color: Color.black.opacity(0.42), radius: 2, x: 0, y: 1)
+            }
+        }
+        .padding(.leading, compactInset)
+        .padding(.trailing, compactInset)
+        .padding(.bottom, compactInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .allowsHitTesting(false)
     }
 
     private var stackEdges: some View {
@@ -566,11 +640,33 @@ private struct WallTileView: View {
 
     // MARK: 6×6 聚焦卡（上游 BravaisFocusCardBody）
 
+    private var expandedTitleSize: CGFloat {
+        min(56, max(26, size.width * 0.135))
+    }
+    private var expandedLeadingInset: CGFloat {
+        max(14, min(32, size.width * 0.052))
+    }
+    private var expandedTrailingInset: CGFloat {
+        max(12, min(28, size.width * 0.045))
+    }
+    private var focusLinkSize: CGFloat {
+        max(11, min(17, size.width * 0.036))
+    }
+    private var actionFontSize: CGFloat {
+        min(15, max(12.5, size.width * 0.044))
+    }
+
     private func expandedCard(song: Song) -> some View {
         ZStack(alignment: .bottomLeading) {
             WallArtwork(tile: tile, size: size, scale: scale)
             WallShadeOverlay(expanded: true)
-            WallBadge(tile: tile, scale: scale, isCurrent: isCurrent)
+            WallBadge(tile: tile, size: size, accent: accent, isCurrent: isCurrent)
+
+            // 点聚焦卡非按钮区域：与上一次点按（展开前的单击）间隔 <0.36s 则直接播放（上游 #834 双击）。
+            // 放在按钮/文案之下，不抢按钮点击。
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { onExpandedTap() }
 
             VStack(alignment: .leading, spacing: 0) {
                 Spacer(minLength: 0)
@@ -582,14 +678,16 @@ private struct WallTileView: View {
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(.white)
                     .shadow(color: Color.black.opacity(0.45), radius: 4, x: 0, y: 2)
+                    .allowsHitTesting(false)
                 focusLinks(song: song)
-                    .padding(.top, 4 * scale)
+                    .padding(.top, max(3, size.width * 0.012))
+                    .allowsHitTesting(false)
                 focusActions(song: song)
-                    .padding(.top, 14 * scale)
+                    .padding(.top, max(10, size.width * 0.04))
             }
-            .padding(.leading, 32 * scale)
-            .padding(.trailing, 28 * scale)
-            .padding(.bottom, 24 * scale)
+            .padding(.leading, expandedLeadingInset)
+            .padding(.trailing, expandedTrailingInset)
+            .padding(.bottom, max(12, size.height * 0.04))
             .frame(width: size.width, height: size.height, alignment: .bottomLeading)
 
             if isCurrent {
@@ -597,17 +695,28 @@ private struct WallTileView: View {
             }
         }
         .frame(width: size.width, height: size.height)
+        .overlay(alignment: .topTrailing) {
+            // 手机没有 Esc 键：给聚焦卡一个不抢眼的「收起」出口（点空白墙面同样可收起）。
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: max(11, min(14, size.width * 0.042)), weight: .bold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 40, height: 40)
+                    .background(Color.black.opacity(0.42), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, max(2, size.width * 0.01))
+            .padding(.trailing, max(2, size.width * 0.01))
+            .accessibilityLabel("收起聚焦卡")
+            .accessibilityIdentifier("wall-focus-close")
+        }
         .clipped()
+        .shadow(color: Color.black.opacity(0.62), radius: max(12, size.width * 0.085),
+                x: 0, y: max(8, size.height * 0.035))
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("wall-focus-card")
-    }
-
-    private var expandedTitleSize: CGFloat {
-        // 上游 clamp(48px, 6vw, 82px)：由相机 scale 反推视口宽度（scale<0.76 时 W=scale*1904）。
-        let viewportWidth: Double = scale >= 0.759 ? 1440 : Double(scale) * 1904
-        let world = max(48.0, min(82.0, 0.06 * viewportWidth))
-        return CGFloat(world) * scale
     }
 
     private func focusLinks(song: Song) -> some View {
@@ -619,7 +728,7 @@ private struct WallTileView: View {
             return out
         }()
         return Text(parts.joined(separator: "  ·  "))
-            .font(.system(size: max(9.5, 17 * scale), weight: .semibold))
+            .font(.system(size: focusLinkSize, weight: .semibold))
             .foregroundStyle(.white.opacity(0.82))
             .lineLimit(2)
             .minimumScaleFactor(0.75)
@@ -627,14 +736,13 @@ private struct WallTileView: View {
     }
 
     private func focusActions(song: Song) -> some View {
-        HStack(spacing: 8) {
-            Button(action: {
-                if isCurrent { onToggleCurrent() } else { onPlay() }
-            }) {
+        HStack(spacing: 6) {
+            // 上游 .bravais-chrome-button.is-icon：44px 纯图标、静止时无底无框、图标 20px。
+            Button(action: onPlay) {
                 Image(systemName: isCurrent && isPlayingNow ? "pause.fill" : "play.fill")
-                    .font(.system(size: max(12, 20 * scale), weight: .bold))
+                    .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 36)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -644,9 +752,9 @@ private struct WallTileView: View {
             if isCurrent {
                 Button(action: onEnterPlayer) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: max(11, 18 * scale), weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .frame(width: 40, height: 36)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -655,23 +763,21 @@ private struct WallTileView: View {
             }
 
             Button(action: onEnqueue) {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: isQueued ? "checkmark" : "plus")
-                        .font(.system(size: max(10.5, 15 * scale), weight: .bold))
+                        .font(.system(size: actionFontSize, weight: .bold))
                     Text(isQueued ? "已在队列" : "加入队列")
-                        .font(.system(size: max(10.5, 15 * scale), weight: .bold))
+                        .font(.system(size: actionFontSize, weight: .bold))
                 }
-                .foregroundStyle(.white.opacity(isQueued ? 0.6 : 0.92))
-                .padding(.horizontal, 10)
-                .frame(height: 36)
+                .foregroundStyle(.white.opacity(0.94))
+                .padding(.horizontal, 14)
+                .frame(height: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(isQueued)
+            .accessibilityLabel(isQueued ? "已在队列" : "加入队列")
             .accessibilityIdentifier("wall-focus-enqueue")
         }
-        .padding(.horizontal, 4)
-        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private static func formatDuration(_ seconds: Double) -> String {
@@ -772,12 +878,13 @@ private struct WallShadeOverlay: View {
 
     var body: some View {
         if expanded {
+            // 上游：linear-gradient(0deg, 黑 86% @0%, 62% @14%, 26% @30%, 0% @46%) —— 自底向上；SwiftUI 用顶部坐标。
             ZStack {
                 LinearGradient(
                     stops: [
                         .init(color: Color.black.opacity(0), location: 0.0),
-                        .init(color: Color.black.opacity(0), location: 0.24),
-                        .init(color: Color.black.opacity(0.26), location: 0.54),
+                        .init(color: Color.black.opacity(0), location: 0.54),
+                        .init(color: Color.black.opacity(0.26), location: 0.70),
                         .init(color: Color.black.opacity(0.62), location: 0.86),
                         .init(color: Color.black.opacity(0.86), location: 1.0),
                     ],
@@ -810,68 +917,35 @@ private struct WallShadeOverlay: View {
 
 private struct WallBadge: View {
     let tile: WallTile
-    let scale: CGFloat
+    let size: CGSize
+    let accent: Color
     let isCurrent: Bool
+
+    private var fontSize: CGFloat {
+        min(10.5, max(8, size.width * 0.075))
+    }
+    private var inset: CGFloat {
+        min(14, max(7, size.width * 0.07))
+    }
 
     var body: some View {
         if !tile.badge.isEmpty {
             Text(tile.badge)
-                .font(.system(size: max(6, 11 * scale), weight: .heavy))
-                .tracking(0.08 * max(6, 11 * scale))
+                .font(.system(size: fontSize, weight: .heavy))
+                .tracking(0.12 * fontSize)
                 .monospacedDigit()
-                .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.92))
-                .padding(.horizontal, max(2.5, 8 * scale))
-                .padding(.vertical, max(1.5, 5 * scale))
+                .foregroundStyle(isCurrent ? accent : Color.white.opacity(0.94))
+                .padding(.horizontal, max(4, size.width * 0.04))
+                .padding(.vertical, max(2, size.width * 0.022))
                 .background(Color.black.opacity(isCurrent ? 0.78 : 0.62))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.top, 14 * scale)
-                .padding(.leading, 14 * scale)
+                .padding(.top, inset)
+                .padding(.leading, inset)
                 .allowsHitTesting(false)
         }
     }
 }
 
-private struct WallCompactCopy: View {
-    let tile: WallTile
-    let size: CGSize
-    let scale: CGFloat
-
-    private var titleSize: CGFloat {
-        // 上游 clamp(22px, 2vw, 36px) 再乘相机 scale；viewport 近似按 800–1440 之间取 2vw=成比例 22–36。
-        let world = max(22.0, min(36.0, 22.0 + 8.0 * Double(scale - 0.459) / 0.30))
-        return CGFloat(world) * scale
-    }
-
-    private var subtitleSize: CGFloat {
-        max(6.5, 13 * scale)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: max(1.5, 5 * scale)) {
-            Text(tile.title)
-                .font(.system(size: max(9, titleSize), weight: .heavy))
-                .tracking(-0.045 * max(9, titleSize))
-                .lineLimit(3)
-                .minimumScaleFactor(0.62)
-                .multilineTextAlignment(.leading)
-                .foregroundStyle(.white)
-                .shadow(color: Color.black.opacity(0.42), radius: 2, x: 0, y: 1)
-            if let subtitle = tile.subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.system(size: subtitleSize, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .foregroundStyle(.white.opacity(0.78))
-                    .shadow(color: Color.black.opacity(0.42), radius: 2, x: 0, y: 1)
-            }
-        }
-        .padding(.leading, 17 * scale)
-        .padding(.trailing, 17 * scale)
-        .padding(.bottom, 17 * scale)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-        .allowsHitTesting(false)
-    }
-}
 
 private struct WallPlayingBorder: View {
     let accent: Color

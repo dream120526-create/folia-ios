@@ -42,8 +42,10 @@ final class AppleMusicAPI {
         if let stored = AppleMusicSession.load(), stored.webChannelReady {
             do {
                 return try await directRequest(method: method, path: path, query: query, body: body)
-            } catch let error as SourceError where error.code == .authRequired {
-                // 令牌过期/无效：回退页内 passthrough（页内 MusicKit 自己续期并附带正确令牌）。
+            } catch let error as SourceError where Self.shouldFallBackToCompanion(error) {
+                // 1) 令牌过期/无效（401）：回退页内 passthrough，页内 MusicKit 自己续期并附带正确令牌；
+                // 2) 直连 5xx/408 或响应无法解析：直连用的旧令牌/受限开发者令牌可能被 Apple 网关拒绝，
+                //    而页内会话往往仍可用；回退失败时抛出 companion 的真实原因，便于定位而非笼统「服务暂不可用」。
                 if let transport = companionTransport {
                     return try await transport(method, path, query, body)
                 }
@@ -54,6 +56,24 @@ final class AppleMusicAPI {
             return try await transport(method, path, query, body)
         }
         throw SourceError(.authRequired, "Apple Music 网页通道缺少令牌", httpStatus: 401)
+    }
+
+    /// 直连失败后是否值得改走页内 companion passthrough。
+    static func shouldFallBackToCompanion(_ error: SourceError) -> Bool {
+        switch error.code {
+        case .authRequired:
+            return true
+        case .network:
+            guard !error.isConnectivityFailure else { return false }
+            let status = error.httpStatus ?? 0
+            return status >= 500 || status == 408
+        case .invalidResponse:
+            let status = error.httpStatus ?? 0
+            // HTTP 408 由 mapHTTPError 归为 invalidResponse（非 5xx 分支），同样值得换页内通道重试。
+            return status == 0 || status >= 500 || status == 408
+        default:
+            return false
+        }
     }
 
     private func directRequest(method: String, path: String, query: [String: String] = [:], body: [String: Any]? = nil) async throws -> Any {

@@ -1,7 +1,11 @@
 import XCTest
+import CoreGraphics
 
-/// 真·模拟器 UI 回归：验证「墙上卡片可点 → 6×6 就地展开 → 播放键可点 → 播放页打开 → 返回后迷你播放条在 → 加入队列生效」。
-/// 使用 `-uiTestSeedWall` 启动参数注入 30 首种子歌曲 + 2 个歌单（不触网、不依赖账号）。
+/// 真·模拟器 UI 回归（-uiTestSeedWall：30 首本地静音 WAV 种子 + 2 歌单，不触网、不依赖账号）：
+/// 1) 墙上卡片可点 → 6×6 就地展开（卡片尺寸/安全区断言）→ 加入队列生效 → 播放键可点且只开始播放不自动跳页
+///    → 当前曲出现「进入播放页」键 → 进入播放页显示《雨爱》→ 返回后迷你播放条可再次打开播放页 → 关闭按钮可收起聚焦卡；
+/// 2) 双击歌曲磁贴直接播放；
+/// 3) 顶部刷新/搜索/设置 chrome 按钮可响应。
 final class FoliaWallUITests: XCTestCase {
 
     private func attachScreenshot(_ name: String) {
@@ -11,15 +15,48 @@ final class FoliaWallUITests: XCTestCase {
         add(attachment)
     }
 
-    func testWallTileTapExpandsTo6x6AndPlayButtonOpensPlayer() {
-        continueAfterFailure = false
+    private func launchApp() -> XCUIApplication {
+        // 音乐墙按手机横屏校准（6×6 聚焦卡约 285pt，完整落在屏幕内）；先切横屏再拉起 App。
+        XCUIDevice.shared.orientation = .landscapeLeft
         let app = XCUIApplication()
         app.launchArguments += ["-uiTestSeedWall"]
         app.launch()
+        // 个别模拟器不会在启动前应用方向，启动后兜底再转一次并等待窗口变横。
+        let window = app.windows.firstMatch
+        if window.waitForExistence(timeout: 10), window.frame.width < window.frame.height {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let deadline = Date().addingTimeInterval(6)
+            while window.frame.width < window.frame.height && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.15)
+            }
+        }
+        return app
+    }
 
-        // 首屏音乐墙：种子第一首歌磁贴（模板 0 第 7 槽 3×2）必须可见可点。
-        let songTile = app.buttons["wall-tile-song:ui-seed:s0"].firstMatch
-        XCTAssertTrue(songTile.waitForExistence(timeout: 12), "首屏应渲染出种子歌曲磁贴")
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+        super.tearDown()
+    }
+
+    /// 播放页 chrome 4 秒自动隐藏：若关闭按钮已淡出，先点一下舞台唤回再关闭。
+    private func closePlayer(_ app: XCUIApplication) {
+        let close = app.buttons["player-close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 8), "播放页应出现关闭按钮")
+        if !close.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let hittable = NSPredicate(format: "hittable == true")
+            _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: close)], timeout: 3)
+        }
+        XCTAssertTrue(close.isHittable, "播放页关闭按钮应可点击")
+        close.tap()
+    }
+
+    func testWallTileTapExpandsTo6x6PlaysAndOpensPlayerViaEnter() {
+        continueAfterFailure = false
+        let app = launchApp()
+
+        let songTile = app.buttons["wall-tile-song:local:seed-0"].firstMatch
+        XCTAssertTrue(songTile.waitForExistence(timeout: 15), "首屏应渲染出种子歌曲磁贴")
         XCTAssertTrue(songTile.isHittable, "歌曲磁贴必须可命中")
         attachScreenshot("01-wall-initial")
 
@@ -28,56 +65,116 @@ final class FoliaWallUITests: XCTestCase {
         let playButton = app.buttons["wall-focus-play"].firstMatch
         XCTAssertTrue(playButton.waitForExistence(timeout: 4), "单击歌曲后应就地展开聚焦卡并出现播放键")
         XCTAssertTrue(playButton.isHittable, "聚焦卡播放键必须可点击")
+
+        // 聚焦卡必须完整落在屏幕内，上下给 chrome 与迷你播放条留出空间。
+        let card = app.descendants(matching: .any).matching(identifier: "wall-focus-card").firstMatch
+        if card.waitForExistence(timeout: 2) {
+            let f = card.frame
+            let screen = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(f.width, 250, "6×6 聚焦卡宽度应约 306pt，实际 \(f)")
+            XCTAssertLessThanOrEqual(f.width, screen.width - 16, "聚焦卡不应顶到屏幕左右边")
+            XCTAssertGreaterThanOrEqual(f.minY, 36, "聚焦卡顶部不应被 chrome 压住，实际 y=\(f.minY)")
+            XCTAssertLessThanOrEqual(f.maxY, screen.height - 36, "聚焦卡底部不应被迷你播放条压住，实际 maxY=\(f.maxY)")
+        }
         attachScreenshot("02-focus-expanded-6x6")
 
-        // 点聚焦卡播放键：立刻打开全屏播放页。
+        // 聚焦卡「加入队列」：播放前队列为空，点后应切换成「已在队列」。
+        let enqueue = app.buttons["wall-focus-enqueue"].firstMatch
+        XCTAssertTrue(enqueue.waitForExistence(timeout: 3), "聚焦卡应有加入队列按钮")
+        XCTAssertTrue(enqueue.isHittable)
+        enqueue.tap()
+        let queued = NSPredicate(format: "label CONTAINS %@", "已在队列")
+        expectation(for: queued, evaluatedWith: enqueue, handler: nil)
+        waitForExpectations(timeout: 4)
+        attachScreenshot("03-focus-enqueued")
+
+        // 点聚焦卡播放键：只开始播放，不自动打开播放页（上游语义），底部出现迷你播放条。
         playButton.tap()
+        let miniBar = app.buttons["wall-mini-player"].firstMatch
+        XCTAssertTrue(miniBar.waitForExistence(timeout: 8), "点播放键后应开始播放并出现底部迷你播放条")
+        XCTAssertFalse(app.buttons["player-close"].firstMatch.exists, "聚焦卡播放键不应自动跳进播放页")
+        let pause = NSPredicate(format: "label CONTAINS %@", "暂停")
+        expectation(for: pause, evaluatedWith: playButton, handler: nil)
+        waitForExpectations(timeout: 8)
+        XCTAssertTrue(miniBar.label.contains("雨爱"), "迷你播放条应显示当前曲《雨爱》，实际：\(miniBar.label)")
+        attachScreenshot("04-focus-playing-mini-bar")
+
+        // 正在播放的聚焦卡出现「进入播放页」键：点它进入全屏播放页。
+        let enter = app.buttons["wall-focus-enter"].firstMatch
+        XCTAssertTrue(enter.waitForExistence(timeout: 4), "正在播放时聚焦卡应出现进入播放页按钮")
+        XCTAssertTrue(enter.isHittable)
+        enter.tap()
         let close = app.buttons["player-close"].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 8), "点播放键必须打开播放页")
+        XCTAssertTrue(close.waitForExistence(timeout: 8), "点进入按钮必须打开播放页")
         let playerTitle = app.staticTexts["player-title"].firstMatch
         if playerTitle.waitForExistence(timeout: 2) {
-            XCTAssertTrue(playerTitle.label.contains("雨爱"), "播放页应显示被点的歌曲《雨爱》，实际：\(playerTitle.label)")
+            XCTAssertTrue(playerTitle.label.contains("雨爱"), "播放页应显示《雨爱》，实际：\(playerTitle.label)")
         }
-        attachScreenshot("03-player-opened-from-wall")
+        attachScreenshot("05-player-opened-from-enter")
 
-        // 关闭播放页：回到墙，底部出现迷你播放条（证明播放状态真实写入 PlaybackBridge）。
-        close.tap()
-        let miniBar = app.buttons["wall-mini-player"].firstMatch
-        XCTAssertTrue(miniBar.waitForExistence(timeout: 6), "返回墙后应出现迷你播放条")
-        attachScreenshot("04-wall-after-player-close")
+        // 关闭播放页：回到墙，聚焦卡仍在，迷你播放条仍在。
+        closePlayer(app)
+        XCTAssertTrue(miniBar.waitForExistence(timeout: 6), "返回墙后迷你播放条应仍在")
+        attachScreenshot("06-wall-after-player-close")
 
-        // 聚焦卡仍在：测试「加入队列」按钮可点且状态切换为“已在队列”。
-        let enqueue = app.buttons["wall-focus-enqueue"].firstMatch
-        if enqueue.waitForExistence(timeout: 3) {
-            enqueue.tap()
-            let queued = NSPredicate(format: "label CONTAINS %@", "已在队列")
-            expectation(for: queued, evaluatedWith: enqueue, handler: nil)
-            waitForExpectations(timeout: 4)
-            attachScreenshot("05-wall-enqueued")
-        }
-
-        // 迷你播放条也可点：再次打开播放页。
+        // 迷你播放条也可点：重新打开播放页。
         miniBar.tap()
-        XCTAssertTrue(close.waitForExistence(timeout: 6), "点迷你播放条应重新打开播放页")
-        close.tap()
+        closePlayer(app)
+        XCTAssertTrue(miniBar.waitForExistence(timeout: 6))
+
+        // 关闭按钮收起聚焦卡：歌曲磁贴重新出现。
+        let dismiss = app.buttons["wall-focus-close"].firstMatch
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 3), "聚焦卡应有关闭按钮")
+        dismiss.tap()
+        XCTAssertTrue(songTile.waitForExistence(timeout: 4), "关闭聚焦卡后原歌曲磁贴应恢复显示")
+        attachScreenshot("07-wall-focus-dismissed")
+    }
+
+    func testDoubleTapWallTileStartsPlaybackWithoutPlayer() {
+        continueAfterFailure = false
+        let app = launchApp()
+
+        let songTile = app.buttons["wall-tile-song:local:seed-0"].firstMatch
+        XCTAssertTrue(songTile.waitForExistence(timeout: 15))
+        XCTAssertTrue(songTile.isHittable)
+        songTile.doubleTap()
+
+        let miniBar = app.buttons["wall-mini-player"].firstMatch
+        XCTAssertTrue(miniBar.waitForExistence(timeout: 8), "双击歌曲磁贴应直接开始播放")
+        XCTAssertTrue(miniBar.label.contains("雨爱"), "当前曲应为《雨爱》，实际：\(miniBar.label)")
+        XCTAssertFalse(app.buttons["player-close"].firstMatch.exists, "双击歌曲不应自动跳进播放页")
+        attachScreenshot("08-double-tap-plays")
     }
 
     func testWallTopChromeButtonsRespond() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments += ["-uiTestSeedWall"]
-        app.launch()
+        let app = launchApp()
 
         let refresh = app.buttons["wall-tool-refresh"].firstMatch
-        XCTAssertTrue(refresh.waitForExistence(timeout: 12))
+        XCTAssertTrue(refresh.waitForExistence(timeout: 15))
         let search = app.buttons["wall-tool-search"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 3))
         XCTAssertTrue(search.isHittable)
 
         search.tap()
-        // 搜索 tab 的输入框/标题会出现；只要首页 chrome 消失或搜索页出现控件即可。
+        // 搜索 tab 的输入框会出现；验证顶部搜索按钮可响应并切页。
         let searchField = app.textFields.firstMatch
         XCTAssertTrue(searchField.waitForExistence(timeout: 5), "顶部搜索按钮应能切到搜索页")
-        attachScreenshot("06-search-tab-opened")
+        attachScreenshot("09-search-tab-opened")
+    }
+
+    func testWallSettingsButtonOpensSettings() {
+        continueAfterFailure = false
+        let app = launchApp()
+
+        let settings = app.buttons["wall-tool-settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        XCTAssertTrue(settings.isHittable)
+        settings.tap()
+        let navTitle = app.navigationBars["设置"].firstMatch
+        let textTitle = app.staticTexts["设置"].firstMatch
+        let opened = navTitle.waitForExistence(timeout: 4) || textTitle.waitForExistence(timeout: 2)
+        XCTAssertTrue(opened, "顶部设置按钮应打开设置页")
+        attachScreenshot("10-settings-opened")
     }
 }

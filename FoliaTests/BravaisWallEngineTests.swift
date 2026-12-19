@@ -1,4 +1,5 @@
 import XCTest
+import CoreGraphics
 @testable import Folia
 
 // MARK: - 上游 Bravais 墙引擎逐项回归
@@ -68,14 +69,26 @@ final class BravaisWallEngineTests: XCTestCase {
         XCTAssertEqual(WallHomeLayout.cameraScale(viewportWidth: 1440, viewportHeight: 810), 0.76, accuracy: 0.0001)
         let phoneW = 874.0, phoneH = 402.0
         let scale = WallHomeLayout.cameraScale(viewportWidth: phoneW, viewportHeight: phoneH)
-        XCTAssertEqual(phoneW / (scale * 136.0), 14.0, accuracy: 0.05, "手机横屏一屏约 14 列，接近桌面原版密度")
+        let columns = phoneW / (scale * 136.0)
+        XCTAssertGreaterThanOrEqual(columns, 15.0, "手机横屏保持密集海报墙（约 17 列）")
+        XCTAssertLessThanOrEqual(columns, 19.0)
         let expandedScreen = (6.0 * 136.0 - 8.0) * scale
-        XCTAssertLessThanOrEqual(expandedScreen, phoneH - 20, "6×6 聚焦卡必须能完整放进屏幕高度")
-        XCTAssertGreaterThanOrEqual(expandedScreen, phoneH * 0.78, "聚焦卡不能缩得过小")
-        // 更小手机（734×372）同样一屏 14 列且聚焦卡可放下。
+        XCTAssertLessThanOrEqual(expandedScreen, phoneH - 108.0 + 0.01, "6×6 聚焦卡上下留出 chrome/迷你播放条 + Home Indicator 空间")
+        XCTAssertGreaterThanOrEqual(expandedScreen, phoneH * 0.70, "聚焦卡不能缩得过小")
+        // 更小手机（734×372）同样为 chrome 留空，且卡片仍占屏高七成以上。
         let small = WallHomeLayout.cameraScale(viewportWidth: 734, viewportHeight: 372)
-        XCTAssertEqual(734.0 / (small * 136.0), 14.0, accuracy: 0.05)
-        XCTAssertLessThanOrEqual((6.0 * 136.0 - 8.0) * small, 372.0 - 20)
+        let smallExpanded = (6.0 * 136.0 - 8.0) * small
+        XCTAssertLessThanOrEqual(smallExpanded, 372.0 - 108.0 + 0.01)
+        XCTAssertGreaterThanOrEqual(smallExpanded, 372.0 * 0.70)
+        XCTAssertGreaterThanOrEqual(734.0 / (small * 136.0), 15.0)
+        // 极小窗口不跌破 0.22 下限。
+        XCTAssertEqual(WallHomeLayout.cameraScale(viewportWidth: 200, viewportHeight: 150), 0.22, accuracy: 0.0001)
+    }
+
+    func testVisibleInstancesCapsAt400LikeUpstream() {
+        let huge = WallRect(x: 0, y: 0, width: 100_000, height: 100_000)
+        let instances = WallHomeLayout.visibleInstances(in: huge, overscan: 0, itemCount: 48, focus: nil)
+        XCTAssertEqual(instances.count, 400, "上游 MAX_RENDERED_INSTANCES = 400")
     }
 
     func testVisibleInstancesTileWithoutOverlapAndUseAllFourTemplates() {
@@ -104,13 +117,14 @@ final class BravaisWallEngineTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(blocks.count, 2)
         let slots = Set(instances.map { "\($0.blockColumn),\($0.blockRow):\($0.slotIndex)" })
         XCTAssertEqual(slots.count, instances.count)
-        // 所有实例在 overscan 世界范围内。
+        // 所有实例都与 overscan 后的世界范围相交（跨边界的卡片允许一部分露在范围外，与上游 culling 一致）。
         let overscan = WallHomeLayout.overscan
+        let cull = WallRect(x: world.x - overscan, y: world.y - overscan,
+                            width: world.width + overscan * 2, height: world.height + overscan * 2)
         for inst in instances {
-            XCTAssertGreaterThanOrEqual(inst.rect.x, world.x - overscan - 0.01)
-            XCTAssertLessThanOrEqual(inst.rect.maxX, world.maxX + overscan + 0.01)
-            XCTAssertGreaterThanOrEqual(inst.rect.y, world.y - overscan - 0.01)
-            XCTAssertLessThanOrEqual(inst.rect.maxY, world.maxY + overscan + 0.01)
+            let r = inst.rect
+            let intersects = r.x < cull.maxX && r.maxX > cull.x && r.y < cull.maxY && r.maxY > cull.y
+            XCTAssertTrue(intersects, "实例 \(inst.id) 必须与可见范围相交：\(r)")
         }
     }
 

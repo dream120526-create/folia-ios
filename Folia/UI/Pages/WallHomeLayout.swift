@@ -342,13 +342,14 @@ enum WallHomeLayout {
     static let revealPadScreen: Double = 16
 
     /// 相机缩放：复刻桌面 Bravais 的视觉密度——一屏约 14 列（1440pt 宽时与上游 0.76 档一致，
-    /// 手机横屏按同比例缩放，保证 6×6 聚焦卡完整放得下且四周仍有密集邻卡）。
+    /// 手机横屏按同比例缩放，保证 6×6 聚焦卡完整放得下，同时给顶部 chrome（约 50pt）与底部
+    /// 迷你播放条 + Home Indicator（约 58pt）留出安全空间，共 108pt）。
     static func cameraScale(viewportWidth: Double, viewportHeight: Double) -> Double {
         let w = max(viewportWidth, 1)
         let h = max(viewportHeight, 1)
         if w >= 1100 { return 0.76 } // 上游 >1100 档原值
         let byWidth = w / (14.0 * latticePitch)
-        let byHeight = max(0.22, (h - 24.0) / (Double(expansionCols) * latticePitch - cellGap))
+        let byHeight = max(0.22, (h - 108.0) / (Double(expansionCols) * latticePitch - cellGap))
         return max(0.22, min(0.76, min(byWidth, byHeight)))
     }
 
@@ -468,6 +469,8 @@ enum WallHomeLayout {
                         rect: rect,
                         isExpanded: expandedInBlock && focus?.slotIndex == slotIndex
                     ))
+                    // 上游 MAX_RENDERED_INSTANCES = 400：防止极端小比例下遍历过多槽位拖垮帧率。
+                    if result.count >= 400 { return result }
                 }
             }
         }
@@ -548,23 +551,28 @@ enum WallHomeBuilder {
             tiles.append(tile)
         }
 
-        // 1. 固定功能主卡（占据各块最大画框，同时承担页面导航）
+        let uniqueFavoriteSongs: [Song] = {
+            var seen = Set<String>()
+            return favoriteSongs.filter { seen.insert($0.uid).inserted }
+        }()
+        let uniquePlaylists: [PlaylistSummary] = {
+            var seen = Set<String>()
+            return playlists.filter { seen.insert($0.uid).inserted }
+        }()
+
+        // 1. 固定功能主卡（占据各块画框，同时承担页面导航；优先借真实封面，保持整面墙都是海报质感）
         append(WallTile(
             id: "action:favorites",
             kind: .action(.favorites),
             title: FoliaStrings.favorites,
             subtitle: "Folia · 收藏",
+            coverUrl: uniqueFavoriteSongs.first?.coverUrl,
             symbol: "heart.fill",
             tintHex: "#F26D8D",
             isFeature: true,
             badge: "收藏"
         ))
         let dailySource = daily.isEmpty ? recommended : daily
-        var uniqueFavoriteSongs: [Song] = []
-        var seenFavoriteTileIDs = Set<String>()
-        for song in favoriteSongs where seenFavoriteTileIDs.insert(song.uid).inserted {
-            uniqueFavoriteSongs.append(song)
-        }
         let dailySubtitle: String
         if !dailySource.isEmpty {
             dailySubtitle = "\(dailySource.count) 首 · 每日更新"
@@ -585,16 +593,12 @@ enum WallHomeBuilder {
             badge: "日推"
         ))
 
-        var uniquePlaylists: [PlaylistSummary] = []
-        var seenPlaylistIDs = Set<String>()
-        for playlist in playlists where seenPlaylistIDs.insert(playlist.uid).inserted {
-            uniquePlaylists.append(playlist)
-        }
         append(WallTile(
             id: "action:local",
             kind: .action(.local),
             title: FoliaStrings.library,
             subtitle: localSongs.isEmpty ? "本地曲库" : "\(localSongs.count) 首",
+            coverUrl: localSongs.first?.coverUrl,
             symbol: "folder.fill",
             tintHex: "#5FB8A6",
             isFeature: true,
@@ -605,6 +609,7 @@ enum WallHomeBuilder {
             kind: .action(.playlists),
             title: FoliaStrings.playlists,
             subtitle: uniquePlaylists.isEmpty ? "全部歌单" : "\(uniquePlaylists.count) 个歌单",
+            coverUrl: uniquePlaylists.first?.coverUrl,
             symbol: "music.note.list",
             tintHex: "#8B7CF6",
             isFeature: true,

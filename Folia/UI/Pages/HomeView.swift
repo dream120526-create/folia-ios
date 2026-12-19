@@ -124,22 +124,65 @@ final class HomeViewModel: ObservableObject {
     }
 
     /// UI 测试专用种子：不触网、不依赖登录，让 48 槽墙完整铺满歌曲/歌单/功能卡。
+    /// 歌曲指向临时生成的 30 秒静音 WAV（source=local），这样点播放键能真实走通本地播放链路，
+    /// 当前曲保持「雨爱」且 isPlaying 变 true，不会因网络失败触发自动跳歌。
     static func uiTestSeed() -> (daily: [Song], recommended: [Song], favorites: [Song], playlists: [PlaylistSummary]) {
-        let titles = ["雨爱", "晴天", "夜曲", "七里香", "稻香", "搁浅", "一路向北", "青花瓷", "兰亭序", "发如雪",
+        let baseTitles = ["雨爱", "晴天", "夜曲", "七里香", "稻香", "搁浅", "一路向北", "青花瓷", "兰亭序", "发如雪",
                       "珊瑚海", "枫", "退后", "彩虹", "蒲公英的约定", "简单爱", "屋顶", "星晴", "可爱女人", "龙卷风",
                       "半岛铁盒", "暗号", "回到过去", "轨迹", "断了的弦", "东风破", "以父之名", "三年二班", "她的睫毛", "你听得到"]
+        // 至少 60 首 → 5 功能卡 + 2 歌单 + 首屏 48 槽全部是不同的磁贴，不出现周期性重复卡。
+        let titles = baseTitles + (31...60).map { "测试歌曲 \($0)" }
+        let seedAudioPath = writeSilentSeedWAV()
         let songs: [Song] = titles.enumerated().map { index, title in
-            Song(source: "ui-seed", id: "s\(index)", title: title,
+            Song(source: "local", id: "seed-\(index)", title: title,
                  artists: [ArtistRef(id: "artist-\(index % 5)", name: ["周杰伦", "杨丞琳", "林俊杰", "孙燕姿", "陈奕迅"][index % 5])],
                  album: AlbumRef(id: "album-\(index % 8)", name: "专辑 \(index % 8 + 1)"),
-                 durationMs: 215_000 + index * 3_000,
-                 coverUrl: nil)
+                 durationMs: 30_000,
+                 coverUrl: nil,
+                 localPath: seedAudioPath)
         }
         let playlists = [
-            PlaylistSummary(source: "ui-seed", id: "pl-1", name: "华语流行精选", coverUrl: nil, trackCount: 48, creator: "Folia"),
-            PlaylistSummary(source: "ui-seed", id: "pl-2", name: "深夜循环", coverUrl: nil, trackCount: 24, creator: "Folia"),
+            PlaylistSummary(source: "local", id: "pl-1", name: "华语流行精选", coverUrl: nil, trackCount: 48, creator: "Folia"),
+            PlaylistSummary(source: "local", id: "pl-2", name: "深夜循环", coverUrl: nil, trackCount: 24, creator: "Folia"),
         ]
         return (songs, Array(songs.prefix(20)), Array(songs.prefix(12)), playlists)
+    }
+
+    /// 生成 30s / 44.1kHz / 16-bit 单声道静音 WAV（约 2.6MB），仅 -uiTestSeedWall 启动参数下使用。
+    static func writeSilentSeedWAV() -> String {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("folia-ui-seed-silence.wav")
+        let sampleRate: UInt32 = 44_100
+        let seconds: UInt32 = 30
+        let dataSize = sampleRate * seconds * 2
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let fileSize = attrs[.size] as? NSNumber, fileSize.intValue == Int(dataSize) + 44 {
+            return url.path
+        }
+        var data = Data(capacity: Int(dataSize) + 44)
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: Array("RIFF".utf8))
+        appendLE(UInt32(36 + dataSize))
+        data.append(contentsOf: Array("WAVE".utf8))
+        data.append(contentsOf: Array("fmt ".utf8))
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))              // PCM
+        appendLE(UInt16(1))              // mono
+        appendLE(sampleRate)
+        appendLE(sampleRate * 2)         // byte rate
+        appendLE(UInt16(2))              // block align
+        appendLE(UInt16(16))             // bits per sample
+        data.append(contentsOf: Array("data".utf8))
+        appendLE(dataSize)
+        data.append(Data(count: Int(dataSize)))
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            FoliaLog.info("UITest", "seed wav write failed: \(error.localizedDescription)")
+        }
+        return url.path
     }
 
     static func isCancellation(_ error: Error) -> Bool {
