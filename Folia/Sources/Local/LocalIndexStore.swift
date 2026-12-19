@@ -278,6 +278,9 @@ final class LocalIndexStore: @unchecked Sendable {
             }
         }
         func flushCjk() {
+            // 连续 CJK 片段内：逐字单字 + 相邻二元组都入索引（单字保召回，二元组保短语精度）。
+            // 片段边界（空格/标点/拉丁）处 flush，二元组不跨段，避免「晴天 周杰伦」拼出跨词伪二元组。
+            for ch in cjkRun { tokens.append(ch) }
             for i in 0..<max(0, cjkRun.count - 1) {
                 tokens.append(cjkRun[i] + cjkRun[i + 1])
             }
