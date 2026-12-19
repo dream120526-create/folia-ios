@@ -47,9 +47,22 @@ final class FoliaWallUITests: XCTestCase {
         NSPredicate(format: "frame.minX < 100000 AND frame.minY < 100000 AND frame.width > 0 AND frame.height > 0")
     }
 
+    /// 轮询元素 frame 是否有效。
+    /// 之前用 XCTNSPredicateExpectation("frame.minX < ...") 判定，实测 chrome 已显示（DEBUG 状态 c=1、
+    /// 元素树里 player-close frame 为有效非零矩形）时谓词仍一直判 false，改成直接读 frame 轮询。
     private func waitForValidFrame(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
-        XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: chromeFrameValid, object: element)],
-                         timeout: timeout) == .completed
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if element.exists {
+                let f = element.frame
+                if f.minX.isFinite, f.minY.isFinite, f.width > 0, f.height > 0,
+                   f.minX < 100000, f.minY < 100000 {
+                    return true
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        return false
     }
 
     /// 播放页 chrome 4 秒自动隐藏：若关闭按钮已淡出（frame 无效），点一下舞台唤回再关闭。
@@ -65,9 +78,7 @@ final class FoliaWallUITests: XCTestCase {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 let valid = waitForValidFrame(close, timeout: 2)
                 print("DBG after tap: valid=\(valid) state=\(dbg.exists ? dbg.label : "missing") exists=\(close.exists) label=\(close.label) frame=\(close.frame)")
-                if !valid {
-                    print("DBG TREE >>>\n\(app.debugDescription)\n<<< DBG TREE")
-                }
+
                 guard valid else { continue }
             }
             let frame = close.frame
