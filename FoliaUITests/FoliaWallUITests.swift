@@ -119,7 +119,14 @@ final class FoliaWallUITests: XCTestCase {
                 guard shown else { continue }
             }
             // 让 chrome 状态驱动的 updateUIView（窗口级 tap 识别器 isEnabled）先落定。
+            // 这 0.4s 里 onAppear 排的 4 秒自动隐藏可能刚好到点（重新进入播放页时 chrome 初始可见）：
+            // 再确认一次 c=1，掉了就点舞台唤回（hold 模式下唤回后不再自动隐藏）。
             Thread.sleep(forTimeInterval: 0.4)
+            if !waitForChrome(app, visible: true, timeout: 0.3) {
+                print("DBG chrome hidden before tap: \(chromeState(app))")
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                guard waitForChrome(app, visible: true, timeout: 3) else { continue }
+            }
             let f = close.frame
             let point: CGVector
             if f.midX.isFinite, f.midY.isFinite, f.width > 0, f.height > 0 {
