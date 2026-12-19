@@ -60,8 +60,12 @@ final class FoliaWallUITests: XCTestCase {
         var dismissed = false
         for _ in 0..<3 where !dismissed {
             if !waitForValidFrame(close, timeout: 1) {
+                let dbg = app.staticTexts["player-debug-state"].firstMatch
+                print("DBG before tap: \(dbg.exists ? dbg.label : "missing")")
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                guard waitForValidFrame(close, timeout: 2) else { continue }
+                let valid = waitForValidFrame(close, timeout: 2)
+                print("DBG after tap: valid=\(valid) state=\(dbg.exists ? dbg.label : "missing")")
+                guard valid else { continue }
             }
             let frame = close.frame
             app.coordinate(withNormalizedOffset: .zero)

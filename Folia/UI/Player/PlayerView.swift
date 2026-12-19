@@ -10,6 +10,7 @@ public struct PlayerView: View {
     @State private var showStyle = false
     @State private var showSleep = false
     @State private var chromeVisible = true
+    @State private var revealCount = 0
     @State private var idleTask: Task<Void, Never>?
     @State private var sleepMinutes = SettingsStore.shared.value(AppSettings.sleepTimerMinutes)
 
@@ -32,6 +33,17 @@ public struct PlayerView: View {
             .opacity(chromeVisible ? 1 : 0)
             .allowsHitTesting(chromeVisible)
             .animation(.easeInOut(duration: 0.25), value: chromeVisible)
+
+            // UI 测试诊断：仅在测试进程（注入 hold 环境变量）可读，Release 构建不包含。
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["FOLIA_UI_TEST_HOLD_REVEALED_CHROME"] == "1" {
+                Text("c=\(chromeVisible ? 1 : 0) n=\(revealCount)")
+                    .font(.system(size: 1))
+                    .foregroundStyle(.white.opacity(0.02))
+                    .accessibilityIdentifier("player-debug-state")
+                    .allowsHitTesting(false)
+            }
+            #endif
         }
         .background(Color(css: "#0B0B10"))
         // SwiftUI 的 onTapGesture 在这层叠满 UIViewRepresentable 的舞台上报不到单击，
@@ -99,6 +111,7 @@ public struct PlayerView: View {
     // MARK: 自动隐藏
 
     private func revealChrome() {
+        revealCount += 1
         chromeVisible = true
         // UI 测试环境里 XCTest 每次点击后的 idle 等待本身超过 4 秒，若唤回后立刻重新计时，
         // 测试还没点到关闭按钮 chrome 又已淡出。该环境变量只在 UI 测试进程里注入，
