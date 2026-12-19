@@ -207,7 +207,7 @@ enum YTMParse {
             let url = YTMJSON.string(d["url"])
             guard !url.isEmpty else { return nil }
             let mimeType = YTMJSON.string(d["mimeType"])
-            let itag = YTMJSON.int(d["formatId"]) ?? 0
+            let itag = YTMJSON.int(d["itag"]) ?? 0
             let bitrate = YTMJSON.int(d["bitrate"]) ?? 0
             return YTMFormat(itag: itag, url: url, mimeType: mimeType, bitrate: bitrate,
                              audioOnly: mimeType.hasPrefix("audio/"))

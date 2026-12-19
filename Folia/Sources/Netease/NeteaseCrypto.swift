@@ -92,37 +92,25 @@ enum NeteaseCrypto {
         return String((0..<16).map { _ in alphabet.randomElement() ?? "a" })
     }
 
-    // MARK: RSA（纯 Swift 大整数，PKCS#1 v1.5 填充）
+    // MARK: RSA（纯 Swift 大整数，裸 RSA 无填充）
 
-    /// RSA 加密 16 位会话密钥，反转字节流后输出十六进制（weapi encSecKey）。
-    /// 保持返回 String? 与既有调用签名不变。
+    /// RSA 加密 16 位会话密钥，输出 256 位十六进制（weapi encSecKey）。
+    /// 对齐真实 weapi 协议（Binaryify NeteaseCloudMusicApi / 上游 lxmusic rsaEncrypt）：
+    /// message = int(hex(反转后的 secret 字节))，c = message^65537 mod n，结果大端 128 字节转 hex（左补零到 256）。
+    /// 没有 PKCS#1 v1.5 的 00 02 PS 00 填充段——加了 PS 服务端解出的会话密钥是垃圾，全接口失效。
     static func rsaEncryptReversedHex(_ plaintext: String) -> String? {
         let plain = Data(plaintext.utf8)
         guard plain.count == 16 else { return nil }
-        // M = 反转后的 secret 字节（与上游 JS 大整数口径一致）。
         let message = Data(plain.reversed())
 
         let k = 128 // 1024-bit 模数字节长度
-        let psLen = k - 3 - message.count
-        var em = Data([0x00, 0x02])
-        var rng = SystemRandomNumberGenerator()
-        for _ in 0..<psLen {
-            var byte: UInt8 = 0
-            repeat { byte = UInt8(rng.next() & 0xFF) } while byte == 0
-            em.append(byte)
-        }
-        em.append(0x00)
-        em.append(message)
-        guard em.count == k else { return nil }
-
         guard let modulusBytes = Data(hexString: rsaModulusHex) else { return nil }
         let n = RSAUInt(bytesBE: modulusBytes)
-        let base = RSAUInt(bytesBE: em)
+        let base = RSAUInt(bytesBE: message)
         guard base < n else { return nil }
 
         let c = RSAUInt.modPow(base, 65537, n)
-        let cipherBytes = c.bytesBE(count: k)
-        return Data(cipherBytes.reversed()).hexString()
+        return c.bytesBE(count: k).hexString()
     }
 
     // MARK: weapi / eapi 打包

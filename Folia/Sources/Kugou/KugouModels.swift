@@ -135,10 +135,19 @@ enum KugouModels {
             ?? valueOf(nestedAlbum, "name", "album_name", "albumName")
             ?? valueOf(base, "album_name", "albumName") ?? "")
 
-        let durationRaw = valueOf(d, "Duration", "duration", "timelen", "timeLength", "timelength", "time_length")
-            ?? valueOf(audioInfo, "duration", "timelength", "duration_128") ?? 0
-        let durationValue = Double(String(describing: durationRaw)) ?? 0
-        let durationMs = durationValue > 0 && durationValue < 10000 ? Int(durationValue * 1000) : Int(durationValue)
+        // 酷狗 timelength 字段固定毫秒（短曲目不能因 <10000 被当作秒再 ×1000）；
+        // Duration/duration 字段历史上存在秒/毫秒混用，保留启发式换算。
+        let msRaw = valueOf(d, "timelen", "timeLength", "timelength", "time_length")
+            ?? valueOf(audioInfo, "timelength")
+        let secondsRaw = valueOf(d, "Duration", "duration") ?? valueOf(audioInfo, "duration", "duration_128")
+        let durationMs: Int
+        if let msRaw, let value = Double(String(describing: msRaw)), value > 0 {
+            durationMs = Int(value)
+        } else if let secondsRaw, let value = Double(String(describing: secondsRaw)), value > 0 {
+            durationMs = value < 10000 ? Int(value * 1000) : Int(value)
+        } else {
+            durationMs = 0
+        }
 
         let mixSongId = valueOf(d, "MixSongID", "mixsongid", "mixSongId") ?? valueOf(base, "MixSongID")
         let albumAudioId = valueOf(d, "album_audio_id", "albumAudioId") ?? valueOf(base, "album_audio_id")

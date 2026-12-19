@@ -59,7 +59,12 @@ final class YTMSource: AudioSource {
         YTMParse.walk(json) { renderer, key in
             guard key == "accountItem" || key == "account" else { return }
             let nameObj = YTMJSON.object(renderer["accountName"])
-            accountName = YTMJSON.string(nameObj["runs"]).isEmpty ? YTMJSON.string(nameObj["simpleText"]) : accountName
+            // accountName 常见形态是 runs 数组（[{text: ...}]），先取首个 run 文本，再回退 simpleText。
+            let runText: String = {
+                guard let first = YTMJSON.array(nameObj["runs"]).first else { return "" }
+                return YTMJSON.string(YTMJSON.object(first)["text"])
+            }()
+            accountName = runText.isEmpty ? YTMJSON.string(nameObj["simpleText"]) : runText
             accountId = YTMJSON.string(renderer["channelId"])
         }
         if accountName.isEmpty {

@@ -324,15 +324,28 @@ public final class NavidromeClient: @unchecked Sendable {
         var params = authParams(config: config)
         params["id"] = songID
         if let format { params["format"] = format }
-        let base = config.serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return URL(string: "\(base)/rest/stream?\(SourceQuery.encoded(params))")!
+        return Self.endpointURL(serverURL: config.serverURL, path: "/rest/stream", params: params)
     }
 
     public func coverArtURL(config: Config, coverArtID: String, size: Int) -> URL {
         var params = authParams(config: config)
         params["id"] = coverArtID
         params["size"] = String(size)
-        let base = config.serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return URL(string: "\(base)/rest/getCoverArt?\(SourceQuery.encoded(params))")!
+        return Self.endpointURL(serverURL: config.serverURL, path: "/rest/getCoverArt", params: params)
+    }
+
+    /// 用 URLComponents 安全组装直链（服务地址/参数自动百分号编码），不再 URL(string:)! 强解包。
+    private static func endpointURL(serverURL: String, path: String, params: [String: String]) -> URL {
+        let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var components = URLComponents(string: base + path)
+        if components != nil {
+            components?.queryItems = params.sorted { $0.key < $1.key }.map {
+                URLQueryItem(name: $0.key, value: $0.value)
+            }
+            if let url = components?.url { return url }
+        }
+        // 服务地址非法（含空格/残缺）时返回不可达 URL 走播放失败分支，绝不崩溃。
+        return URL(fileURLWithPath: "/invalid-server-url")
     }
 }
