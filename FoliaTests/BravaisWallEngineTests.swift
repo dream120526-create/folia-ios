@@ -150,8 +150,16 @@ final class BravaisWallEngineTests: XCTestCase {
         XCTAssertEqual(expanded?.isExpanded, true)
         XCTAssertEqual(expanded?.rect.width ?? 0, 6.0 * 136.0 - 8.0, accuracy: 0.01)
         XCTAssertEqual(expanded?.rect.height ?? 0, 6.0 * 136.0 - 8.0, accuracy: 0.01)
-        // 同块槽位仍然精确覆盖 12×8（无缝、无重叠）。
-        let blockSlots = after.filter { $0.blockColumn == target.blockColumn && $0.blockRow == target.blockRow }
+        // 同块槽位仍然精确覆盖 12×8（无重叠）。用整块 cull 矩形查询：视口查询会按上游规则裁掉块外槽位，
+        // 不能直接拿视口结果断言 12 个都在。
+        let blockRect = WallRect(
+            x: Double(target.blockColumn) * 12.0 * 136.0,
+            y: Double(target.blockRow) * 8.0 * 136.0,
+            width: 12.0 * 136.0,
+            height: 8.0 * 136.0
+        )
+        let blockQuery = WallHomeLayout.visibleInstances(in: blockRect, overscan: 0, itemCount: 48, focus: focus)
+        let blockSlots = blockQuery.filter { $0.blockColumn == target.blockColumn && $0.blockRow == target.blockRow }
         XCTAssertEqual(blockSlots.count, 12)
         for i in 0..<blockSlots.count {
             for j in (i + 1)..<blockSlots.count {
@@ -161,6 +169,11 @@ final class BravaisWallEngineTests: XCTestCase {
                 XCTAssertFalse(ox > 0.01 && oy > 0.01, "让位后同块重叠")
             }
         }
+        // 展开槽确实是 6×6，且同块只有这一个展开。
+        XCTAssertEqual(blockSlots.filter(\.isExpanded).count, 1)
+        let blockExpanded = blockSlots.first(where: { $0.isExpanded })
+        XCTAssertEqual(blockExpanded?.slotIndex, target.slotIndex)
+        XCTAssertEqual(blockExpanded?.rect.width ?? 0, 6.0 * 136.0 - 8.0, accuracy: 0.01)
         // 其它块几何完全不变。
         for old in before where !(old.blockColumn == target.blockColumn && old.blockRow == target.blockRow) {
             if let same = after.first(where: { $0.id == old.id }) {

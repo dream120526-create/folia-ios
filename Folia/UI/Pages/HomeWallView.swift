@@ -105,8 +105,9 @@ struct HomeWallCanvas: View {
                 }
             }
         }
-        // 画布本身尊重安全区（竖屏避开刘海/状态栏与 Home Indicator，横屏避开两侧缺口）；
-        // 背景 WallBackdrop 单独 ignoresSafeArea 铺满全屏。
+        // App 锁定横屏且隐藏状态栏；画布满屏（含刘海/Home Indicator 区域），顶部按钮用 62pt 水平内边距避开刘海，
+        // 底部迷你条 bottom 22 避开 Home Indicator。
+        .ignoresSafeArea()
         .background(Color(red: 0.027, green: 0.027, blue: 0.027).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -364,7 +365,7 @@ struct HomeWallCanvas: View {
                             identifier: "wall-tool-settings", action: onOpenSettings)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 62)
         .padding(.top, 10)
     }
 

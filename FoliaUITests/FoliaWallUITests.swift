@@ -71,7 +71,7 @@ final class FoliaWallUITests: XCTestCase {
         if card.waitForExistence(timeout: 2) {
             let f = card.frame
             let screen = app.windows.firstMatch.frame
-            XCTAssertGreaterThan(f.width, 250, "6×6 聚焦卡宽度应约 306pt，实际 \(f)")
+            XCTAssertGreaterThan(f.width, 250, "6×6 聚焦卡宽度应约 285pt（iPhone 16 横屏全屏布局），实际 \(f)")
             XCTAssertLessThanOrEqual(f.width, screen.width - 16, "聚焦卡不应顶到屏幕左右边")
             XCTAssertGreaterThanOrEqual(f.minY, 36, "聚焦卡顶部不应被 chrome 压住，实际 y=\(f.minY)")
             XCTAssertLessThanOrEqual(f.maxY, screen.height - 36, "聚焦卡底部不应被迷你播放条压住，实际 maxY=\(f.maxY)")

@@ -10,15 +10,24 @@ import UIKit
 struct FoliaApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
-    @StateObject private var navigation = AppNavigationStore()
-    @StateObject private var playback = PlaybackBridge()
-    @StateObject private var library = LibraryBridge()
-    @StateObject private var environment = AppEnvironment.shared
+    // 在 init 里显式创建并把同一个实例同时交给 StateObject 和启动 Task。
+    // 旧写法在 init 里直接读 `playback`（StateObject 尚未安装到视图）会拿到另一个临时实例，
+    // 导致真正注入环境的 PlaybackBridge 从未 rebind：引擎已在播但 snapshot/queue 永远为空，
+    // 表现为“点播放/加入队列没反应”。（v6 UI 测试实证）
+    @StateObject private var navigation: AppNavigationStore
+    @StateObject private var playback: PlaybackBridge
+    @StateObject private var library: LibraryBridge
+    @StateObject private var environment: AppEnvironment
 
     init() {
-        // 逃逸闭包捕获引用类型实例，不捕获结构体 self（init 为 mutating 上下文）。
-        let playbackBridge = playback
-        let appEnv = environment
+        let nav = AppNavigationStore()
+        let bridge = PlaybackBridge()
+        let lib = LibraryBridge()
+        let appEnv = AppEnvironment.shared
+        _navigation = StateObject(wrappedValue: nav)
+        _playback = StateObject(wrappedValue: bridge)
+        _library = StateObject(wrappedValue: lib)
+        _environment = StateObject(wrappedValue: appEnv)
         Task { @MainActor in
             // 固定顺序（任务书第 1 条）：播放 → 内置音源 → 在线音源 → 歌词渲染 → 舞台渲染 → 模组 → 主题 → 同步
             PlaybackBootstrap.bootstrap()
@@ -31,7 +40,7 @@ struct FoliaApp: App {
             ThemeBootstrap.bootstrap()
             SyncBootstrap.bootstrap()
 
-            playbackBridge.rebind()
+            bridge.rebind()
             appEnv.ready = true
         }
     }
@@ -129,6 +138,11 @@ struct RootView: View {
             }
         }
         .onAppear { playback.rebind() }
+        .onChange(of: env.ready) { ready in
+            // 兜底：若 RootView.onAppear 早于 PlaybackBootstrap 执行，rebind 时 env.playback 还是 nil；
+            // 装配完成（ready 翻 true）后再绑定一次，确保 snapshot/queue 订阅真正挂上。
+            if ready { playback.rebind() }
+        }
     }
 
     @ViewBuilder
