@@ -9,6 +9,7 @@ on:
       - 'FoliaWidget/**'
       - 'Shared/**'
       - 'FoliaTests/**'
+      - 'FoliaUITests/**'
       - 'native/**'
       - 'scripts/**'
       - 'project.yml'
@@ -117,6 +118,16 @@ jobs:
             echo 'no .xcresult found'
           fi
 
+      - name: Export UI test screenshots
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p attachments
+          if [ -n "$XCRESULT" ] && [ -d "$XCRESULT" ]; then
+            xcrun xcresulttool export attachments --path "$XCRESULT" --output-path attachments || true
+          fi
+          ls -la attachments || true
+
       - name: Crash diagnostics
         if: always()
         continue-on-error: true
@@ -140,6 +151,7 @@ jobs:
             coverage.txt
             coverage.json
             crashlogs/
+            attachments/
 
       - name: Package IPA
         run: |

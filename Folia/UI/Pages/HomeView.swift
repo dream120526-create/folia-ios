@@ -20,6 +20,16 @@ final class HomeViewModel: ObservableObject {
     }
 
     func load() async {
+        if ProcessInfo.processInfo.arguments.contains("-uiTestSeedWall") {
+            let seed = Self.uiTestSeed()
+            daily = seed.daily
+            recommended = seed.recommended
+            favoriteSongs = seed.favorites
+            playlists = seed.playlists
+            errorMessage = nil
+            isLoading = false
+            return
+        }
         if isLoading {
             pendingReload = true
             return
@@ -111,6 +121,25 @@ final class HomeViewModel: ObservableObject {
                 errorMessage = aggregated
             }
         }
+    }
+
+    /// UI 测试专用种子：不触网、不依赖登录，让 48 槽墙完整铺满歌曲/歌单/功能卡。
+    static func uiTestSeed() -> (daily: [Song], recommended: [Song], favorites: [Song], playlists: [PlaylistSummary]) {
+        let titles = ["雨爱", "晴天", "夜曲", "七里香", "稻香", "搁浅", "一路向北", "青花瓷", "兰亭序", "发如雪",
+                      "珊瑚海", "枫", "退后", "彩虹", "蒲公英的约定", "简单爱", "屋顶", "星晴", "可爱女人", "龙卷风",
+                      "半岛铁盒", "暗号", "回到过去", "轨迹", "断了的弦", "东风破", "以父之名", "三年二班", "她的睫毛", "你听得到"]
+        let songs: [Song] = titles.enumerated().map { index, title in
+            Song(source: "ui-seed", id: "s\(index)", title: title,
+                 artists: [ArtistRef(id: "artist-\(index % 5)", name: ["周杰伦", "杨丞琳", "林俊杰", "孙燕姿", "陈奕迅"][index % 5])],
+                 album: AlbumRef(id: "album-\(index % 8)", name: "专辑 \(index % 8 + 1)"),
+                 durationMs: 215_000 + index * 3_000,
+                 coverUrl: nil)
+        }
+        let playlists = [
+            PlaylistSummary(source: "ui-seed", id: "pl-1", name: "华语流行精选", coverUrl: nil, trackCount: 48, creator: "Folia"),
+            PlaylistSummary(source: "ui-seed", id: "pl-2", name: "深夜循环", coverUrl: nil, trackCount: 24, creator: "Folia"),
+        ]
+        return (songs, Array(songs.prefix(20)), Array(songs.prefix(12)), playlists)
     }
 
     static func isCancellation(_ error: Error) -> Bool {

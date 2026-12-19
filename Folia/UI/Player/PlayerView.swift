@@ -65,11 +65,14 @@ public struct PlayerView: View {
                     .frame(width: 40, height: 40)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("关闭播放页")
+            .accessibilityIdentifier("player-close")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(playback.currentSong?.title ?? FoliaStrings.none)
                     .font(.headline)
                     .lineLimit(1)
+                    .accessibilityIdentifier("player-title")
                 Text(playback.currentSong.map { FoliaFormatters.songSubtitle($0) } ?? FoliaStrings.unknownArtist)
                     .font(.caption)
                     .foregroundStyle(.secondary)

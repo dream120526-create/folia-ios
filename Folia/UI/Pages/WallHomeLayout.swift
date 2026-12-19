@@ -440,7 +440,7 @@ enum WallHomeLayout {
                 let repeatX = floorDiv(absColumn, geometry.blocksPerRow)
                 let localColumn = absColumn - repeatX * geometry.blocksPerRow
                 let expandedInBlock = focus.map { $0.blockColumn == absColumn && $0.blockRow == absRow } ?? false
-                let slots: [WallSlot] = {
+                let blockSlots: [WallSlot] = {
                     if expandedInBlock, let f = focus,
                        let reflow = reflowSlots(column: localColumn, row: localRow, expandedSlot: f.slotIndex) {
                         return reflow
@@ -449,7 +449,7 @@ enum WallHomeLayout {
                 }()
                 let blockCellSlot = (localRow * geometry.blocksPerRow + localColumn) * slotsPerBlock
                 for slotIndex in 0..<slotsPerBlock {
-                    let slot = slots[slotIndex]
+                    let slot = blockSlots[slotIndex]
                     let rect = WallRect(
                         x: Double(absColumn) * blockWidth + Double(slot.col) * latticePitch,
                         y: Double(absRow) * blockHeight + Double(slot.row) * latticePitch,

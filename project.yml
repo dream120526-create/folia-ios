@@ -88,6 +88,19 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Folia.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Folia"
 
+FoliaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - FoliaUITests
+    dependencies:
+      - target: Folia
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: com.folia.player.uitests
+        TEST_TARGET_NAME: Folia
+
 schemes:
   Folia:
     build:
@@ -99,5 +112,6 @@ schemes:
       config: Debug
       targets:
         - FoliaTests
+        - FoliaUITests
     archive:
       config: Release
