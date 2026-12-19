@@ -56,12 +56,12 @@ public final class LibraryBridge: ObservableObject {
 /// 过去逐音源串行 await，一个未登录/超时音源就会把整页拖到 15 秒；改成并发后整页耗时等于最慢的单个请求。
 @MainActor
 enum SourceAggregation {
-    static func collect<T>(
+    static func collect<T: Sendable>(
         sources: [AudioSource],
         operation: @escaping (AudioSource) async throws -> T
     ) async -> [Result<T, Error>] {
         guard !sources.isEmpty else { return [] }
-        let tasks: [Task<Result<T, Error>>] = sources.map { source in
+        let tasks: [Task<Result<T, Error>, Never>] = sources.map { source in
             Task {
                 do { return .success(try await operation(source)) }
                 catch { return .failure(error) }

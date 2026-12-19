@@ -52,7 +52,7 @@ final class YTMSource: AudioSource {
         likedIds.removeAll()
         client.clearSession()
         // Google/YouTube 登录 Cookie 存在持久化 WKWebsiteDataStore.default()，不清会直接自动登录回旧账号。
-        await WebSessionCleaner.clear(domains: WebSessionCleaner.youtubeMusicDomains)
+        await WebSessionCleaner.clear(domains: WebSessionCleaner.youtubeMusicDomains, store: .default())
     }
 
     private func accountFromServer(cookie: String? = nil) async throws -> UserAccount {

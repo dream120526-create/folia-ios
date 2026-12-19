@@ -28,7 +28,7 @@ final class AlbumDetailViewModel: ObservableObject {
             $0.availability == .ready && $0.capabilities.contains(.catalog)
         }
         let outcomes = await SourceAggregation.collect(sources: sources) {
-            try await $0.album(id: album.id)
+            try await $0.album(id: self.album.id)
         }
         var errors: [Error] = []
         for outcome in outcomes {
@@ -110,7 +110,7 @@ final class ArtistDetailViewModel: ObservableObject {
             $0.availability == .ready && $0.capabilities.contains(.catalog)
         }
         let outcomes = await SourceAggregation.collect(sources: sources) {
-            try await $0.artistTopSongs(id: artist.id)
+            try await $0.artistTopSongs(id: self.artist.id)
         }
         var errors: [Error] = []
         for outcome in outcomes {

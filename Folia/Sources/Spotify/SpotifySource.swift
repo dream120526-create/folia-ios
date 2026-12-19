@@ -477,7 +477,7 @@ final class SpotifySource: AudioSource {
         SpotifySession.clear()
         client.clearSession()
         // OAuth 授权页在 WKWebsiteDataStore.default() 里留有 spotify.com 会话；清掉后重新登录不会自动回填旧账号。
-        await WebSessionCleaner.clear(domains: WebSessionCleaner.spotifyDomains)
+        await WebSessionCleaner.clear(domains: WebSessionCleaner.spotifyDomains, store: .default())
     }
 
     // MARK: - 封面

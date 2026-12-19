@@ -49,7 +49,7 @@ enum WebSessionCleaner {
     /// 1. WKWebsiteDataStore.default() 的 HTTP Cookie（含 HttpOnly）
     /// 2. WKWebsiteDataStore.default() 的 LocalStorage / IndexedDB / Cache / ServiceWorker 等全部记录
     /// 3. 进程内 HTTPCookieStorage.shared 中同域残留
-    static func clear(domains: [String], store: WKWebsiteDataStore = .default()) async {
+    static func clear(domains: [String], store: WKWebsiteDataStore) async {
         guard !domains.isEmpty else { return }
 
         // 1. WK cookie store
