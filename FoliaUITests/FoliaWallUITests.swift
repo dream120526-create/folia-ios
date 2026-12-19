@@ -139,7 +139,9 @@ final class FoliaWallUITests: XCTestCase {
             // 之前 app.coordinate(点 frame 中心).tap() 只触发了舞台的 2 个 tap 手势（n +2），按钮 action 没跑；
             // 改用元素自身的 activation point 点击（hittable=true 已确认）。
             close.tap()
-            print("DBG close tap done: state=\(chromeState(app)) exists=\(close.exists)")
+            // 不能在这里再读 player-debug-state：关闭成功后播放页已销毁，exists 与 label 两次快照之间会消失，
+            // 直接读 label 会抛「No matches found for ... player-debug-state」把测试判失败。
+            print("DBG close tap done: exists=\(close.exists)")
             dismissed = waitUntilGone(close, timeout: 3)
         }
         XCTAssertTrue(dismissed, "播放页关闭按钮应可见可点击（点舞台唤回 chrome）")
