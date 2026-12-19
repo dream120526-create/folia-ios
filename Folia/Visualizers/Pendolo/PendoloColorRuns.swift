@@ -43,10 +43,14 @@ private func pendoloIsCJK(_ text: String) -> Bool {
 }
 
 private func pendoloNormalizeToken(_ text: String) -> String {
-    String(String.UnicodeScalarView(text.lowercased().unicodeScalars.filter { sc in
+    var out = String.UnicodeScalarView()
+    for sc in text.lowercased().unicodeScalars {
         let v = sc.value
-        return (v >= 0x30 && v <= 0x39) || (v >= 0x61 && v <= 0x7A) || v == 0x5F
-    }))
+        if (v >= 0x30 && v <= 0x39) || (v >= 0x61 && v <= 0x7A) || v == 0x5F {
+            out.append(sc)
+        }
+    }
+    return String(out)
 }
 
 /// 为一行歌词生成「字素序号字符串 → 颜色」映射（键与 buildPendoloColorRuns 的 `String(graphemeStart + localIndex)` 一致）。

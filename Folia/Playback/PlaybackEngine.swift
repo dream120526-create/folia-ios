@@ -749,7 +749,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         targetDeck.pitch.rate = _rate * plan.tempoFactor
         // 对齐当前曲下一个拍点再开始重叠：等待任务可被 seek / 重载取消，醒来后校验代次与目标 deck 未变。
         if plan.nextBeatOffset > 0 {
-            let wait = Task { try? await Task.sleep(nanoseconds: UInt64(plan.nextBeatOffset * 1_000_000_000)) }
+            let wait = Task { () -> Void in
+                _ = try? await Task.sleep(nanoseconds: UInt64(plan.nextBeatOffset * 1_000_000_000))
+            }
             automixWaitTask = wait
             await wait.value
             automixWaitTask = nil
