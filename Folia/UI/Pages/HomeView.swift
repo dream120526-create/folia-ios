@@ -198,7 +198,7 @@ final class HomeViewModel: ObservableObject {
             Song(source: "local", id: "seed-\(index)", title: title,
                  artists: [ArtistRef(id: "artist-\(index % 5)", name: ["周杰伦", "杨丞琳", "林俊杰", "孙燕姿", "陈奕迅"][index % 5])],
                  album: AlbumRef(id: "album-\(index % 8)", name: "专辑 \(index % 8 + 1)"),
-                 durationMs: 30_000,
+                 durationMs: 300_000,
                  coverUrl: nil,
                  localPath: seedAudioPath)
         }
@@ -209,11 +209,13 @@ final class HomeViewModel: ObservableObject {
         return (songs, Array(songs.prefix(20)), Array(songs.prefix(12)), playlists)
     }
 
-    /// 生成 30s / 44.1kHz / 16-bit 单声道静音 WAV（约 2.6MB），仅 -uiTestSeedWall 启动参数下使用。
+    /// 生成 300s / 44.1kHz / 16-bit 单声道静音 WAV（约 26MB），仅 -uiTestSeedWall 启动参数下使用。
+    /// 时长要够整个 UI 测试跑完：XCTest 在常驻动画下每步 idle 等很久，30s 会在进播放页前播完→自动切歌→
+    /// 「播放页应显示《雨爱》实际：晴天」这类超时误报（CI 50508636464 实测）。
     static func writeSilentSeedWAV() -> String {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("folia-ui-seed-silence.wav")
         let sampleRate: UInt32 = 44_100
-        let seconds: UInt32 = 30
+        let seconds: UInt32 = 300
         let dataSize = sampleRate * seconds * 2
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
            let fileSize = attrs[.size] as? NSNumber, fileSize.intValue == Int(dataSize) + 44 {
