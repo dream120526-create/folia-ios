@@ -38,8 +38,8 @@ final class SourcesBRequestTests: XCTestCase {
     func testYTMFormatsExtraction() {
         let player: [String: Any] = [
             "streamingData": ["adaptiveFormats": [
-                ["formatId": "139", "url": "https://audio.example/139", "mimeType": "audio/mp4", "bitrate": 48000],
-                ["formatId": "251", "url": "https://audio.example/251", "mimeType": "audio/webm", "bitrate": 128000],
+                ["itag": 139, "url": "https://audio.example/139", "mimeType": "audio/mp4", "bitrate": 48000],
+                ["itag": 251, "url": "https://audio.example/251", "mimeType": "audio/webm", "bitrate": 128000],
             ]],
         ]
         let formats = YTMParse.formats(from: player)
