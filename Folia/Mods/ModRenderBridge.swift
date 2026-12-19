@@ -92,6 +92,22 @@ final class ModStageView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) 不可用") }
 
+    deinit {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            // 离开窗口即停链：断开 RunLoop → CADisplayLink → self 的保留环，避免泄漏和后台空耗。
+            displayLink?.invalidate()
+            displayLink = nil
+        } else if displayLink == nil {
+            startDisplayLink()
+        }
+    }
+
     private func startDisplayLink() {
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
@@ -197,10 +213,25 @@ struct ModSettingRow: View {
 enum ModMirrorRenderer {
     static func uiColor(css: String) -> UIColor {
         var s = css.trimmingCharacters(in: .whitespaces).lowercased()
+        if s.hasPrefix("rgb") {
+            guard let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")") else { return .white }
+            let parts = s[s.index(after: open)..<close]
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count >= 3,
+                  let r = Double(parts[0]), let g = Double(parts[1]), let b = Double(parts[2]) else { return .white }
+            let a = parts.count >= 4 ? (Double(parts[3]) ?? 1) : 1
+            return UIColor(red: CGFloat(min(255, max(0, r)) / 255),
+                           green: CGFloat(min(255, max(0, g)) / 255),
+                           blue: CGFloat(min(255, max(0, b)) / 255),
+                           alpha: CGFloat(min(1, max(0, a))))
+        }
         guard s.hasPrefix("#") else { return .white }
         s.removeFirst()
         if s.count == 3 { s = s.map { "\($0)\($0)" }.joined() }
-        guard let v = UInt32(s, radix: 16) else { return .white }
+        // 6 位 hex 补 alpha 再按 RRGGBBAA 移位，否则 RGB/Alpha 全错位（黑 #000000 会变成 alpha=0）。
+        if s.count == 6 { s += "ff" }
+        guard s.count == 8, let v = UInt32(s, radix: 16) else { return .white }
         return UIColor(
             red: CGFloat((v >> 24) & 0xFF) / 255,
             green: CGFloat((v >> 16) & 0xFF) / 255,

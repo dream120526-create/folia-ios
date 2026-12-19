@@ -226,8 +226,8 @@ enum AutomixPlanner {
     static let tempoFactorMin: Float = 0.92
     static let tempoFactorMax: Float = 1.08
 
-    static func plan(currentBeats: [Double], currentBpm: Double?, positionSec: Double,
-                     remainingSec: Double, incoming: SongTempoAnalysis?,
+    static func plan(currentBeats: [Double], currentBpm: Double?, currentChroma: [Double]? = nil,
+                     positionSec: Double, remainingSec: Double, incoming: SongTempoAnalysis?,
                      userDurationSec: Double) -> AutomixPlan {
         guard let incoming, incoming.quality != .unavailable else {
             return AutomixPlan(used: false, reason: "缺少新曲分析，退回渐入渐出")
@@ -263,7 +263,14 @@ enum AutomixPlanner {
             tempoFactor = Swift.min(Self.tempoFactorMax, Swift.max(Self.tempoFactorMin, raw))
         }
 
-        let keyMatch = Self.chromaSimilarity([Double](repeating: 1, count: 12), incoming.chroma)
+        // 调性接近度用当前曲真实 chroma 与新曲比较；当前曲无轮廓数据时不伪造全 1 向量，按未知记 0。
+        let keyMatch: Double
+        if let currentChroma, currentChroma.count == incoming.chroma.count,
+           currentChroma.contains(where: { $0 > 0 }) {
+            keyMatch = Self.chromaSimilarity(currentChroma, incoming.chroma)
+        } else {
+            keyMatch = 0
+        }
 
         return AutomixPlan(
             used: true,

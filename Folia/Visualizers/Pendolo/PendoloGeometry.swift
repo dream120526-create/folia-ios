@@ -47,6 +47,7 @@ public func calculatePendoloWheelLayout(
     let hasActive = targetLineIndex >= 0 && targetLineIndex < lines.count
     let activeIndex = hasActive ? targetLineIndex : -1
     let count = lines.count
+    guard count > 0 else { return [] }
 
     let centerRef = max(0, min(count - 1, Int(Foundation.floor(targetLineIndex >= 0 ? Double(targetLineIndex) : 0))))
     let windowStart = max(0, centerRef - 8)

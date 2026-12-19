@@ -102,7 +102,10 @@ public enum Keychain {
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
+        let status = SecItemAdd(add as CFDictionary, nil)
+        if status != errSecSuccess {
+            FoliaLog.info("Keychain", "set \(key) failed: OSStatus \(status)")
+        }
     }
 
     public static func get(_ key: String) -> String? {

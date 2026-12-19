@@ -67,7 +67,17 @@ final class SyncClient {
 
     /// POST /themes/put
     func putThemes(_ records: [SyncedThemeRecord]) async throws {
-        let body: [String: Any] = ["themes": records.compactMap { try? recordToAny($0) }]
+        // 任一记录编码失败直接抛出，不静默丢条目（localizedError 会走同步失败状态）。
+        var encoded: [[String: Any]] = []
+        encoded.reserveCapacity(records.count)
+        for record in records {
+            do {
+                encoded.append(try recordToAny(record))
+            } catch {
+                throw SyncClientError.decoding("主题记录编码失败：\(error.localizedDescription)")
+            }
+        }
+        let body: [String: Any] = ["themes": encoded]
         _ = try await sendDict("POST", "/themes/put", body: body)
     }
 

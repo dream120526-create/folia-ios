@@ -153,6 +153,7 @@ public enum FoliaStrings {
     public static let enabled = "启用"
     public static let login = "登录"
     public static let logout = "退出登录"
+    public static let relogin = "切换账号"
     public static let clearData = "清除数据"
     public static let signedIn = "已登录"
     public static let signedOut = "未登录"

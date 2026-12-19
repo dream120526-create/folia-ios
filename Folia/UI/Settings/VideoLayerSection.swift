@@ -88,7 +88,9 @@ public struct VideoLayerSection: View {
     private func importVideo(url: URL) {
         let destination = AppPaths.videoLayers.appendingPathComponent(url.lastPathComponent)
         do {
-            try FileManager.default.removeItem(at: destination)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
             try FileManager.default.copyItem(at: url, to: destination)
             errorMessage = nil
             update { $0.videoPath = destination.lastPathComponent }

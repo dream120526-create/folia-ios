@@ -18,6 +18,7 @@ public struct SourceLoginSheet: View {
     @State private var busy = false
     @State private var error: String?
     @State private var webProgress: Double = 0
+    @State private var qrTask: Task<Void, Never>?
 
     public init(source: AudioSource) {
         self.source = source
@@ -52,7 +53,11 @@ public struct SourceLoginSheet: View {
         }
         .foliaGlass(tier: .thin, cornerRadius: 20)
         .onAppear { if method == nil { method = source.authMethods.first } }
-        .onDisappear { qrSession?.cancel() }
+        .onDisappear {
+            qrTask?.cancel()
+            qrTask = nil
+            qrSession?.cancel()
+        }
     }
 
     @ViewBuilder
@@ -111,16 +116,19 @@ public struct SourceLoginSheet: View {
     }
 
     private func startQR() {
+        qrTask?.cancel()
         qrSession?.cancel()
         stateText = FoliaStrings.qrWaiting
         error = nil
-        Task {
+        qrTask = Task {
             do {
                 let session = try await source.startQRLogin()
+                if Task.isCancelled { session.cancel(); return }
                 qrSession = session
                 qrPayload = session.qrPayload
                 while !Task.isCancelled {
                     let state = try await session.poll()
+                    if Task.isCancelled { return }
                     switch state {
                     case .waiting: stateText = FoliaStrings.qrWaiting
                     case .scanned: stateText = FoliaStrings.qrScanned
@@ -135,7 +143,7 @@ public struct SourceLoginSheet: View {
                     try await Task.sleep(nanoseconds: 2_000_000_000)
                 }
             } catch {
-                self.error = HomeViewModel.message(for: error)
+                if !Task.isCancelled { self.error = HomeViewModel.message(for: error) }
             }
         }
     }
@@ -188,45 +196,67 @@ public struct SourceLoginSheet: View {
 
     // MARK: 网页登录（WKWebView + Cookie 粘贴兜底）
 
+    /// 只有 Apple Music / YouTube Music / Spotify 的网页方式走内置 WKWebView；
+    /// QQ/酷狗的网页方式仅是粘贴 Cookie 表单，不加载 WebView（QQ 的 qrPayload 是 data: PNG，无法作页面加载）。
+    private var usesEmbeddedWebLogin: Bool {
+        source.id == "appleMusic" || source.id == "ytm" || source.id == "spotify"
+    }
+
     private var webContent: some View {
         VStack(spacing: 12) {
-            LoginWebView(session: qrSession, sourceID: source.id,
-                         progress: $webProgress, error: $error,
-                         onComplete: { dismiss() })
-                .frame(minHeight: 360)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            if usesEmbeddedWebLogin {
+                LoginWebView(session: qrSession, sourceID: source.id,
+                             progress: $webProgress, error: $error,
+                             onComplete: { dismiss() })
+                    .frame(minHeight: 360)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-            if webProgress < 1 {
-                ProgressView(value: webProgress)
-            }
+                if webProgress < 1 {
+                    ProgressView(value: webProgress)
+                }
 
-            HStack {
-                Button(FoliaStrings.cancel) { dismiss() }
-                Spacer()
-                Button(FoliaStrings.done) { finishWebLogin() }
-                    .disabled(source.id == "spotify")
-            }
-
-            DisclosureGroup(FoliaStrings.pasteCookie) {
-                VStack(spacing: 10) {
-                    TextEditor(text: $cookie)
-                        .frame(minHeight: 120)
-                        .textFieldStyle(.roundedBorder)
+                if qrSession == nil, error != nil {
                     Button {
-                        submitCookie()
+                        error = nil
+                        prepareWebSession()
                     } label: {
-                        HStack {
-                            if busy { ProgressView().controlSize(.small) }
-                            Text(FoliaStrings.login)
-                        }
-                        .frame(maxWidth: .infinity)
+                        Label(FoliaStrings.refreshQR, systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy)
                 }
+
+                HStack {
+                    Button(FoliaStrings.cancel) { dismiss() }
+                    Spacer()
+                    Button(FoliaStrings.done) { finishWebLogin() }
+                        .disabled(source.id == "spotify")
+                }
+
+                DisclosureGroup(FoliaStrings.pasteCookie) { cookieEditor }
+            } else {
+                cookieEditor
             }
         }
-        .onAppear { prepareWebSession() }
+        .onAppear { if usesEmbeddedWebLogin { prepareWebSession() } }
+    }
+
+    private var cookieEditor: some View {
+        VStack(spacing: 10) {
+            TextEditor(text: $cookie)
+                .frame(minHeight: 120)
+                .textFieldStyle(.roundedBorder)
+            Button {
+                submitCookie()
+            } label: {
+                HStack {
+                    if busy { ProgressView().controlSize(.small) }
+                    Text(FoliaStrings.login)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(busy)
+        }
     }
 
     private func prepareWebSession() {
@@ -275,11 +305,18 @@ public struct SourceLoginSheet: View {
     }
 
     private func resetFlow() {
+        qrTask?.cancel()
+        qrTask = nil
         qrSession?.cancel()
         qrSession = nil
         qrPayload = nil
         stateText = nil
         error = nil
+        username = ""
+        password = ""
+        cookie = ""
+        busy = false
+        webProgress = 0
     }
 }
 
@@ -328,6 +365,7 @@ private struct LoginWebView: UIViewRepresentable {
         private var progressObs: NSKeyValueObservation?
         private var appleMusicProbeTimer: Timer?
         private var appleMusicCompleting = false
+        private weak var observedWebView: WKWebView?
 
         init(parent: LoginWebView) {
             self.parent = parent
@@ -336,6 +374,7 @@ private struct LoginWebView: UIViewRepresentable {
         deinit { appleMusicProbeTimer?.invalidate() }
 
         func attach(_ webView: WKWebView) {
+            observedWebView = webView
             progressObs = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] webView, _ in
                 Task { @MainActor in
                     self?.parent?.progress = webView.estimatedProgress
@@ -374,6 +413,7 @@ private struct LoginWebView: UIViewRepresentable {
         // MARK: Apple Music 登录态探测
 
         private func startAppleMusicProbe(_ webView: WKWebView) {
+            observedWebView = webView
             guard appleMusicProbeTimer == nil else { return }
             appleMusicProbeTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self, weak webView] _ in
                 guard let self, let webView else { return }
@@ -432,7 +472,6 @@ private struct LoginWebView: UIViewRepresentable {
         private func completeCompanion() {
             guard !appleMusicCompleting else { return }
             appleMusicCompleting = true
-            stopAppleMusicProbe()
             Task { @MainActor in
                 do {
                     guard let session = parent?.session as? AppleMusicCompanionLoginSession else {
@@ -440,10 +479,15 @@ private struct LoginWebView: UIViewRepresentable {
                         return
                     }
                     try await session.complete()
+                    stopAppleMusicProbe()
                     parent?.onComplete()
                 } catch {
+                    // 失败后保持探测存活（允许下次 didFinish / 定时探测重试），页面显示错误并给出下一步机会。
                     appleMusicCompleting = false
                     parent?.error = HomeViewModel.message(for: error)
+                    if let webView = observedWebView, appleMusicProbeTimer == nil {
+                        startAppleMusicProbe(webView)
+                    }
                 }
             }
         }

@@ -192,8 +192,8 @@ private struct SourceRow: View {
                     Button {
                         showLogin = true
                     } label: {
-                        Label(account == nil ? FoliaStrings.login : FoliaStrings.logout,
-                              systemImage: account == nil ? "person.badge.key" : "person.slash")
+                        Label(account == nil ? FoliaStrings.login : FoliaStrings.relogin,
+                              systemImage: account == nil ? "person.badge.key" : "person.crop.circle.badge.plus")
                     }
                     .buttonStyle(.bordered)
 

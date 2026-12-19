@@ -13,6 +13,8 @@ final class ThemeCache {
     private let fileURL: URL
     private(set) var entries: [String: CachedTheme] = [:]
     private let dateFormatter = ISO8601DateFormatter()
+    /// 条目上限：超出按 updatedAt 最旧淘汰，防止 theme-cache.json 无限膨胀。
+    private let maxEntries = 400
 
     init() {
         self.fileURL = AppPaths.applicationSupport.appendingPathComponent("theme-cache.json")
@@ -26,6 +28,11 @@ final class ThemeCache {
             light: dual.light, dark: dual.dark,
             source: source,
             updatedAt: dateFormatter.string(from: Date()))
+        if entries.count > maxEntries {
+            let overflow = entries.count - maxEntries
+            let oldest = entries.sorted { $0.value.updatedAt < $1.value.updatedAt }.prefix(overflow)
+            for (key, _) in oldest { entries.removeValue(forKey: key) }
+        }
         persist()
     }
 

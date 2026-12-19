@@ -9,12 +9,23 @@ final class SyncSectionModel: ObservableObject {
 
     private let env = AppEnvironment.shared
     private var cancellable: AnyCancellable?
+    private var readyCancellable: AnyCancellable?
 
     private var sync: SyncServiceProviding? { env.sync }
 
-    /// Bootstrap 晚于视图初始化时，在 onAppear 重新绑定同步服务。
+    /// Bootstrap 晚于视图初始化时，在 onAppear 重新绑定同步服务；尚未就绪则监听 env.ready 后补绑。
     func attach() {
-        guard let sync else { return }
+        guard let sync else {
+            guard readyCancellable == nil else { return }
+            readyCancellable = env.$ready
+                .filter { $0 }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.readyCancellable = nil
+                    self?.attach()
+                }
+            return
+        }
         status = sync.status
         cancellable = sync.statusPublisher
             .receive(on: DispatchQueue.main)
@@ -22,8 +33,8 @@ final class SyncSectionModel: ObservableObject {
     }
 
     func save(url: String, token: String) {
+        // token 只落 Keychain（configure 内 Keychain.set），绝不写 UserDefaults 明文键。
         SettingsStore.shared.set(AppSettings.syncServerURL, url)
-        SettingsStore.shared.set(AppSettings.syncToken, token)
         sync?.configure(serverURL: url, token: token)
     }
 
@@ -33,7 +44,7 @@ final class SyncSectionModel: ObservableObject {
 
     func disconnect() {
         SettingsStore.shared.reset(AppSettings.syncServerURL)
-        SettingsStore.shared.reset(AppSettings.syncToken)
+        Keychain.delete("sync.token")
         sync?.disconnect()
     }
 }
@@ -41,7 +52,7 @@ final class SyncSectionModel: ObservableObject {
 public struct SyncSection: View {
     @StateObject private var model: SyncSectionModel
     @State private var serverURL = SettingsStore.shared.value(AppSettings.syncServerURL)
-    @State private var token = SettingsStore.shared.value(AppSettings.syncToken)
+    @State private var token = Keychain.get("sync.token") ?? ""
 
     public init() {
         _model = StateObject(wrappedValue: SyncSectionModel())

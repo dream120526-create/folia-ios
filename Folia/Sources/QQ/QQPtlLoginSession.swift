@@ -29,6 +29,7 @@ public final class QQPtlLoginSession: QRLoginSession, @unchecked Sendable {
     private let qrsig: String
     private var state = ""
     private var confirmed = false
+    private var cancelled = false
 
     private init(session: HTTPSession, qrsig: String, qrPayload: String) {
         self.session = session
@@ -72,6 +73,7 @@ public final class QQPtlLoginSession: QRLoginSession, @unchecked Sendable {
     // MARK: 轮询
 
     public func poll() async throws -> QRLoginState {
+        if cancelled { return .expired }
         let token = Self.ptqrtoken(of: qrsig)
         let query: [String: String] = [
             "u1": QQPtlLoginConfig.loginJump,
@@ -100,6 +102,7 @@ public final class QQPtlLoginSession: QRLoginSession, @unchecked Sendable {
         case 65:
             return .expired
         case 0:
+            if cancelled { return .expired }
             guard let checkSigURL = args[safe: 2], let url = URL(string: checkSigURL) else {
                 throw SourceError(.invalidResponse, "QQ ptqrlogin 缺少确认跳转地址")
             }
@@ -112,6 +115,7 @@ public final class QQPtlLoginSession: QRLoginSession, @unchecked Sendable {
     }
 
     public func cancel() {
+        cancelled = true
         confirmed = false
     }
 

@@ -401,5 +401,12 @@ public final class StageBackgroundView: UIView {
         diagonalGradient.frame = bounds
         glowGradient.frame = bounds
         vignetteLayer.frame = bounds
+        // 形状 / 粒子按百分比定位：bounds 变化（首次真实布局）后按 spec 重算，避免停在 (0,0)。
+        for (spec, drift) in zip(shapeSpecs, driftLayers) {
+            drift.position = CGPoint(x: spec.initialX / 100 * bounds.width, y: spec.initialY / 100 * bounds.height)
+        }
+        for (spec, particle) in zip(particleSpecs, particleLayers) {
+            particle.position = CGPoint(x: spec.left / 100 * bounds.width, y: spec.top / 100 * bounds.height)
+        }
     }
 }

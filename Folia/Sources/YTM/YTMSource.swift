@@ -40,10 +40,9 @@ final class YTMSource: AudioSource {
     func login(cookie: String) async throws -> UserAccount {
         let trimmed = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw SourceError(.invalidResponse, "Cookie 为空") }
-        var session = YTMSession(cookie: trimmed, account: nil)
-        session.save()
-        let account = try await accountFromServer()
-        session.account = account
+        // 先用待验证 Cookie 调账号接口，校验通过才落 Keychain；失败不污染已存会话。
+        let account = try await accountFromServer(cookie: trimmed)
+        let session = YTMSession(cookie: trimmed, account: account)
         session.save()
         return account
     }
@@ -53,8 +52,8 @@ final class YTMSource: AudioSource {
         likedIds.removeAll()
     }
 
-    private func accountFromServer() async throws -> UserAccount {
-        let json = try await client.accountsList()
+    private func accountFromServer(cookie: String? = nil) async throws -> UserAccount {
+        let json = try await client.accountsList(cookie: cookie)
         var accountName = ""
         var accountId = ""
         YTMParse.walk(json) { renderer, key in
@@ -224,6 +223,7 @@ final class YTMWebLoginSession: QRLoginSession {
     private let source: YTMSource
     private var continuation: CheckedContinuation<QRLoginState, Error>?
     private var finished = false
+    private var completing = false
 
     init(source: YTMSource) {
         self.source = source
@@ -240,6 +240,9 @@ final class YTMWebLoginSession: QRLoginSession {
     /// 从持久化 data store 读取 youtube.com 登录 Cookie，拼 Cookie 头交 YTMSource.login(cookie:)。
     /// 登录凭据只进 Keychain，不进日志/错误文案。
     func complete() async throws {
+        guard !completing, !finished else { return }
+        completing = true
+        defer { completing = false }
         let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
         let youtube = cookies.filter { $0.domain.lowercased().contains("youtube.com") }
         guard youtube.contains(where: { $0.name == "SAPISID" && !$0.value.isEmpty }) else {

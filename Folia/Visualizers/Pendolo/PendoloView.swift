@@ -353,8 +353,7 @@ public final class PendoloStageView: UIView {
         let time = input.currentTime
         let active = time >= item.line.startTime && time <= item.line.endTime
         let fallbackColor = active ? input.theme.accentColor : input.theme.primaryColor
-        let tokenColors = Dictionary(uniqueKeysWithValues: (input.theme.wordColors ?? [])
-            .map { ($0.word, $0.color) })
+        let tokenColors = buildPendoloTokenColors(text: item.line.fullText, wordColors: input.theme.wordColors)
         let runs = buildPendoloColorRuns(text: item.line.fullText, graphemeStart: 0,
                                          tokenColors: tokenColors, fallbackColor: fallbackColor)
         let attr = NSMutableAttributedString()

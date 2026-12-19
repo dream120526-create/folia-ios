@@ -96,6 +96,7 @@ private final class PartitaStageView: UIView {
             showEmptyState(input: input)
             return
         }
+        lastActiveKey = activeLine.fullText
 
         let layout = cache.getOrBuild(line: activeLine, theme: input.theme,
                                       windowHeight: bounds.height, tuning: tuning)

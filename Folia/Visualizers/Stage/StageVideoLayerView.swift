@@ -15,6 +15,7 @@ public final class StageVideoLayerView: UIView, UIGestureRecognizerDelegate {
     private var videoSize: CGSize = CGSize(width: 1, height: 1)
     private var persistence: ((VideoLayerFrame) -> Void)?
     private var endObserver: NSObjectProtocol?
+    private var currentVideoPath: String?
     private var layerOpacity: Double = 1
 
     /// 手势开始时的帧（增量累加基准）。
@@ -39,19 +40,17 @@ public final class StageVideoLayerView: UIView, UIGestureRecognizerDelegate {
         isHidden = !enabled
         applyOpacity(opacity)
         guard enabled, let videoPath, !videoPath.isEmpty else {
-            player?.pause()
-            player = nil
-            playerLayer.player = nil
+            teardownPlayer()
             return
         }
         let url = AppPaths.videoLayers.appendingPathComponent(videoPath)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            player?.pause()
-            player = nil
-            playerLayer.player = nil
+            teardownPlayer()
             return
         }
-        if player == nil {
+        if player == nil || currentVideoPath != videoPath {
+            teardownPlayer()
+            currentVideoPath = videoPath
             let item = AVPlayerItem(url: url)
             let player = AVPlayer(playerItem: item)
             player.actionAtItemEnd = .none
@@ -70,6 +69,17 @@ public final class StageVideoLayerView: UIView, UIGestureRecognizerDelegate {
             videoSize = track.naturalSize
         }
         applyFrame()
+    }
+
+    private func teardownPlayer() {
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        player?.pause()
+        player = nil
+        playerLayer.player = nil
+        currentVideoPath = nil
     }
 
     private func setupGestures() {

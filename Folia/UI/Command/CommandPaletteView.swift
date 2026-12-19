@@ -58,6 +58,8 @@ final class CommandPaletteModel: ObservableObject {
                                        title: "音源：\(source.displayName)",
                                        keywords: ["source", "音源", source.id]) {
                 SettingsStore.shared.set(AppSettings.activeSourceId, source.id)
+                // 真正切到该音源：启用集合收敛为它，搜索 / 首页 / 曲库 / 解析立即只走这个音源。
+                self.env.sources.enabledIds = [source.id]
             })
         }
 

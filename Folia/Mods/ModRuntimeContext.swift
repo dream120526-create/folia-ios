@@ -737,11 +737,12 @@ final class ModRuntimeContext: @unchecked Sendable {
 
     private static func anyObject(_ value: JSValue) -> Any {
         if value.isUndefined || value.isNull { return NSNull() }
-        if let b = value.toBool() as Bool? { return b }
-        if let d = value.toDouble() as Double? { return d }
-        if let s = value.toString() { return s }
-        if let arr = value.toArray() { return arr }
-        if let dict = value.toDictionary() { return dict }
+        // 按 JS 实际类型分派：不能用 toBool() 兜底（它会把任意值强转布尔，数字/字符串/对象全变 true）。
+        if value.isBoolean { return value.toBool() }
+        if value.isNumber { return value.toDouble() }
+        if value.isString { return value.toString() ?? "" }
+        if value.isArray { return value.toArray() ?? [] }
+        if value.isObject { return value.toDictionary() ?? [:] }
         return NSNull()
     }
 

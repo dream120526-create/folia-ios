@@ -25,3 +25,104 @@ public func buildPendoloColorRuns(text: String, graphemeStart: Int,
     }
     return runs
 }
+
+// MARK: - 逐字素着色索引表（对齐上游 wordColoring.ts 的 buildWordColorRanges + resolveTokenColorMap）
+
+private struct PendoloWordColorRange {
+    var start: Int
+    var end: Int
+    var color: String
+    var priority: Int
+}
+
+private func pendoloIsCJK(_ text: String) -> Bool {
+    text.unicodeScalars.contains { sc in
+        let v = sc.value
+        return (0x4E00...0x9FA5).contains(v) || (0x3040...0x30FF).contains(v) || (0xAC00...0xD7AF).contains(v)
+    }
+}
+
+private func pendoloNormalizeToken(_ text: String) -> String {
+    String(String.UnicodeScalarView(text.lowercased().unicodeScalars.filter { sc in
+        let v = sc.value
+        return (v >= 0x30 && v <= 0x39) || (v >= 0x61 && v <= 0x7A) || v == 0x5F
+    }))
+}
+
+/// 为一行歌词生成「字素序号字符串 → 颜色」映射（键与 buildPendoloColorRuns 的 `String(graphemeStart + localIndex)` 一致）。
+public func buildPendoloTokenColors(text: String, wordColors: [Theme.WordColor]?) -> [String: String] {
+    guard let wordColors, !wordColors.isEmpty else { return [:] }
+    let graphemes = Array(text)
+    guard !graphemes.isEmpty else { return [:] }
+
+    var ranges: [PendoloWordColorRange] = []
+    var englishColors: [String: (color: String, priority: Int)] = [:]
+
+    for entry in wordColors {
+        let target = entry.word.trimmingCharacters(in: .whitespaces)
+        guard !target.isEmpty, !entry.color.isEmpty else { continue }
+        if pendoloIsCJK(target) {
+            let phrase = Array(target)
+            let priority = phrase.count
+            var cursor = 0
+            while cursor + phrase.count <= graphemes.count {
+                var found = -1
+                for k in cursor...(graphemes.count - phrase.count) {
+                    if Array(graphemes[k..<(k + phrase.count)]) == phrase { found = k; break }
+                }
+                if found < 0 { break }
+                ranges.append(PendoloWordColorRange(start: found, end: found + phrase.count,
+                                                    color: entry.color, priority: priority))
+                cursor = found + max(phrase.count, 1)
+            }
+        } else {
+            for raw in target.components(separatedBy: .whitespaces) {
+                let word = pendoloNormalizeToken(raw)
+                guard !word.isEmpty else { continue }
+                let priority = word.count
+                if let existing = englishColors[word], existing.priority >= priority { continue }
+                englishColors[word] = (entry.color, priority)
+            }
+        }
+    }
+
+    if !englishColors.isEmpty {
+        let isWordChar: (Character) -> Bool = { ch in
+            guard let v = ch.unicodeScalars.first?.value, ch.unicodeScalars.count == 1 else { return false }
+            return (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) || v == 0x5F
+        }
+        var i = 0
+        while i < graphemes.count {
+            if isWordChar(graphemes[i]) {
+                let start = i
+                while i < graphemes.count, isWordChar(graphemes[i]) { i += 1 }
+                let word = pendoloNormalizeToken(String(graphemes[start..<i]))
+                if let hit = englishColors[word] {
+                    ranges.append(PendoloWordColorRange(start: start, end: i,
+                                                        color: hit.color, priority: hit.priority))
+                }
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    guard !ranges.isEmpty else { return [:] }
+    let prioritySorted = ranges.sorted { a, b in
+        if a.priority != b.priority { return a.priority > b.priority }
+        if a.start != b.start { return a.start < b.start }
+        return a.end < b.end
+    }
+    var selected: [PendoloWordColorRange] = []
+    for range in prioritySorted {
+        let overlaps = selected.contains { $0.start < range.end && range.start < $0.end }
+        if !overlaps { selected.append(range) }
+    }
+    var colors: [String: String] = [:]
+    for range in selected where range.start < range.end {
+        for index in range.start..<min(range.end, graphemes.count) {
+            colors[String(index)] = range.color
+        }
+    }
+    return colors
+}

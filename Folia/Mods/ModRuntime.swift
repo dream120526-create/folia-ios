@@ -99,6 +99,13 @@ final class ModRuntime: ModRuntimeProviding {
             throw ModRuntimeError.permissionDenied("community-mods-disabled")
         }
 
+        // 同 id 重复安装：先停用旧实例、摘除其注册表条目与已装记录，避免旧命令/视觉器残留重复登记。
+        if let existing = contexts.removeValue(forKey: manifest.id) {
+            existing.deactivate()
+        }
+        registry.unregisterAll(modId: manifest.id)
+        installed.removeAll { $0.id == manifest.id }
+
         let targetDir = AppPaths.mods.appendingPathComponent(manifest.id, isDirectory: true)
         if FileManager.default.fileExists(atPath: targetDir.path) {
             try FileManager.default.removeItem(at: targetDir)

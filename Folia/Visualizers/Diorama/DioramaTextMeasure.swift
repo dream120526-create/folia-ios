@@ -106,7 +106,7 @@ public func dioramaMeasureActiveUnits(fullText: String, units: [String],
         placed.append(DioramaUnitMeasure(
             text: unit, prefixPx: prefixPx, advancePx: advancePx,
             widthPx: advancePx, heightPx: heightPx))
-        cursor += unit.unicodeScalars.count
+        cursor += unit.count
     }
     return (totalPx, placed)
 }

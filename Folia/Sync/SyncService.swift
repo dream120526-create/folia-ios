@@ -220,9 +220,10 @@ final class SyncService: SyncServiceProviding {
 
     /// LWW：remote 时间戳是否更新于本地
     private func isNewer(_ remote: String, than local: String?) -> Bool {
+        // 远端时间戳非法/损坏时保守拒绝（不让脏数据覆盖本地）；本地缺失或不可解析时才接受远端。
+        guard let r = Self.dateFormatter.date(from: remote) else { return false }
         guard let local else { return true }
-        guard let r = Self.dateFormatter.date(from: remote),
-              let l = Self.dateFormatter.date(from: local) else { return true }
+        guard let l = Self.dateFormatter.date(from: local) else { return true }
         return r > l
     }
 

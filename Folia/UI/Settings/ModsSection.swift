@@ -10,12 +10,23 @@ final class ModsSectionModel: ObservableObject {
 
     private let env = AppEnvironment.shared
     private var cancellable: AnyCancellable?
+    private var readyCancellable: AnyCancellable?
 
     private var runtime: ModRuntimeProviding? { env.modRuntime }
 
-    /// Bootstrap 晚于视图初始化时，在 onAppear 重新绑定模组运行时。
+    /// Bootstrap 晚于视图初始化时，在 onAppear 重新绑定模组运行时；尚未就绪则监听 env.ready 后补绑。
     func attach() {
-        guard let runtime else { return }
+        guard let runtime else {
+            guard readyCancellable == nil else { return }
+            readyCancellable = env.$ready
+                .filter { $0 }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.readyCancellable = nil
+                    self?.attach()
+                }
+            return
+        }
         mods = runtime.mods
         cancellable = runtime.modsPublisher
             .receive(on: DispatchQueue.main)

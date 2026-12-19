@@ -31,6 +31,13 @@ final class AudioAnalysisProvider: AudioAnalysisProviding {
     private let fftSize = 1024
     private let tracker = BeatTracker()
     private var sampleRate: Double = 44_100
+    /// 切歌代次：reset() 递增；分析队列里迟到的旧曲结果回主线程时不匹配即丢弃，拍点不混入新曲。
+    private let generationLock = NSLock()
+    private var generationValue = 0
+    private var analysisGeneration: Int {
+        get { generationLock.lock(); defer { generationLock.unlock() }; return generationValue }
+        set { generationLock.lock(); generationValue = newValue; generationLock.unlock() }
+    }
 
     init() {
         powerPublisher = powerSubject.eraseToAnyPublisher()
@@ -45,10 +52,14 @@ final class AudioAnalysisProvider: AudioAnalysisProviding {
     }
 
     /// 切歌后清空节拍历史，避免上一曲拍点残留影响 automix 对齐。
+    /// tracker 状态收敛到 analysisQueue 串行访问（与 detect 互斥），并递增代次丢弃已在途的旧曲结果。
     func reset() {
+        analysisGeneration &+= 1
         recentBeatTimes.removeAll()
         estimatedBpm = nil
-        tracker.reset()
+        analysisQueue.async { [weak self] in
+            self?.tracker.reset()
+        }
     }
 
     /// 引擎在 mixer tap 回调中调用（音频线程）。内部转后台队列计算，主线程发布。
@@ -60,7 +71,8 @@ final class AudioAnalysisProvider: AudioAnalysisProviding {
         guard frameCount > 0 else { return }
         guard let source = buffer.floatChannelData?[0] else { return }
 
-        sampleRate = buffer.format.sampleRate
+        let rate = buffer.format.sampleRate
+        let generation = analysisGeneration
 
         var mono = [Float](repeating: 0, count: frameCount)
         for i in 0..<frameCount { mono[i] = source[i] }
@@ -71,13 +83,15 @@ final class AudioAnalysisProvider: AudioAnalysisProviding {
             let magnitudes = self.fftMagnitudes(mono: mono)
             let bands = AnalysisBands.snapshot(
                 magnitudes: magnitudes,
-                sampleRate: self.sampleRate,
+                sampleRate: rate,
                 fftSize: self.fftSize
             )
             let energy = bands.bass + bands.lowMid + bands.mid
             let beat = self.tracker.detect(time: position, energy: Float(energy))
 
             DispatchQueue.main.async {
+                // 旧曲迟到的分析结果：切歌 reset 已递增代次，直接丢弃（不写拍点、不发布）。
+                guard self.analysisGeneration == generation else { return }
                 self.power = power
                 self.bands = bands
                 self.powerSubject.send(power)

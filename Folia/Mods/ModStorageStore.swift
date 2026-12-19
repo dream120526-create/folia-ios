@@ -8,11 +8,13 @@ import Foundation
 public enum ModStorageError: LocalizedError {
     case limitExceeded(Int)
     case encodingFailed
+    case writeFailed
 
     public var errorDescription: String? {
         switch self {
         case .limitExceeded(let bytes): return "模组存储超限：\(bytes) 字节"
         case .encodingFailed: return "存储值编码失败"
+        case .writeFailed: return "模组存储写盘失败"
         }
     }
 }
@@ -57,14 +59,25 @@ final class ModStorageStore {
         candidate[key] = value
         let data = try encode(candidate)
         guard data.count <= maxBytes else { throw ModStorageError.limitExceeded(data.count) }
+        do {
+            try persist(data)
+        } catch {
+            // 写盘失败不更新内存，保证内存与磁盘一致（JS 桥收到 false）。
+            throw ModStorageError.writeFailed
+        }
         values = candidate
-        persist(data)
     }
 
     func delete(_ key: String) {
         lock.lock(); defer { lock.unlock() }
-        values.removeValue(forKey: key)
-        if let data = try? encode(values) { persist(data) }
+        guard let old = values.removeValue(forKey: key) else { return }
+        do {
+            let data = try encode(values)
+            try persist(data)
+        } catch {
+            // 编码/写盘失败回滚内存删除，避免重启后旧值复活、内存与磁盘分叉。
+            values[key] = old
+        }
     }
 
     /// 当前占用字节数（调试/面板展示用）
@@ -81,8 +94,8 @@ final class ModStorageStore {
         values = decoded
     }
 
-    private func persist(_ data: Data) {
-        try? data.write(to: fileURL, options: .atomic)
+    private func persist(_ data: Data) throws {
+        try data.write(to: fileURL, options: .atomic)
     }
 
     private func encode(_ dict: [String: JSONValue]) throws -> Data {

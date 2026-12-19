@@ -83,6 +83,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
 
     private let engine = AVAudioEngine()
     private var equalizer: AudioEqualizer!
+    private var dspA: SignalDsp!
+    private var dspB: SignalDsp!
     private var deckA: Deck!
     private var deckB: Deck!
     private var activeIsA = true
@@ -97,6 +99,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
 
     private var positionTimer: Timer?
     private var crossfadeTimer: Timer?
+    private var transitionInFlight = false
+    private var transitionGeneration = 0
+    private var automixWaitTask: Task<Void, Never>?
     private var sleepTimer: DispatchSourceTimer?
     private var sleepDeadline: Date?
     private var loadTask: Task<Void, Never>?
@@ -139,6 +144,14 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private func applyEqualizer() {
         let settings = AppEnvironment.shared.settings.value(PlaybackSettingsKeys.eqSettings)
         equalizer.apply(settings)
+        // 双 deck 各自独立 SignalDsp：两路 pump 队列并发处理样本时滤波/压缩/wow 状态互不干扰。
+        let sampleRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        dspA.configure(effects: settings.effects, sampleRate: sampleRate, enabled: settings.enabled)
+        dspB.configure(effects: settings.effects, sampleRate: sampleRate, enabled: settings.enabled)
+    }
+
+    private func dsp(for deck: Deck) -> SignalDsp {
+        deck === deckA ? dspA : dspB
     }
 
     /// Bootstrap 装配分析提供者。
@@ -172,6 +185,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private func buildGraph() {
         let sampleRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
         equalizer = AudioEqualizer(sampleRate: sampleRate)
+        dspA = SignalDsp()
+        dspB = SignalDsp()
         deckA = Deck(engine: engine)
         deckB = Deck(engine: engine)
 
@@ -325,8 +340,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     }
 
     private func performReload(song: Song, at position: Double, autoplay: Bool) async {
-        crossfadeTimer?.invalidate()
-        handoffSubject.send(nil)
+        cancelActiveTransition()
+        // 过渡中被打断（seek / 跳播 / 重载）：停掉残留的另一个 deck 及其已排队缓冲，防止串音与旧回调误推进。
+        teardownDeck(inactiveDeck)
         analysis?.reset()
         currentSong = song
         positionSec = position
@@ -424,6 +440,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             pause()
             return
         }
+        // 过渡 in-flight 护栏：已有过渡（装载 / 拍点等待 / 淡入淡出）进行中时忽略新的推进，
+        // 避免快速连点下一首或曲末回调与手动切歌重叠，导致双过渡互踩、deck 归属与增益错乱。
+        guard !transitionInFlight else { return }
         playbackQueue.jump(to: next)
         queueSubject.send(playbackQueue.songs)
         let song = playbackQueue.songs[next]
@@ -434,12 +453,26 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             reload(song: song, at: 0, autoplay: true)
             return
         }
+        transitionInFlight = true
+        transitionGeneration &+= 1
+        let generation = transitionGeneration
         if preference.mode == .crossfade {
             _crossfadeDuration = preference.durationSec
-            await crossfade(to: song)
+            await crossfade(to: song, generation: generation)
         } else {
-            await automix(to: song, preference: preference)
+            await automix(to: song, preference: preference, generation: generation)
         }
+    }
+
+    /// 作废在途过渡：递增代次（迟到的装载 / 拍点等待醒来后自弃）、失效淡入淡出定时器、清交接状态。
+    private func cancelActiveTransition() {
+        transitionGeneration &+= 1
+        transitionInFlight = false
+        crossfadeTimer?.invalidate()
+        crossfadeTimer = nil
+        automixWaitTask?.cancel()
+        automixWaitTask = nil
+        handoffSubject.send(nil)
     }
 
     private func goPrevious() {
@@ -466,6 +499,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         let startFrame = AVAudioFramePosition(position * sampleRate)
         let frameCount = AVAudioFrameCount(max(0, file.length - startFrame))
 
+        let songUID = song.uid
         deck.node.stop()
         deck.node.scheduleSegment(
             file,
@@ -473,8 +507,12 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             frameCount: frameCount,
             at: nil,
             completionCallbackType: .dataPlayedBack
-        ) { [weak self] _ in
-            DispatchQueue.main.async { self?.handleItemEnded() }
+        ) { [weak self, weak deck] _ in
+            DispatchQueue.main.async {
+                // 旧装载/过渡被换下后迟到的结束回调自弃：仅当该 deck 仍是当前主 deck 且歌曲未换才推进。
+                guard let self, let deck, deck === self.activeDeck, deck.currentSong?.uid == songUID else { return }
+                self.handleItemEnded()
+            }
         }
 
         applyRate(to: deck)
@@ -528,14 +566,20 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     /// 后台队列逐缓冲喂给远程节点；耗尽后回调主线程推进队列。
     private func pump(deck: Deck) {
         let pumpQueue = DispatchQueue(label: "folia.deck.pump.\(deck === deckA ? "a" : "b")")
+        let songUID = deck.currentSong?.uid
+        let deckDsp = self.dsp(for: deck)
         pumpQueue.async { [weak self, weak deck] in
             guard let self, let deck else { return }
             while let buffer = try? deck.decoder?.nextBuffer() {
-                self.equalizer.dsp.process(buffer: buffer)
+                deckDsp.process(buffer: buffer)
                 deck.node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
                 deck.scheduledFrames += AVAudioFramePosition(buffer.frameLength)
             }
-            DispatchQueue.main.async { self.handleItemEnded() }
+            DispatchQueue.main.async {
+                // 泵队列耗尽回调：仅当该 deck 仍是当前主 deck 且歌曲未换才推进，避免旧泵误切新歌。
+                guard let deck, deck === self.activeDeck, deck.currentSong?.uid == songUID else { return }
+                self.handleItemEnded()
+            }
         }
     }
 
@@ -625,7 +669,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         case .localFile:
             guard let url = item.localFileURL else { throw SourceError(.invalidResponse, "本地文件 URL 缺失") }
             try loadLocal(on: target, fileURL: url, song: song, at: 0, autoplay: true)
-            return analyze(localFile: target.file)
+            let head = analyze(localFile: target.file)
+            target.headAnalysis = head
+            return head
         case .remoteStream:
             guard let asset = item.remoteAsset else { throw SourceError(.invalidResponse, "远程资产缺失") }
             try await loadRemote(on: target, asset: asset, song: song,
@@ -635,33 +681,45 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         }
     }
 
-    private func crossfade(to song: Song) async {
+    private func crossfade(to song: Song, generation: Int) async {
         let targetDeck = inactiveDeck
         do {
             _ = try await loadIncoming(to: targetDeck, song: song)
         } catch {
             FoliaLog.info("Playback", "crossfade load failed: \(error.localizedDescription)")
-            handoffSubject.send(nil)
             transitionState = .inactive
+            transitionInFlight = false
+            handoffSubject.send(nil)
             reload(song: song, at: 0, autoplay: true)
+            return
+        }
+        guard generation == transitionGeneration else {
+            // 过渡已被 seek / 重新装载打断：丢弃迟到装载的目标 deck。
+            teardownDeck(targetDeck)
             return
         }
         RecentPlayHistory.shared.record(song)
         startCrossfadeMix(active: activeDeck, target: targetDeck, song: song,
-                          duration: max(0.1, _crossfadeDuration), restoreTargetPitch: false)
+                          duration: max(0.1, _crossfadeDuration), restoreTargetPitch: false,
+                          generation: generation)
     }
 
     /// 自动过渡：分析当前曲与新曲，拍点对齐 + 速率匹配；证据不足退回交叉渐入渐出。
-    private func automix(to song: Song, preference: TransitionPreference) async {
+    private func automix(to song: Song, preference: TransitionPreference, generation: Int) async {
         let targetDeck = inactiveDeck
         let incoming: SongTempoAnalysis?
         do {
             incoming = try await loadIncoming(to: targetDeck, song: song)
         } catch {
             FoliaLog.info("Playback", "automix load failed: \(error.localizedDescription)")
-            handoffSubject.send(nil)
             transitionState = .inactive
+            transitionInFlight = false
+            handoffSubject.send(nil)
             reload(song: song, at: 0, autoplay: true)
+            return
+        }
+        guard generation == transitionGeneration else {
+            teardownDeck(targetDeck)
             return
         }
 
@@ -669,6 +727,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         let plan = AutomixPlanner.plan(
             currentBeats: analysis?.recentBeatTimes ?? [],
             currentBpm: analysis?.estimatedBpm,
+            currentChroma: activeDeck.headAnalysis?.chroma,
             positionSec: positionSec,
             remainingSec: remaining,
             incoming: incoming,
@@ -679,7 +738,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             transitionState = .fallback(reason: plan.reason ?? "分析不足，退回渐入渐出")
             RecentPlayHistory.shared.record(song)
             startCrossfadeMix(active: activeDeck, target: targetDeck, song: song,
-                              duration: max(0.1, preference.durationSec), restoreTargetPitch: false)
+                              duration: max(0.1, preference.durationSec), restoreTargetPitch: false,
+                              generation: generation)
             return
         }
 
@@ -687,19 +747,28 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         RecentPlayHistory.shared.record(song)
         // 速率匹配：新曲 deck 速率 = 当前速率 × 倍率（限幅 ±8%）。
         targetDeck.pitch.rate = _rate * plan.tempoFactor
-        // 对齐当前曲下一个拍点再开始重叠。
+        // 对齐当前曲下一个拍点再开始重叠：等待任务可被 seek / 重载取消，醒来后校验代次与目标 deck 未变。
         if plan.nextBeatOffset > 0 {
-            try? await Task.sleep(nanoseconds: UInt64(plan.nextBeatOffset * 1_000_000_000))
+            let wait = Task { try? await Task.sleep(nanoseconds: UInt64(plan.nextBeatOffset * 1_000_000_000)) }
+            automixWaitTask = wait
+            await wait.value
+            automixWaitTask = nil
+        }
+        guard generation == transitionGeneration, !Task.isCancelled else {
+            teardownDeck(targetDeck)
+            return
         }
         startCrossfadeMix(active: activeDeck, target: targetDeck, song: song,
-                          duration: max(0.1, plan.overlapSec), restoreTargetPitch: true)
+                          duration: max(0.1, plan.overlapSec), restoreTargetPitch: true,
+                          generation: generation)
     }
 
-    /// 等功率重叠混合：旧曲余弦淡出、新曲正弦淡入；progress 与交接状态同步。
+    /// 等功率重叠混合：旧曲余弦淡出、新曲正弦淡入；progress 与交接状态同步；增益整体乘用户主音量。
     private func startCrossfadeMix(active: Deck, target: Deck, song: Song,
-                                   duration: Double, restoreTargetPitch: Bool) {
-        active.node.volume = 1
-        target.node.volume = 0
+                                   duration: Double, restoreTargetPitch: Bool, generation: Int) {
+        let master = _volume
+        active.node.volume = master * CrossfadeCurve.outGain(progress: 0)
+        target.node.volume = master * CrossfadeCurve.inGain(progress: 0)
         crossfadeTimer?.invalidate()
         let start = Date()
 
@@ -707,15 +776,25 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
 
         crossfadeTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             guard let self else { return }
+            guard generation == self.transitionGeneration else {
+                self.crossfadeTimer?.invalidate()
+                self.crossfadeTimer = nil
+                return
+            }
             let progress = min(1, Date().timeIntervalSince(start) / duration)
-            target.node.volume = CrossfadeCurve.inGain(progress: Double(progress))
-            active.node.volume = CrossfadeCurve.outGain(progress: Double(progress))
+            let master = self._volume
+            target.node.volume = master * CrossfadeCurve.inGain(progress: Double(progress))
+            active.node.volume = master * CrossfadeCurve.outGain(progress: Double(progress))
             self.publishHandoff(song: song, deck: target, progress: progress)
             if progress >= 1 {
                 self.crossfadeTimer?.invalidate()
+                self.crossfadeTimer = nil
                 self.teardownDeck(active)
                 if restoreTargetPitch { target.pitch.rate = self._rate }
+                // 主音量写回目标 deck：曲线只到 1，用户主音量 <1 时过渡后不能一直满音量。
+                self.applyVolume(to: target)
                 self.activeIsA = (self.deckA === target)
+                self.transitionInFlight = false
                 self.handoffSubject.send(nil)
                 self.publishSnapshot()
             }
@@ -769,7 +848,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private func incomingTime(of deck: Deck) -> Double {
         guard let lastTime = deck.node.lastRenderTime,
               let playerTime = deck.node.playerTime(forNodeTime: lastTime) else { return 0 }
-        return Double(playerTime.sampleTime) / playerTime.sampleRate / Double(max(0.01, _rate))
+        return Double(playerTime.sampleTime) / playerTime.sampleRate / Double(max(0.01, deck.pitch.rate))
     }
 
     // MARK: 网络恢复 / 中断 / 定时

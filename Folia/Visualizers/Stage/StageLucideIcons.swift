@@ -196,31 +196,34 @@ private final class SVGPathParser {
                 let x1 = nextNumber(&i), y1 = nextNumber(&i)
                 let x2 = nextNumber(&i), y2 = nextNumber(&i)
                 let x = nextNumber(&i), y = nextNumber(&i)
+                let c1: CGPoint
+                let c2: CGPoint
                 if command == "c" {
+                    c1 = CGPoint(x: current.x + x1, y: current.y + y1)
+                    c2 = CGPoint(x: current.x + x2, y: current.y + y2)
                     current = CGPoint(x: current.x + x, y: current.y + y)
-                    path.addCurve(to: current,
-                                   control1: CGPoint(x: x1, y: y1),
-                                   control2: CGPoint(x: x2, y: y2))
                 } else {
+                    c1 = CGPoint(x: x1, y: y1)
+                    c2 = CGPoint(x: x2, y: y2)
                     current = CGPoint(x: x, y: y)
-                    path.addCurve(to: current,
-                                   control1: CGPoint(x: x1, y: y1),
-                                   control2: CGPoint(x: x2, y: y2))
                 }
-                prevCubic = CGPoint(x: x2, y: y2)
+                path.addCurve(to: current, control1: c1, control2: c2)
+                prevCubic = c2
                 prevQuad = nil
             case "S", "s":
                 let x2 = nextNumber(&i), y2 = nextNumber(&i)
                 let x = nextNumber(&i), y = nextNumber(&i)
                 let c1 = prevCubic.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
+                let c2: CGPoint
                 if command == "s" {
+                    c2 = CGPoint(x: current.x + x2, y: current.y + y2)
                     current = CGPoint(x: current.x + x, y: current.y + y)
-                    path.addCurve(to: current, control1: c1, control2: CGPoint(x: x2, y: y2))
                 } else {
+                    c2 = CGPoint(x: x2, y: y2)
                     current = CGPoint(x: x, y: y)
-                    path.addCurve(to: current, control1: c1, control2: CGPoint(x: x2, y: y2))
                 }
-                prevCubic = CGPoint(x: x2, y: y2)
+                path.addCurve(to: current, control1: c1, control2: c2)
+                prevCubic = c2
                 prevQuad = nil
             case "Q", "q":
                 let cx = nextNumber(&i), cy = nextNumber(&i)

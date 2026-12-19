@@ -52,7 +52,9 @@ private func started<T>(_ layers: [StageShownLayer<T>]) -> [StageShownLayer<T>] 
 public func nextStageShownLayers<T: Equatable>(
     layers: [StageShownLayer<T>], value: T, animate: Bool, waits: Bool
 ) -> [StageShownLayer<T>] {
-    let top = layers[layers.count - 1]
+    guard let top = layers.last else {
+        return [StageShownLayer(key: 0, value: value, leaving: false, comesIn: false, waits: false)]
+    }
     let below = top.leaving && layers.count > 1 ? Array(layers.dropLast()) : layers
     let current = below[below.count - 1]
 
@@ -92,7 +94,7 @@ public func nextStageShownLayers<T: Equatable>(
 
 /// 上游 startedLayers（:130-133）：等待中的最新层开始。
 public func startedStageLayers<T: Equatable>(_ layers: [StageShownLayer<T>], key: Int) -> [StageShownLayer<T>] {
-    let current = layers[layers.count - 1]
+    guard let current = layers.last else { return layers }
     return current.key == key && current.waits ? started(layers) : layers
 }
 

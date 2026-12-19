@@ -29,34 +29,40 @@ final class SearchViewModel: ObservableObject {
 
     private var page = 1
     private let library: LibraryBridge
+    /// 搜索代次：新搜索发起即递增，旧请求返回时代次不符直接丢弃，避免旧结果覆盖/混入新结果。
+    private var searchGeneration = 0
 
     init(library: LibraryBridge) {
         self.library = library
     }
 
     func search() async {
+        searchGeneration &+= 1
+        let generation = searchGeneration
         page = 1
         songs = []; albums = []; artists = []; playlists = []
-        await runSearch(page: 1)
+        await runSearch(page: 1, generation: generation)
     }
 
     func loadMore() async {
         guard hasMore, !isLoading else { return }
+        let generation = searchGeneration
         page += 1
-        await runSearch(page: page)
+        await runSearch(page: page, generation: generation)
     }
 
-    private func runSearch(page: Int) async {
+    private func runSearch(page: Int, generation: Int) async {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if generation == searchGeneration { isLoading = false } }
 
         var anyError: Error?
         for source in library.enabledSources {
             do {
                 let result = try await source.search(keyword: q, page: page, pageSize: 20)
+                guard generation == searchGeneration, !Task.isCancelled else { return }
                 if page == 1 {
                     songs = Self.dedupSongs(songs + result.songs)
                     albums = Self.dedupAlbums(albums + result.albums)
@@ -70,9 +76,11 @@ final class SearchViewModel: ObservableObject {
                 }
                 hasMore = result.hasMore
             } catch {
+                guard generation == searchGeneration, !Task.isCancelled else { return }
                 anyError = error
             }
         }
+        guard generation == searchGeneration, !Task.isCancelled else { return }
 
         if songs.isEmpty && albums.isEmpty && playlists.isEmpty {
             if let err = anyError {

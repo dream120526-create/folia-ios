@@ -7,6 +7,7 @@ public final class KugouQRLoginSession: QRLoginSession, @unchecked Sendable {
     private let client: KugouClient
     private let key: String
     private var confirmed = false
+    private var cancelled = false
 
     public init(client: KugouClient, key: String, qrPayload: String) {
         self.client = client
@@ -26,7 +27,9 @@ public final class KugouQRLoginSession: QRLoginSession, @unchecked Sendable {
     }
 
     public func poll() async throws -> QRLoginState {
+        if cancelled { return .expired }
         let root = try await client.qrCheck(key: key)
+        if cancelled { return .expired }
         let data = SourceJSON.dict(SourceJSON.dict(root)["data"])
         let status = SourceJSON.int(data["status"]) ?? -1
         switch status {
@@ -49,6 +52,7 @@ public final class KugouQRLoginSession: QRLoginSession, @unchecked Sendable {
     }
 
     public func cancel() {
+        cancelled = true
         confirmed = false
     }
 }

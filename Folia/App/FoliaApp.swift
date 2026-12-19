@@ -105,7 +105,9 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $nav.settingsPresented) {
-            SettingsView()
+            NavigationStack {
+                SettingsView()
+            }
         }
         .fullScreenCover(isPresented: $nav.playerPresented) {
             PlayerView()

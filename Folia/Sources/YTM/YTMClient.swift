@@ -58,13 +58,13 @@ final class YTMClient {
         ]
     }
 
-    func request(endpoint: String, extra: [String: Any]) async throws -> [String: Any] {
+    func request(endpoint: String, extra: [String: Any], cookieOverride: String? = nil) async throws -> [String: Any] {
         var body = Self.contextBody(clientVersion: clientVersion)
         for (k, v) in extra { body[k] = v }
         var headers: [String: String] = [
             "X-YouTube-Client-Version": clientVersion,
         ]
-        if let cookie = YTMSession.load()?.cookie, !cookie.isEmpty {
+        if let cookie = cookieOverride ?? YTMSession.load()?.cookie, !cookie.isEmpty {
             headers["Cookie"] = cookie
         }
         let response: HTTPResponse
@@ -120,7 +120,7 @@ final class YTMClient {
         try await request(endpoint: "player", extra: ["videoId": videoId])
     }
 
-    func accountsList() async throws -> [String: Any] {
-        try await request(endpoint: "account/accounts_list", extra: [:])
+    func accountsList(cookie: String? = nil) async throws -> [String: Any] {
+        try await request(endpoint: "account/accounts_list", extra: [:], cookieOverride: cookie)
     }
 }

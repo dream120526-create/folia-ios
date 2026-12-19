@@ -8,6 +8,8 @@ import AVFoundation
 //   punch 前馈压缩（阈值/比率/attack/release/补偿增益）；space(混响) 由 AudioEffectChain 内 AU 节点承担。
 
 final class SignalDsp {
+    /// 串行化 configure（主线程）与 process（deck 泵队列），避免效果参数跨线程改写正在处理的状态。
+    private let lock = NSLock()
     private var driveAmount: Double = 0
     private var crushAmount: Double = 0
     private var wowAmount: Double = 0
@@ -36,6 +38,7 @@ final class SignalDsp {
     private var wowPhase: Double = 0
 
     func configure(effects: AudioEffectSettings, sampleRate: Double, enabled: Bool) {
+        lock.lock(); defer { lock.unlock() }
         self.enabled = enabled
         self.sampleRate = sampleRate
         driveAmount = effects.value(.drive)
@@ -65,6 +68,7 @@ final class SignalDsp {
     }
 
     func process(buffer: AVAudioPCMBuffer) {
+        lock.lock(); defer { lock.unlock() }
         guard enabled, let channels = buffer.floatChannelData else { return }
         let channelCount = Int(buffer.format.channelCount)
         let frameCount = Int(buffer.frameLength)

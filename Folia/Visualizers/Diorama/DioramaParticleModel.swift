@@ -110,6 +110,7 @@ public final class DioramaParticleModel {
         let hi = min(count - 1, active + dioramaLinesAhead)
         anchorsByLine.removeAll()
         guard tuning.showParticles, tuning.geometryVisibility.enabled else { return }
+        guard count > 0, lo <= hi else { return }
 
         let visibility = tuning.geometryVisibility
         var accepted: [(position: SIMD3<Float>, radius: Double, line: Int)] = []
@@ -180,7 +181,7 @@ public final class DioramaParticleModel {
         let active = input.currentLineIndex
         let lo = max(0, active - dioramaMoteLinesBehind)
         let hi = min(input.lines.count - 1, active + dioramaMoteLinesAhead)
-        guard !frames.isEmpty else { return }
+        guard !frames.isEmpty, lo <= hi else { return }
         for line in lo...hi {
             writeDioramaMoteLine(out: &moteBuffer, frame: frames[line], line: line,
                                  circumference: tuning.backgroundParticleCircumference,
