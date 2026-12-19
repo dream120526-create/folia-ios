@@ -127,7 +127,7 @@ public final class SongCacheStore: ObservableObject {
 
     private func downloadTaskURL(_ request: URLRequest) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
-            let task = URLSession.shared.downloadTask(with: request) { url, _, error in
+            let task = URLSession.shared.downloadTask(with: request) { url, response, error in
                 if let error {
                     continuation.resume(throwing: error)
                     return
