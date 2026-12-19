@@ -50,6 +50,22 @@ final class FoliaWallUITests: XCTestCase {
     /// 轮询元素 frame 是否有效。
     /// 之前用 XCTNSPredicateExpectation("frame.minX < ...") 判定，实测 chrome 已显示（DEBUG 状态 c=1、
     /// 元素树里 player-close frame 为有效非零矩形）时谓词仍一直判 false，改成直接读 frame 轮询。
+    /// 播放页 chrome 可见性（DEBUG 状态文本）：c=1 可见、c=0 已隐藏。
+    private func chromeState(_ app: XCUIApplication) -> String {
+        let dbg = app.staticTexts["player-debug-state"].firstMatch
+        return dbg.exists ? dbg.label : "missing"
+    }
+
+    private func waitForChrome(_ app: XCUIApplication, visible: Bool, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let s = chromeState(app)
+            if visible ? s.contains("c=1") : s.contains("c=0") { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        return false
+    }
+
     private func waitForValidFrame(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
@@ -72,19 +88,26 @@ final class FoliaWallUITests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 8), "播放页应出现关闭按钮")
         var dismissed = false
         for _ in 0..<3 where !dismissed {
-            if !waitForValidFrame(close, timeout: 1) {
-                let dbg = app.staticTexts["player-debug-state"].firstMatch
-                print("DBG before tap: \(dbg.exists ? dbg.label : "missing")")
+            // 以 v6 诊断状态文本为准（opacity 0 时 SwiftUI 的 accessibility frame 会变 inf，
+            // 直接读 frame 判定不可靠）。c=0 → 点舞台唤回，等 c=1。
+            if !waitForChrome(app, visible: true, timeout: 1) {
+                print("DBG before tap: \(chromeState(app))")
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                let valid = waitForValidFrame(close, timeout: 2)
-                print("DBG after tap: valid=\(valid) state=\(dbg.exists ? dbg.label : "missing") exists=\(close.exists) label=\(close.label) frame=\(close.frame)")
-
-                guard valid else { continue }
+                let shown = waitForChrome(app, visible: true, timeout: 3)
+                print("DBG after tap: shown=\(shown) state=\(chromeState(app))")
+                guard shown else { continue }
             }
-            let frame = close.frame
-            app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
-                .tap()
+            // 让 chrome 状态驱动的 updateUIView（窗口级 tap 识别器 isEnabled）先落定。
+            Thread.sleep(forTimeInterval: 0.4)
+            let f = close.frame
+            let point: CGVector
+            if f.midX.isFinite, f.midY.isFinite, f.width > 0, f.height > 0 {
+                point = CGVector(dx: f.midX, dy: f.midY)
+            } else {
+                // 横屏 iPhone 16：safe-area 左 59 + padding 20 + 按钮中心 20；顶 20 + 20。
+                point = CGVector(dx: 99.2, dy: 40.2)
+            }
+            app.coordinate(withNormalizedOffset: .zero).withOffset(point).tap()
             dismissed = XCTWaiter().wait(
                 for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: close)],
                 timeout: 3) == .completed
