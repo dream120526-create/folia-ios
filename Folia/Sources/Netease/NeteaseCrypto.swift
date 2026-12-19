@@ -67,9 +67,9 @@ enum NeteaseCrypto {
         var outLen = 0
         let outCount = out.count
         let updateStatus = data.withUnsafeBytes { bytes -> CCCryptorStatus in
-            guard let inPtr = bytes.baseAddress else { return kCCParamError }
+            guard let inPtr = bytes.baseAddress else { return CCCryptorStatus(kCCParamError) }
             return out.withUnsafeMutableBytes { ob in
-                guard let outPtr = ob.baseAddress else { return kCCParamError }
+                guard let outPtr = ob.baseAddress else { return CCCryptorStatus(kCCParamError) }
                 return CCCryptorUpdate(cryptor, inPtr, data.count, outPtr, outCount, &outLen)
             }
         }
@@ -77,7 +77,7 @@ enum NeteaseCrypto {
 
         var finalLen = 0
         let finalStatus = out.withUnsafeMutableBytes { ob -> CCCryptorStatus in
-            guard let outPtr = ob.baseAddress else { return kCCParamError }
+            guard let outPtr = ob.baseAddress else { return CCCryptorStatus(kCCParamError) }
             return CCCryptorFinal(cryptor, outPtr.advanced(by: outLen), outCount - outLen, &finalLen)
         }
         guard finalStatus == kCCSuccess else { return nil }
@@ -245,7 +245,7 @@ private struct RSAUInt: Equatable {
         var r: [UInt32] = []
         for i in stride(from: hi, through: 0, by: -1) {
             r = RSAUInt.shl1(r)
-            if RSAUInt.bit(self.limbs, i) {
+            if RSAUInt.bit(self.limbs, i) != 0 {
                 if r.isEmpty { r = [1] } else { r[0] |= 1 }
             }
             if !RSAUInt.lt(r, v) {
