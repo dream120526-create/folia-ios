@@ -206,12 +206,10 @@ final class HomeViewModel: ObservableObject {
         case .invalidResponse:
             return detail.isEmpty ? FoliaStrings.exploreFailed : detail
         case .unknown:
-            // 已带明确中文上下文/来源的脚本链路错误（如「Apple Music 网页通道...」）直接展示，
-            // 不再吞成含糊的「服务暂时不可用」；纯英文系统错误仍回落通用文案。
-            if detail.isEmpty { return FoliaStrings.serverUnavailable }
+            // 网页通道/WKWebView 注入脚本异常已带上明确来源，直接展示便于定位；
+            // 底层系统错误（WKErrorDomain、NSError 等原文）仍回落通用文案。
             if detail.contains("未配置") { return detail }
-            let hasCJK = detail.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF }
-            if hasCJK || detail.hasPrefix("Apple Music") { return detail }
+            if detail.contains("网页通道") { return detail }
             return FoliaStrings.serverUnavailable
         case .notConfigured:
             return detail.isEmpty ? FoliaStrings.loginRequired : detail

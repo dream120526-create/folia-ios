@@ -72,14 +72,13 @@ final class AppleMusicCompanionScriptTests: XCTestCase {
         window.__queue = null;
         window.__played = 0;
         window.__seeked = -1;
-        window.MusicKit = {
-          getInstance: () => ({
-            setQueue: async (opts) => { window.__queue = opts; },
-            play: async () => { window.__played += 1; },
-            seekToTime: async (seconds) => { window.__seeked = seconds; },
-            volume: 0.5
-          })
+        const mkStub = {
+          setQueue: async (opts) => { window.__queue = opts; },
+          play: async () => { window.__played += 1; },
+          seekToTime: async (seconds) => { window.__seeked = seconds; },
+          volume: 0.5
         };
+        window.MusicKit = { getInstance: () => mkStub };
         return true;
         """
         _ = try await web.callAsyncJavaScript(setup, arguments: [:], in: nil, contentWorld: .page)

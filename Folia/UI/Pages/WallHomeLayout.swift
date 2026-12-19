@@ -342,11 +342,16 @@ enum WallHomeBuilder {
             isFeature: true
         ))
         let dailySource = daily.isEmpty ? recommended : daily
+        var uniqueFavoriteSongs: [Song] = []
+        var seenFavoriteTileIDs = Set<String>()
+        for song in favoriteSongs where seenFavoriteTileIDs.insert(song.uid).inserted {
+            uniqueFavoriteSongs.append(song)
+        }
         let dailySubtitle: String
         if !dailySource.isEmpty {
             dailySubtitle = "\(dailySource.count) 首 · 每日更新"
-        } else if !favoriteSongs.isEmpty {
-            dailySubtitle = "\(favoriteSongs.count) 首 · 收藏精选"
+        } else if !uniqueFavoriteSongs.isEmpty {
+            dailySubtitle = "\(uniqueFavoriteSongs.count) 首 · 收藏精选"
         } else {
             dailySubtitle = "点按刷新"
         }
@@ -355,7 +360,7 @@ enum WallHomeBuilder {
             kind: .action(.daily),
             title: FoliaStrings.dailyRecommend,
             subtitle: dailySubtitle,
-            coverUrl: dailySource.first?.coverUrl ?? favoriteSongs.first?.coverUrl,
+            coverUrl: dailySource.first?.coverUrl ?? uniqueFavoriteSongs.first?.coverUrl,
             symbol: "sparkles",
             tintHex: nil,
             isFeature: true
