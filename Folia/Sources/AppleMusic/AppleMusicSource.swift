@@ -257,6 +257,7 @@ final class AppleMusicCompanionLoginSession: QRLoginSession {
     private let driver: AppleMusicCompanionDriver
     private var continuation: CheckedContinuation<QRLoginState, Error>?
     private var finished = false
+    private var completing = false
 
     init(driver: AppleMusicCompanionDriver) {
         self.driver = driver
@@ -270,14 +271,22 @@ final class AppleMusicCompanionLoginSession: QRLoginSession {
         }
     }
 
-    /// 可见 WKWebView 完成 Apple ID 登录后调用：读店铺区与账号并落会话。
+    /// 可见 WKWebView 完成 Apple ID 登录后调用：从 companion 页内 MusicKit 读凭据/店铺区/账号并落会话。
+    /// 凭据只进 Keychain，不进日志。
     func complete() async throws {
+        if finished || completing { return }
+        completing = true
+        defer { completing = false }
+
+        let tokens = await driver.readTokens()
+        let account = try await driver.readAccount()
         let store = try await driver.readStorefront()
         driver.updateStorefront(store)
-        let account = try await driver.readAccount()
 
         var session = AppleMusicSession.load() ?? AppleMusicSession(
             developerToken: "", musicUserToken: "", storefront: store, account: nil)
+        if !tokens.developerToken.isEmpty { session.developerToken = tokens.developerToken }
+        if !tokens.musicUserToken.isEmpty { session.musicUserToken = tokens.musicUserToken }
         session.storefront = store
         session.account = account
         session.save()

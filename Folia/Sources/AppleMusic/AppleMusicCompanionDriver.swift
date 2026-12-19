@@ -19,6 +19,7 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
     private let dataStore: WKWebsiteDataStore
     private var webView: WKWebView?
     private var companionLoaded = false
+    private var musicKitReady = false
     private var storefront: String
 
     init(storefront: String) {
@@ -28,26 +29,47 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
 
     // MARK: - 页面加载
 
-    /// 加载 companion 页面；已加载则跳过。店铺区为空时落到站点根。
+    /// 加载 companion 页面并等待页内 MusicKit 实例就绪（getInstance 可用）；已就绪直接返回。
+    /// 之前的实现 load 后立即返回，ensureLoaded 后紧接的 evaluate 全落在还没配置好的页面上（not-ready）。
     func ensureLoaded() async {
-        guard !companionLoaded else { return }
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = dataStore
-        config.mediaTypesRequiringUserActionForPlayback = []
-        let view = WKWebView(frame: .zero, configuration: config)
-        webView = view
+        if companionLoaded && musicKitReady { return }
+        if !companionLoaded {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = dataStore
+            config.mediaTypesRequiringUserActionForPlayback = []
+            let view = WKWebView(frame: .zero, configuration: config)
+            webView = view
+            musicKitReady = false
+            let path = storefront.isEmpty ? "" : "/\(storefront)/"
+            guard let url = URL(string: "https://music.apple.com\(path)") else { return }
+            view.load(URLRequest(url: url))
+            companionLoaded = true
+        }
+        guard !musicKitReady else { return }
+        // 页面加载 + MusicKit JS 配置完成需要数秒；就绪前所有 evaluate 只会拿到 not-ready。
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            if await probeMusicKitReady() {
+                musicKitReady = true
+                return
+            }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+    }
 
-        let path = storefront.isEmpty ? "" : "/\(storefront)/"
-        guard let url = URL(string: "https://music.apple.com\(path)") else { return }
-        view.load(URLRequest(url: url))
-        // 页面 MusicKit 实例需在文档脚本执行后就绪；status/play 内再做 not-ready 兜底。
-        companionLoaded = true
+    /// 页内 MusicKit 实例是否已配置可用。
+    private func probeMusicKitReady() async -> Bool {
+        guard let view = webView else { return false }
+        let js = "try { return !!(window.MusicKit && window.MusicKit.getInstance && window.MusicKit.getInstance()); } catch (e) { return false; }"
+        let value = try? await view.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .page)
+        return (value as? Bool) == true
     }
 
     /// 更新店铺区（账号读到后回填）；下次 ensureLoaded 时按新店铺区加载。
     func updateStorefront(_ storefront: String) {
         self.storefront = storefront
         companionLoaded = false
+        musicKitReady = false
     }
 
     // MARK: - 页内 JS 执行
@@ -175,6 +197,25 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
         // 账号 id 落 SHA-256 前 24 位（与其它音源一致，不把身份标识直接带进队列）。
         let digest = SourceCrypto.sha256Hex("folia-apple-music:\(identity)")
         return UserAccount(id: String(digest.prefix(24)), nickname: nickname, avatarUrl: avatar.isEmpty ? nil : avatar)
+    }
+
+    /// 读登录凭据：页内 MusicKit 实例暴露的 developerToken / musicUserToken。
+    /// 仅回传本机内存用于 Keychain 落盘，不写日志。
+    func readTokens() async -> (developerToken: String, musicUserToken: String) {
+        await ensureLoaded()
+        let body = """
+        const mk = window.MusicKit && window.MusicKit.getInstance && window.MusicKit.getInstance();
+        if (!mk) return { ok: false };
+        return {
+          ok: true,
+          developerToken: typeof mk.developerToken === 'string' ? mk.developerToken : '',
+          musicUserToken: typeof mk.musicUserToken === 'string' ? mk.musicUserToken : ''
+        };
+        """
+        guard let result = try? await evaluate(body), let dict = result as? [String: Any] else {
+            return ("", "")
+        }
+        return (AppleMusicJSON.string(dict["developerToken"]), AppleMusicJSON.string(dict["musicUserToken"]))
     }
 
     /// 读店铺区：mk.api.v3.music('v1/me/storefront') → data.data[0].id。

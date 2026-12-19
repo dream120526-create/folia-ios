@@ -309,6 +309,9 @@ private struct LoginWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        // SwiftUI 全程复用同一个 Coordinator：必须把最新的 session/binding 快照同步进去，
+        // 否则 makeCoordinator 时 qrSession 还是 nil（onAppear 里异步才赋值），didFinish 拿不到会话 → 登录后无反应。
+        context.coordinator.parent = self
         loadIfNeeded(webView)
     }
 
@@ -321,12 +324,16 @@ private struct LoginWebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-        private var parent: LoginWebView?
+        var parent: LoginWebView?
         private var progressObs: NSKeyValueObservation?
+        private var appleMusicProbeTimer: Timer?
+        private var appleMusicCompleting = false
 
         init(parent: LoginWebView) {
             self.parent = parent
         }
+
+        deinit { appleMusicProbeTimer?.invalidate() }
 
         func attach(_ webView: WKWebView) {
             progressObs = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] webView, _ in
@@ -352,14 +359,48 @@ private struct LoginWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard let parent, let url = webView.url else { return }
+            guard let parent else { return }
             switch parent.sourceID {
             case "appleMusic":
-                if !url.path.contains("/login") { completeCompanion() }
+                // 不再用 URL 路径猜登录态：music.apple.com 登录前后都会跳转到非 /login 路径。
+                // 改为探测页内 MusicKit 实例的 isAuthorized，未授权则定时重试（登录可能在页内完成，不一定有新 didFinish）。
+                startAppleMusicProbe(webView)
             case "ytm":
-                if url.host?.hasSuffix("youtube.com") == true { completeYTM() }
+                if webView.url?.host?.hasSuffix("youtube.com") == true { completeYTM() }
             default: break
             }
+        }
+
+        // MARK: Apple Music 登录态探测
+
+        private func startAppleMusicProbe(_ webView: WKWebView) {
+            guard appleMusicProbeTimer == nil else { return }
+            appleMusicProbeTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self, weak webView] _ in
+                guard let self, let webView else { return }
+                self.probeAppleMusicAuthorized(webView)
+            }
+            probeAppleMusicAuthorized(webView)
+        }
+
+        private func probeAppleMusicAuthorized(_ webView: WKWebView) {
+            let js = """
+            try {
+              const mk = window.MusicKit && window.MusicKit.getInstance && window.MusicKit.getInstance();
+              return !!(mk && mk.isAuthorized === true);
+            } catch (e) {
+              return false;
+            }
+            """
+            Task { @MainActor [weak self] in
+                let result = try? await webView.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .page)
+                guard (result as? Bool) == true, let self else { return }
+                self.completeCompanion()
+            }
+        }
+
+        private func stopAppleMusicProbe() {
+            appleMusicProbeTimer?.invalidate()
+            appleMusicProbeTimer = nil
         }
 
         // MARK: Spotify 回跳拦截
@@ -389,12 +430,19 @@ private struct LoginWebView: UIViewRepresentable {
         // MARK: Apple Music companion 落地
 
         private func completeCompanion() {
-            Task {
+            guard !appleMusicCompleting else { return }
+            appleMusicCompleting = true
+            stopAppleMusicProbe()
+            Task { @MainActor in
                 do {
-                    guard let session = parent?.session as? AppleMusicCompanionLoginSession else { return }
+                    guard let session = parent?.session as? AppleMusicCompanionLoginSession else {
+                        appleMusicCompleting = false
+                        return
+                    }
                     try await session.complete()
                     parent?.onComplete()
                 } catch {
+                    appleMusicCompleting = false
                     parent?.error = HomeViewModel.message(for: error)
                 }
             }
