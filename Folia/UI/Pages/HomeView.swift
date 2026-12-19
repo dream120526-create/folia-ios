@@ -7,6 +7,7 @@ import Combine
 final class HomeViewModel: ObservableObject {
     @Published var daily: [Song] = []
     @Published var recommended: [Song] = []
+    @Published var favoriteSongs: [Song] = []
     @Published var playlists: [PlaylistSummary] = []
     @Published var isLoading = false
     @Published var errorMessage: String?
@@ -48,8 +49,12 @@ final class HomeViewModel: ObservableObject {
         async let playlistResults = SourceAggregation.collect(sources: libSources) {
             try await $0.userPlaylists()
         }
+        async let favoriteResults = SourceAggregation.collect(sources: libSources) {
+            try await $0.favoriteSongs()
+        }
         let recOutcomes = await recommendationResults
         let playlistOutcomes = await playlistResults
+        let favoriteOutcomes = await favoriteResults
 
         var errors: [Error] = []
         var dailyCandidate: [Song] = []
@@ -79,11 +84,25 @@ final class HomeViewModel: ObservableObject {
             }
         }
 
+        var mergedFavorites: [Song] = []
+        var seenFavoriteIDs = Set<String>()
+        for outcome in favoriteOutcomes {
+            switch outcome {
+            case .success(let songs):
+                for song in songs where seenFavoriteIDs.insert(song.uid).inserted {
+                    mergedFavorites.append(song)
+                }
+            case .failure(let error):
+                errors.append(error)
+            }
+        }
+
         daily = dailyCandidate
         recommended = Array(recommendedUnique.prefix(20))
+        favoriteSongs = Array(mergedFavorites.prefix(80))
         playlists = mergedPlaylists
 
-        if daily.isEmpty && recommended.isEmpty && playlists.isEmpty {
+        if daily.isEmpty && recommended.isEmpty && favoriteSongs.isEmpty && playlists.isEmpty {
             let hasReadySource = library.enabledSources.contains { $0.availability == .ready }
             if !hasReadySource {
                 // 没登录任何账号不是网络错误；过去这里静默或显示「网络弱」。
@@ -187,10 +206,13 @@ final class HomeViewModel: ObservableObject {
         case .invalidResponse:
             return detail.isEmpty ? FoliaStrings.exploreFailed : detail
         case .unknown:
-            if lower.contains("网页通道") || lower.contains("musickit") || lower.contains("脚本") {
-                return FoliaStrings.serverUnavailable
-            }
-            return detail.contains("未配置") && !detail.isEmpty ? detail : FoliaStrings.serverUnavailable
+            // 已带明确中文上下文/来源的脚本链路错误（如「Apple Music 网页通道...」）直接展示，
+            // 不再吞成含糊的「服务暂时不可用」；纯英文系统错误仍回落通用文案。
+            if detail.isEmpty { return FoliaStrings.serverUnavailable }
+            if detail.contains("未配置") { return detail }
+            let hasCJK = detail.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF }
+            if hasCJK || detail.hasPrefix("Apple Music") { return detail }
+            return FoliaStrings.serverUnavailable
         case .notConfigured:
             return detail.isEmpty ? FoliaStrings.loginRequired : detail
         case .notAvailable, .regionBlocked, .copyrightBlocked, .vipRequired:
@@ -216,6 +238,7 @@ public struct HomeView: View {
         WallHomeBuilder.build(
             daily: viewModel.daily,
             recommended: viewModel.recommended,
+            favoriteSongs: viewModel.favoriteSongs,
             playlists: viewModel.playlists,
             localSongs: Array(library.localSongs.prefix(12)),
             queue: Array(playback.queue.suffix(8))
@@ -228,7 +251,9 @@ public struct HomeView: View {
             isLoading: viewModel.isLoading,
             errorMessage: viewModel.errorMessage,
             onRetry: { Task { await viewModel.load() } },
-            onTileTap: { handleTap($0, feed: feed) }
+            onOpenSettings: { nav.presentSettings() },
+            onOpenSearch: { nav.select(.search) },
+            onActivate: { handleTap($0, feed: feed) }
         )
         .onAppear {
             Task { await viewModel.load() }
@@ -245,8 +270,6 @@ public struct HomeView: View {
 
     private func handleTap(_ tile: WallTile, feed: WallHomeFeed) {
         switch tile.kind {
-        case .playlist(let playlist):
-            nav.push(.playlist(playlist))
         case .song(let song):
             if let index = feed.playableSongs.firstIndex(where: { $0.uid == song.uid }) {
                 playback.play(songs: feed.playableSongs, startAt: index)
@@ -254,6 +277,8 @@ public struct HomeView: View {
                 playback.play(song: song)
             }
             nav.openPlayer()
+        case .playlist(let playlist):
+            nav.push(.playlist(playlist))
         case .action(let action):
             switch action {
             case .favorites:

@@ -90,17 +90,21 @@ struct RootView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        nav.togglePalette()
-                    } label: {
-                        Image(systemName: "command")
+                    if nav.activeTab != .home {
+                        Button {
+                            nav.togglePalette()
+                        } label: {
+                            Image(systemName: "command")
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        nav.presentSettings()
-                    } label: {
-                        Image(systemName: "gearshape")
+                    if nav.activeTab != .home {
+                        Button {
+                            nav.presentSettings()
+                        } label: {
+                            Image(systemName: "gearshape")
+                        }
                     }
                 }
             }
@@ -129,17 +133,22 @@ struct RootView: View {
 
     @ViewBuilder
     private func destination(for route: DetailRoute) -> some View {
-        switch route {
-        case .playlist(let summary):
-            PlaylistDetailView(summary: summary)
-        case .album(let album):
-            AlbumDetailView(album: album)
-        case .artist(let artist):
-            ArtistDetailView(artist: artist)
-        case .favorites:
-            FavoritesView(library: library)
-        case .recent:
-            RecentView()
+        Group {
+            switch route {
+            case .playlist(let summary):
+                PlaylistDetailView(summary: summary)
+            case .album(let album):
+                AlbumDetailView(album: album)
+            case .artist(let artist):
+                ArtistDetailView(artist: artist)
+            case .favorites:
+                FavoritesView(library: library)
+            case .recent:
+                RecentView()
+            }
         }
+        // 首页海报墙是沉浸式全屏（隐藏导航栏/标签栏）；从墙面 push 出的详情恢复系统导航。
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.visible, for: .tabBar)
     }
 }

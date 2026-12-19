@@ -48,7 +48,9 @@ final class NetworkErrorClassificationTests: XCTestCase {
         XCTAssertFalse(mappedWeb.isConnectivityFailure)
         XCTAssertNotEqual(mappedWeb.code, .network)
         XCTAssertNotEqual(HomeViewModel.message(for: mappedWeb), FoliaStrings.weakNetwork)
-        XCTAssertEqual(HomeViewModel.message(for: mappedWeb), FoliaStrings.serverUnavailable)
+        // 已带来源的中文脚本错误直接展示原因，不再被吞成笼统的「服务暂时不可用」。
+        XCTAssertEqual(HomeViewModel.message(for: mappedWeb), mappedWeb.message)
+        XCTAssertTrue(HomeViewModel.message(for: mappedWeb).contains("网页通道"))
 
         // 未列入连通性的 URLError（如 badServerResponse）也不能当弱网
         let badServer = SourceError.transport(URLError(.badServerResponse), message: "bad response")
@@ -177,6 +179,9 @@ final class NetworkErrorClassificationTests: XCTestCase {
         XCTAssertEqual(HomeViewModel.message(for: notAvailable), "版权限制")
 
         XCTAssertEqual(HomeViewModel.message(for: SourceError(.unknown, "Apple Music 网页通道请求失败: boom")),
+                       "Apple Music 网页通道请求失败: boom")
+        // 纯英文底层系统错误仍回落通用服务不可用，避免把 WKErrorDomain 原文直接丢给用户。
+        XCTAssertEqual(HomeViewModel.message(for: SourceError(.unknown, "The operation couldn't be completed.")),
                        FoliaStrings.serverUnavailable)
         XCTAssertEqual(HomeViewModel.message(for: SourceError(.unknown, "请求已取消。")),
                        FoliaStrings.requestCancelled)

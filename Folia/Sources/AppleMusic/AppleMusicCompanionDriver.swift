@@ -22,6 +22,75 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
     private var musicKitReady = false
     private var storefront: String
 
+    // MARK: - 注入脚本（WKWebView callAsyncJavaScript 语义）
+    // callAsyncJavaScript 把 arguments 的键作为「具名顶层变量」注入函数作用域（path/options/...），
+    // 并不存在 arguments.path 这种属性访问。过去所有脚本都写成了 arguments.xxx，运行时取到
+    // undefined → 抛 TypeError（WKError）→ 被误报成「服务暂时不可用」。脚本独立成 static 便于单测直接验证。
+
+    static let playJavaScript = """
+    const mk = window.MusicKit && window.MusicKit.getInstance();
+    if (!mk) return { ok: false, error: 'not-ready' };
+    await mk.setQueue({ song: catalogId, startPlaying: false, startTime: startSec });
+    await mk.play();
+    return { ok: true };
+    """
+
+    static let seekJavaScript = """
+    const mk = window.MusicKit && window.MusicKit.getInstance();
+    if (mk && typeof mk.seekToTime === 'function') await mk.seekToTime(seconds);
+    return { ok: true };
+    """
+
+    static let setVolumeJavaScript = """
+    const mk = window.MusicKit && window.MusicKit.getInstance();
+    if (mk && typeof mk.volume === 'number') mk.volume = volume;
+    return { ok: true };
+    """
+
+    static let webRequestJavaScript = """
+    const mk = window.MusicKit && window.MusicKit.getInstance && window.MusicKit.getInstance();
+    if (!mk) return { ok: false, error: 'not-ready', status: 0 };
+    const modern = mk.api && mk.api.v3;
+    const legacy = mk.api;
+    const call = (modern && typeof modern.music === 'function') ? modern.music.bind(modern)
+      : (legacy && typeof legacy.music === 'function')
+        ? (p, q, opts) => opts ? legacy.music(p, q, opts.fetchOptions) : legacy.music(p, q)
+        : null;
+    if (!call) return { ok: false, error: 'api-unavailable', status: 0 };
+    if (typeof path !== 'string' || !path) return { ok: false, error: 'bad-path', status: 0 };
+    const tryPaths = [path];
+    const alt = path.startsWith('/') ? path.slice(1) : '/' + path;
+    tryPaths.push(alt);
+    const methodName = (typeof method === 'string' && method) ? method : 'GET';
+    const mutating = methodName !== 'GET';
+    const extra = {};
+    if (mutating) {
+      const fetchOptions = { method: methodName };
+      if (bodyText && bodyText.length) {
+        fetchOptions.body = bodyText;
+        fetchOptions.headers = { 'Content-Type': 'application/json' };
+      }
+      extra.fetchOptions = fetchOptions;
+    }
+    let lastError = '';
+    for (const pth of tryPaths) {
+      try {
+        const result = mutating
+          ? await call(pth, options || {}, extra)
+          : await call(pth, options || {});
+        const status = Number(result && result.status) || 0;
+        const data = (result && result.data) || {};
+        return { ok: true, status: status || 200, data: JSON.parse(JSON.stringify(data)) };
+      } catch (e) {
+        lastError = String((e && e.message) || e);
+        const status = Number((e && (e.status || e.statusCode || (e.response && e.response.status))) || 0);
+        if (status === 401 || status === 403) return { ok: false, error: lastError, status: status };
+        if (mutating) return { ok: false, error: lastError, status: status };
+      }
+    }
+    return { ok: false, error: lastError || 'request-failed', status: 0 };
+    """
+
     init(storefront: String) {
         self.storefront = storefront
         self.dataStore = .default()
@@ -86,14 +155,7 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
 
     func play(song: Song, startSec: Double) async throws {
         await ensureLoaded()
-        let body = """
-        const mk = window.MusicKit && window.MusicKit.getInstance();
-        if (!mk) return { ok: false, error: 'not-ready' };
-        await mk.setQueue({ song: arguments.catalogId, startPlaying: false, startTime: arguments.startSec });
-        await mk.play();
-        return { ok: true };
-        """
-        let result = try await evaluate(body, arguments: ["catalogId": song.id, "startSec": startSec])
+        let result = try await evaluate(Self.playJavaScript, arguments: ["catalogId": song.id, "startSec": startSec])
         let dict = result as? [String: Any]
         if dict?["ok"] as? Bool != true {
             let reason = dict?["error"] as? String ?? "playback-failed"
@@ -113,16 +175,12 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
 
     func seek(to seconds: Double) async {
         await ensureLoaded()
-        _ = try? await evaluate(
-            "const mk = window.MusicKit && window.MusicKit.getInstance(); if (mk && typeof mk.seekToTime === 'function') await mk.seekToTime(arguments.seconds); return { ok: true };",
-            arguments: ["seconds": seconds])
+        _ = try? await evaluate(Self.seekJavaScript, arguments: ["seconds": seconds])
     }
 
     func setVolume(_ volume: Float) async {
         await ensureLoaded()
-        _ = try? await evaluate(
-            "const mk = window.MusicKit && window.MusicKit.getInstance(); if (mk && typeof mk.volume === 'number') mk.volume = arguments.volume; return { ok: true };",
-            arguments: ["volume": Double(volume)])
+        _ = try? await evaluate(Self.setVolumeJavaScript, arguments: ["volume": Double(volume)])
     }
 
     func status() async -> ExternalPlaybackStatus? {
@@ -191,51 +249,9 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
            let text = String(data: encoded, encoding: .utf8) {
             bodyString = text
         }
-        let jsBody = """
-        const mk = window.MusicKit && window.MusicKit.getInstance && window.MusicKit.getInstance();
-        if (!mk) return { ok: false, error: 'not-ready', status: 0 };
-        const modern = mk.api && mk.api.v3;
-        const legacy = mk.api;
-        const call = (modern && typeof modern.music === 'function') ? modern.music.bind(modern)
-          : (legacy && typeof legacy.music === 'function')
-            ? (path, options, opts) => opts ? legacy.music(path, options, opts.fetchOptions) : legacy.music(path, options)
-            : null;
-        if (!call) return { ok: false, error: 'api-unavailable', status: 0 };
-        const tryPaths = [arguments.path];
-        const alt = arguments.path.startsWith('/') ? arguments.path.slice(1) : '/' + arguments.path;
-        tryPaths.push(alt);
-        const mutating = !!(arguments.method && arguments.method !== 'GET');
-        const extra = {};
-        if (mutating) {
-          const fetchOptions = { method: arguments.method };
-          if (arguments.bodyText && arguments.bodyText.length) {
-            fetchOptions.body = arguments.bodyText;
-            fetchOptions.headers = { 'Content-Type': 'application/json' };
-          }
-          extra.fetchOptions = fetchOptions;
-        }
-        let lastError = '';
-        for (const pth of tryPaths) {
-          try {
-            const result = mutating
-              ? await call(pth, arguments.options || {}, extra)
-              : await call(pth, arguments.options || {});
-            const status = Number(result && result.status) || 0;
-            const data = (result && result.data) || {};
-            return { ok: true, status: status || 200, data: JSON.parse(JSON.stringify(data)) };
-          } catch (e) {
-            lastError = String((e && e.message) || e);
-            const status = Number((e && (e.status || e.statusCode || (e.response && e.response.status))) || 0);
-            if (status === 401 || status === 403) return { ok: false, error: lastError, status: status };
-            // 写请求不重试第二条路径（可能已到达服务端），只对读请求尝试斜杠变体。
-            if (mutating) return { ok: false, error: lastError, status: status };
-          }
-        }
-        return { ok: false, error: lastError || 'request-failed', status: 0 };
-        """
         let result: Any?
         do {
-            result = try await evaluate(jsBody, arguments: [
+            result = try await evaluate(Self.webRequestJavaScript, arguments: [
                 "path": normalized, "options": query, "method": method, "bodyText": bodyString,
             ])
         } catch {

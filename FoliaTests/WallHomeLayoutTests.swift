@@ -142,30 +142,98 @@ final class WallHomeLayoutTests: XCTestCase {
 
     // MARK: 卡片分配
 
-    func testAssignPlacesHeroTilesInLargestSlotsAndFillsRemainingWithEmpty() {
-        let width = 800.0
-        let placements = WallHomeLayout.placements(blockCount: 1, width: width)
-        let tiles = (0..<3).map { index in
-            WallTile(id: "tile:\(index)", kind: .action(.search), title: "标题 \(index)", subtitle: nil)
+    func testMobilePitchKeepsDesktopScaleInsteadOfSqueezing12Columns() {
+        // 横屏 iPhone（安全区约 734×372）：一屏约 5.8 列 × 5.2 行，格子 ≈ 71pt，块宽 12 列 > 屏幕宽。
+        let landscape = WallHomeLayout.mobilePitch(viewportWidth: 734, viewportHeight: 372)
+        XCTAssertEqual(landscape, 372.0 / 5.2, accuracy: 0.01)
+        XCTAssertGreaterThan(landscape, 60)
+        let blockWidth = 12.0 * landscape
+        XCTAssertGreaterThan(blockWidth, 734, "12 列块必须比屏幕宽，靠二维拖动浏览，不能把 12 列压进一屏")
+        // 竖屏 / 极小窗口也不允许格子塌到 30pt 缩略图。
+        XCTAssertGreaterThanOrEqual(WallHomeLayout.mobilePitch(viewportWidth: 393, viewportHeight: 700), 58)
+        XCTAssertGreaterThanOrEqual(WallHomeLayout.mobilePitch(viewportWidth: 320, viewportHeight: 240), 58)
+    }
+
+    func testGridPlacementsTile2x2BlocksWithoutHolesOrOverlap() {
+        let pitch = 72.0
+        let placements = WallHomeLayout.gridPlacements(blocksWide: 2, blocksHigh: 2, pitch: pitch)
+        XCTAssertEqual(placements.count, 48)
+        XCTAssertEqual(Set(placements.map(\.block)), Set([0, 1, 2, 3]))
+        for block in 0..<4 {
+            XCTAssertEqual(placements.filter { $0.block == block }.count, 12)
         }
-        let assigned = WallHomeLayout.assign(tiles: tiles, to: placements)
-        XCTAssertEqual(assigned.count, 12)
-        XCTAssertEqual(assigned.compactMap(\.tile).count, 3)
-        XCTAssertEqual(assigned.filter { $0.tile == nil }.count, 9)
+        let size = WallHomeLayout.gridSize(blocksWide: 2, blocksHigh: 2, pitch: pitch)
+        XCTAssertEqual(size.width, 24.0 * pitch, accuracy: 0.001)
+        XCTAssertEqual(size.height, 16.0 * pitch, accuracy: 0.001)
 
-        // 第一张主卡必须落在最大面积槽位
-        let slots = WallHomeLayout.slots(column: 0, row: 0)
-        let maxArea = slots.map(\.area).max() ?? 0
-        let hero = assigned.first { $0.tile?.id == "tile:0" }
-        XCTAssertNotNil(hero)
-        XCTAssertEqual(slots[hero?.placement.slotIndex ?? -1].area, maxArea)
+        let gap = pitch * WallHomeLayout.gapRatio
+        for p in placements {
+            XCTAssertGreaterThan(p.width, 0)
+            XCTAssertGreaterThan(p.height, 0)
+            XCTAssertGreaterThanOrEqual(p.x, 0)
+            XCTAssertGreaterThanOrEqual(p.y, 0)
+            XCTAssertLessThanOrEqual(p.x + p.width, size.width + 0.001)
+            XCTAssertLessThanOrEqual(p.y + p.height, size.height + 0.001)
+        }
+        // 同一块内任意两槽不重叠。
+        for block in 0..<4 {
+            let items = placements.filter { $0.block == block }
+            for i in 0..<items.count {
+                for j in (i + 1)..<items.count {
+                    let a = items[i], b = items[j]
+                    let overlapX = min(a.x + a.width, b.x + b.width) - max(a.x, b.x)
+                    let overlapY = min(a.y + a.height, b.y + b.height) - max(a.y, b.y)
+                    XCTAssertFalse(overlapX > 0.001 && overlapY > 0.001, "块 \(block) 槽位重叠")
+                }
+            }
+        }
+        // 相邻块之间只有 gap，不缺列/缺行。
+        let rightEdgeOfFirstBlockColumn = placements.filter { $0.block == 0 || $0.block == 2 }.map { $0.x + $0.width }.max() ?? 0
+        XCTAssertEqual(rightEdgeOfFirstBlockColumn, 12.0 * pitch - gap, accuracy: 0.001)
+        let leftEdgeOfSecondBlockColumn = placements.filter { $0.block == 1 || $0.block == 3 }.map(\.x).min() ?? 0
+        XCTAssertEqual(leftEdgeOfSecondBlockColumn, 12.0 * pitch, accuracy: 0.001)
+    }
 
-        // 分配不重复、不丢卡
-        XCTAssertEqual(Set(assigned.compactMap { $0.tile?.id }), Set(tiles.map(\.id)))
-        // 每张卡的几何信息来自原 placement
+    // MARK: 卡片分配（全槽位铺满，无空画框）
+
+    func testAssignGridFillsEverySlotAndPlacesFeaturesInHeroSlots() {
+        let pitch = 72.0
+        let placements = WallHomeLayout.gridPlacements(blocksWide: 2, blocksHigh: 2, pitch: pitch)
+        let feed = WallHomeBuilder.build(daily: [], recommended: [], playlists: [], localSongs: [], queue: [])
+        let assigned = WallHomeLayout.assignGrid(tiles: feed.tiles, to: placements)
+        XCTAssertEqual(assigned.count, placements.count)
+        XCTAssertEqual(assigned.compactMap(\.tile).count, placements.count, "墙面不允许出现空画框")
+        // 每块最大槽位放一个功能主卡，且 4 个块拿到 4 张不同主卡。
+        for block in 0..<4 {
+            let entries = assigned.filter { $0.placement.block == block }
+            let hero = entries.max {
+                ($0.placement.width * $0.placement.height) < ($1.placement.width * $1.placement.height)
+            }
+            XCTAssertEqual(hero?.tile?.isFeature, true, "块 \(block) 最大槽位应放功能主卡")
+        }
+        let heroIds = Set((0..<4).compactMap { block in
+            assigned.filter { $0.placement.block == block }.max {
+                ($0.placement.width * $0.placement.height) < ($1.placement.width * $1.placement.height)
+            }?.tile?.id
+        })
+        XCTAssertEqual(heroIds.count, 4)
+        // 第 5 张功能卡（搜索）也必须在墙面上出现。
+        XCTAssertTrue(assigned.contains { $0.tile?.id == "action:search" })
+        // 每张分配记录的几何信息来自原 placement。
         for entry in assigned {
             XCTAssertTrue(placements.contains(entry.placement))
         }
+    }
+
+    func testAssignGridCyclesSparseTilesWithoutEmptySlots() {
+        let placements = WallHomeLayout.gridPlacements(blocksWide: 2, blocksHigh: 2, pitch: 72)
+        let tiles = (0..<3).map { index in
+            WallTile(id: "tile:\(index)", kind: .action(.search), title: "标题 \(index)", subtitle: nil)
+        }
+        let assigned = WallHomeLayout.assignGrid(tiles: tiles, to: placements)
+        XCTAssertEqual(assigned.count, 48)
+        XCTAssertTrue(assigned.allSatisfy { $0.tile != nil })
+        XCTAssertEqual(Set(assigned.compactMap { $0.tile?.id }), Set(tiles.map(\.id)))
     }
 
     // MARK: 首页内容编排
@@ -235,8 +303,42 @@ final class WallHomeLayoutTests: XCTestCase {
         XCTAssertTrue(ids.contains("action:local"))
         XCTAssertTrue(ids.contains("action:playlists"))
         XCTAssertTrue(ids.contains("action:search"))
+        // 5 张功能主卡常驻，墙面渲染时循环铺满所有槽位（不再出现空画框）。
+        XCTAssertEqual(feed.tiles.count, 5)
         XCTAssertEqual(feed.tiles[1].subtitle, "点按刷新")
+        XCTAssertTrue(feed.tiles.allSatisfy { $0.isFeature })
         XCTAssertTrue(feed.playableSongs.isEmpty)
+    }
+
+    func testBuilderAddsFavoriteSongsToWallAndPlayableQueue() {
+        let f1 = makeSong(source: "apple-music", id: "f1", title: "收藏一", cover: "https://example.com/f1.jpg")
+        let f2 = makeSong(source: "apple-music", id: "f2", title: "收藏二", cover: "https://example.com/f2.jpg")
+        let feed = WallHomeBuilder.build(
+            daily: [], recommended: [], favoriteSongs: [f1, f2, f1],
+            playlists: [], localSongs: [], queue: []
+        )
+        XCTAssertTrue(feed.playableSongs.map(\.uid).contains("apple-music:f1"))
+        XCTAssertTrue(feed.playableSongs.map(\.uid).contains("apple-music:f2"))
+        XCTAssertEqual(feed.tiles.filter { $0.id == "song:apple-music:f1" }.count, 1)
+        XCTAssertEqual(feed.tiles.first { $0.id == "song:apple-music:f2" }?.coverUrl, "https://example.com/f2.jpg")
+        // 没有日推时，每日推荐卡用收藏第一首封面兜底，不再是空白渐变。
+        XCTAssertEqual(feed.tiles[1].coverUrl, "https://example.com/f1.jpg")
+        XCTAssertTrue(feed.tiles[1].subtitle?.contains("2 首") == true)
+        XCTAssertTrue(feed.tiles[1].subtitle?.contains("收藏精选") == true)
+    }
+
+    func testBuilderPrioritizesTilesWithRealCovers() {
+        let noCover = makeSong(source: "qq", id: "n1", title: "无封面")
+        let withCover = makeSong(source: "qq", id: "c1", title: "有封面", cover: "https://example.com/c1.jpg")
+        let feed = WallHomeBuilder.build(
+            daily: [noCover], recommended: [withCover], playlists: [], localSongs: [], queue: []
+        )
+        let ids = feed.tiles.map(\.id)
+        let coverIndex = ids.firstIndex(of: "song:qq:c1") ?? Int.max
+        let plainIndex = ids.firstIndex(of: "song:qq:n1") ?? Int.min
+        XCTAssertLessThan(coverIndex, plainIndex, "有真实封面的卡片应优先上墙")
+        // 播放队列仍保持日推 → 推荐的原始顺序。
+        XCTAssertEqual(feed.playableSongs.map(\.uid), ["qq:n1", "qq:c1"])
     }
 
     func testBuilderRespectsMaxTilesCap() {

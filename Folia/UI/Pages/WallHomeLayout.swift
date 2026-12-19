@@ -205,39 +205,96 @@ enum WallHomeLayout {
         return result
     }
 
-    /// 分配内容：块内按面积从大到小落位（同面积保持模板顺序），
-    /// 这样「喜欢 / 每日推荐」等主卡会获得大画框，小画框留给普通专辑封面。
-    static func assign(tiles: [WallTile], to placements: [WallSlotPlacement]) -> [WallAssignedTile] {
-        let byBlock = Dictionary(grouping: placements, by: \.block)
+    // MARK: - 手机 Bravais 画布（保持桌面级格子大小 → 12 列块比屏幕宽，二维拖动画布）
+
+    static let moveColumnsVisible: Double = 5.8
+    static let moveRowsVisible: Double = 5.2
+
+    /// 手机横向（本 App 锁定横屏）下保持封面可读的格子尺寸：
+    /// 一屏约 5.8 列 × 5.2 行；12×8 的 Bravais 块自然比屏幕更宽更高，靠二维拖动浏览，
+    /// 而不是把 12 列硬压进 393pt 宽导致每格只剩 30pt 的缩略图。
+    static func mobilePitch(viewportWidth: Double, viewportHeight: Double) -> Double {
+        let w = max(viewportWidth, 1)
+        let h = max(viewportHeight, 1)
+        let raw = min(w / moveColumnsVisible, h / moveRowsVisible)
+        return max(58, min(96, raw))
+    }
+
+    static func gridSize(blocksWide: Int, blocksHigh: Int, pitch: Double) -> (width: Double, height: Double) {
+        (
+            Double(max(1, blocksWide) * blockColumns) * pitch,
+            Double(max(1, blocksHigh) * blockRows) * pitch
+        )
+    }
+
+    /// 生成 blocksWide × blocksHigh 个 Bravais 块拼成的无限感墙面的绝对坐标。
+    /// 每块按上游 (块列, 块行) 的模板/镜像定向铺满 12×8，块与块之间无缝衔接。
+    static func gridPlacements(blocksWide: Int = 2, blocksHigh: Int = 2, pitch: Double) -> [WallSlotPlacement] {
+        let wide = max(1, blocksWide)
+        let high = max(1, blocksHigh)
+        let p = max(pitch, 1)
+        let gap = p * gapRatio
+        var result: [WallSlotPlacement] = []
+        result.reserveCapacity(wide * high * slotsPerBlock)
+        for br in 0..<high {
+            for bc in 0..<wide {
+                let block = br * wide + bc
+                let blockSlots = slots(column: bc, row: br)
+                for (index, slot) in blockSlots.enumerated() {
+                    result.append(WallSlotPlacement(
+                        block: block,
+                        slotIndex: index,
+                        x: Double(bc * blockColumns + slot.col) * p,
+                        y: Double(br * blockRows + slot.row) * p,
+                        width: Double(slot.cols) * p - gap,
+                        height: Double(slot.rows) * p - gap
+                    ))
+                }
+            }
+        }
+        return result
+    }
+
+    /// 全槽位铺满（无空画框）：每块最大槽位放功能主卡，其它槽位按顺序循环铺歌单/歌曲封面；
+    /// 素材多于槽位时优先展示排在前面的条目，少于槽位时循环复用让墙始终完整。
+    static func assignGrid(tiles: [WallTile], to placements: [WallSlotPlacement]) -> [WallAssignedTile] {
+        guard !tiles.isEmpty, !placements.isEmpty else { return [] }
+        let grouped = Dictionary(grouping: placements, by: \.block)
+        let blockKeys = grouped.keys.sorted()
+        let features = tiles.filter(\.isFeature)
+        let normals = tiles.filter { !$0.isFeature }
+        let heroCount = min(blockKeys.count, features.count)
+        // 多出来的功能卡（例如搜索）也进入普通槽位轮转，保证 5 个入口都能上墙。
+        let normalPool = Array(features.dropFirst(heroCount)) + normals
+        let fallbackPool = normalPool.isEmpty ? tiles : normalPool
+        var normalCursor = 0
         var assigned: [WallAssignedTile] = []
         assigned.reserveCapacity(placements.count)
-        var cursor = 0
-        for block in byBlock.keys.sorted() {
-            let blockPlacements = byBlock[block] ?? []
-            let slotOrder = blockPlacements.indices.sorted { lhs, rhs in
+
+        for (blockPosition, block) in blockKeys.enumerated() {
+            guard let blockPlacements = grouped[block] else { continue }
+            let order = blockPlacements.indices.sorted { lhs, rhs in
                 let l = blockPlacements[lhs]
                 let r = blockPlacements[rhs]
-                let lArea = slotArea(block: l.block, slotIndex: l.slotIndex)
-                let rArea = slotArea(block: r.block, slotIndex: r.slotIndex)
+                let lArea = l.width * l.height
+                let rArea = r.width * r.height
                 if lArea != rArea { return lArea > rArea }
                 return l.slotIndex < r.slotIndex
             }
-            var assignedForBlock: [WallAssignedTile] = blockPlacements.map {
-                WallAssignedTile(placement: $0, tile: nil)
-            }
-            for index in slotOrder {
-                guard cursor < tiles.count else { break }
-                assignedForBlock[index] = WallAssignedTile(placement: blockPlacements[index], tile: tiles[cursor])
-                cursor += 1
+            var assignedForBlock = blockPlacements.map { WallAssignedTile(placement: $0, tile: tiles[0]) }
+            for (rank, index) in order.enumerated() {
+                let tile: WallTile
+                if rank == 0 && blockPosition < features.count {
+                    tile = features[blockPosition]
+                } else {
+                    tile = fallbackPool[normalCursor % fallbackPool.count]
+                    normalCursor += 1
+                }
+                assignedForBlock[index] = WallAssignedTile(placement: blockPlacements[index], tile: tile)
             }
             assigned.append(contentsOf: assignedForBlock)
         }
         return assigned
-    }
-
-    private static func slotArea(block: Int, slotIndex: Int) -> Int {
-        let slot = slots(column: 0, row: block)[slotIndex]
-        return slot.area
     }
 }
 
@@ -251,8 +308,8 @@ struct WallHomeFeed: Equatable {
 enum WallHomeBuilder {
     static let maxTiles = 36
 
-    static func build(daily: [Song], recommended: [Song], playlists: [PlaylistSummary],
-                      localSongs: [Song], queue: [Song],
+    static func build(daily: [Song], recommended: [Song], favoriteSongs: [Song] = [],
+                      playlists: [PlaylistSummary], localSongs: [Song], queue: [Song],
                       maxTiles: Int = WallHomeBuilder.maxTiles) -> WallHomeFeed {
         var playable: [Song] = []
         var seenSongs = Set<String>()
@@ -263,6 +320,7 @@ enum WallHomeBuilder {
         }
         appendPlayable(daily)
         appendPlayable(recommended)
+        appendPlayable(favoriteSongs)
         appendPlayable(queue)
         appendPlayable(localSongs)
 
@@ -273,7 +331,7 @@ enum WallHomeBuilder {
             tiles.append(tile)
         }
 
-        // 1. 固定主卡：我喜欢的音乐 / 每日推荐
+        // 1. 固定功能主卡（占据各块最大画框，同时承担页面导航）
         append(WallTile(
             id: "action:favorites",
             kind: .action(.favorites),
@@ -284,83 +342,74 @@ enum WallHomeBuilder {
             isFeature: true
         ))
         let dailySource = daily.isEmpty ? recommended : daily
+        let dailySubtitle: String
+        if !dailySource.isEmpty {
+            dailySubtitle = "\(dailySource.count) 首 · 每日更新"
+        } else if !favoriteSongs.isEmpty {
+            dailySubtitle = "\(favoriteSongs.count) 首 · 收藏精选"
+        } else {
+            dailySubtitle = "点按刷新"
+        }
         append(WallTile(
             id: "action:daily",
             kind: .action(.daily),
             title: FoliaStrings.dailyRecommend,
-            subtitle: dailySource.isEmpty ? "点按刷新" : "\(dailySource.count) 首 · 每日更新",
-            coverUrl: dailySource.first?.coverUrl,
+            subtitle: dailySubtitle,
+            coverUrl: dailySource.first?.coverUrl ?? favoriteSongs.first?.coverUrl,
             symbol: "sparkles",
             tintHex: nil,
             isFeature: true
         ))
 
-        // 2. 先铺最多 10 个歌单，形成「墙」的主体
-        var seenPlaylists = Set<String>()
-        var remainingPlaylists: [PlaylistSummary] = []
-        for playlist in playlists where seenPlaylists.insert(playlist.uid).inserted {
-            if tiles.count < 12 {
-                append(playlistTile(playlist))
-            } else {
-                remainingPlaylists.append(playlist)
-            }
+        var uniquePlaylists: [PlaylistSummary] = []
+        var seenPlaylistIDs = Set<String>()
+        for playlist in playlists where seenPlaylistIDs.insert(playlist.uid).inserted {
+            uniquePlaylists.append(playlist)
         }
+        append(WallTile(
+            id: "action:local",
+            kind: .action(.local),
+            title: FoliaStrings.library,
+            subtitle: localSongs.isEmpty ? "本地曲库" : "\(localSongs.count) 首",
+            symbol: "folder.fill",
+            tintHex: "#5FB8A6",
+            isFeature: true
+        ))
+        append(WallTile(
+            id: "action:playlists",
+            kind: .action(.playlists),
+            title: FoliaStrings.playlists,
+            subtitle: uniquePlaylists.isEmpty ? "全部歌单" : "\(uniquePlaylists.count) 个歌单",
+            symbol: "music.note.list",
+            tintHex: "#8B7CF6",
+            isFeature: true
+        ))
+        append(WallTile(
+            id: "action:search",
+            kind: .action(.search),
+            title: FoliaStrings.search,
+            subtitle: "发现新音乐",
+            symbol: "magnifyingglass",
+            tintHex: "#F0A45B",
+            isFeature: true
+        ))
 
-        // 3. 歌曲卡：日推 + 推荐 + 最近播放
-        var songTiles: [WallTile] = []
-        var seenTileSongs = Set<String>()
-        for song in daily + recommended + queue {
-            guard seenTileSongs.insert(song.uid).inserted else { continue }
-            songTiles.append(songTile(song))
+        // 2. 歌单 + 歌曲：有真实封面的优先铺墙，无封面兜底排后面。
+        var songOrder: [Song] = []
+        var seenSongIDs = Set<String>()
+        for song in daily + recommended + favoriteSongs + queue + localSongs
+            where seenSongIDs.insert(song.uid).inserted {
+            songOrder.append(song)
         }
-        for tile in songTiles {
-            if tiles.count >= 30 { break }
+        let playlistTiles = uniquePlaylists.map(playlistTile)
+        let songTiles = songOrder.map(songTile)
+        let coverPlaylists = playlistTiles.filter { !($0.coverUrl ?? "").isEmpty }
+        let coverSongs = songTiles.filter { !($0.coverUrl ?? "").isEmpty }
+        let plainPlaylists = playlistTiles.filter { ($0.coverUrl ?? "").isEmpty }
+        let plainSongs = songTiles.filter { ($0.coverUrl ?? "").isEmpty }
+        for tile in coverPlaylists + coverSongs + plainPlaylists + plainSongs {
+            if tiles.count >= maxTiles { break }
             append(tile)
-        }
-
-        // 4. 剩余歌单与本地曲库补齐墙面
-        for playlist in remainingPlaylists {
-            if tiles.count >= maxTiles { break }
-            append(playlistTile(playlist))
-        }
-        for song in localSongs.prefix(12) {
-            if tiles.count >= maxTiles { break }
-            append(songTile(song))
-        }
-
-        // 5. 内容过少时用固定入口卡填补，剩余空位由「空画框」呈现原版留白
-        if tiles.count < 8 {
-            append(WallTile(
-                id: "action:local",
-                kind: .action(.local),
-                title: FoliaStrings.library,
-                subtitle: localSongs.isEmpty ? "本地曲库" : "\(localSongs.count) 首",
-                symbol: "folder.fill",
-                tintHex: "#5FB8A6",
-                isFeature: true
-            ))
-        }
-        if tiles.count < 8 {
-            append(WallTile(
-                id: "action:playlists",
-                kind: .action(.playlists),
-                title: FoliaStrings.playlists,
-                subtitle: playlists.isEmpty ? "全部歌单" : "\(playlists.count) 个歌单",
-                symbol: "music.note.list",
-                tintHex: "#8B7CF6",
-                isFeature: true
-            ))
-        }
-        if tiles.count < 8 {
-            append(WallTile(
-                id: "action:search",
-                kind: .action(.search),
-                title: FoliaStrings.search,
-                subtitle: "发现新音乐",
-                symbol: "magnifyingglass",
-                tintHex: "#F0A45B",
-                isFeature: true
-            ))
         }
 
         return WallHomeFeed(tiles: tiles, playableSongs: playable)
