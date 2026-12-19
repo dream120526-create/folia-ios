@@ -172,6 +172,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         var resourceLoaderDelegate: AnyObject?
         /// 新曲头段分析结果（automix 拍点/调性/能量规划用）。
         var headAnalysis: SongTempoAnalysis?
+        /// 过渡重叠期（仍为 incoming deck）远程曲已播完：切为主 deck 后立即推进。
+        var pendingEnd = false
 
         init(engine: AVAudioEngine) {
             node = AVAudioPlayerNode()
@@ -363,6 +365,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             do {
                 try session.activate()
                 try loadLocal(on: activeDeck, fileURL: cached, song: song, at: position, autoplay: autoplay)
+                analyzeLocalHeadIfNeeded(activeDeck)
                 RecentPlayHistory.shared.record(song)
                 return
             } catch {
@@ -377,6 +380,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             case .localFile:
                 guard let url = item.localFileURL else { throw SourceError(.invalidResponse, "本地文件 URL 缺失") }
                 try loadLocal(on: activeDeck, fileURL: url, song: song, at: position, autoplay: autoplay)
+                analyzeLocalHeadIfNeeded(activeDeck)
             case .remoteStream:
                 guard let asset = item.remoteAsset else { throw SourceError(.invalidResponse, "远程资产缺失") }
                 try await loadRemote(on: activeDeck, asset: asset, song: song,
@@ -458,6 +462,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         let generation = transitionGeneration
         if preference.mode == .crossfade {
             _crossfadeDuration = preference.durationSec
+            transitionState = .inactive
             await crossfade(to: song, generation: generation)
         } else {
             await automix(to: song, preference: preference, generation: generation)
@@ -468,6 +473,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private func cancelActiveTransition() {
         transitionGeneration &+= 1
         transitionInFlight = false
+        transitionState = .inactive
         crossfadeTimer?.invalidate()
         crossfadeTimer = nil
         automixWaitTask?.cancel()
@@ -563,23 +569,48 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         publishSnapshot()
     }
 
-    /// 后台队列逐缓冲喂给远程节点；耗尽后回调主线程推进队列。
+    /// 后台队列逐缓冲喂给远程节点；末缓冲播完（.dataPlayedBack）回主线程收尾。
     private func pump(deck: Deck) {
         let pumpQueue = DispatchQueue(label: "folia.deck.pump.\(deck === deckA ? "a" : "b")")
         let songUID = deck.currentSong?.uid
         let deckDsp = self.dsp(for: deck)
         pumpQueue.async { [weak self, weak deck] in
             guard let self, let deck else { return }
+            // 留一缓冲：最后一块才能挂 .dataPlayedBack 完成回调（播完才推进，且不依赖泵耗尽时 deck 是否已切为主 deck）。
+            var pendingBuffer: AVAudioPCMBuffer?
             while let buffer = try? deck.decoder?.nextBuffer() {
                 deckDsp.process(buffer: buffer)
-                deck.node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
-                deck.scheduledFrames += AVAudioFramePosition(buffer.frameLength)
+                if let previous = pendingBuffer {
+                    deck.node.scheduleBuffer(previous, at: nil, options: [], completionHandler: nil)
+                    deck.scheduledFrames += AVAudioFramePosition(previous.frameLength)
+                }
+                pendingBuffer = buffer
             }
-            DispatchQueue.main.async {
-                // 泵队列耗尽回调：仅当该 deck 仍是当前主 deck 且歌曲未换才推进，避免旧泵误切新歌。
-                guard let deck, deck === self.activeDeck, deck.currentSong?.uid == songUID else { return }
-                self.handleItemEnded()
+            if let last = pendingBuffer {
+                deck.node.scheduleBuffer(last, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self, weak deck] _ in
+                    DispatchQueue.main.async {
+                        guard let self, let deck else { return }
+                        self.pumpDidExhaust(deck: deck, songUID: songUID)
+                    }
+                }
+                deck.scheduledFrames += AVAudioFramePosition(last.frameLength)
+            } else {
+                // 一个缓冲都没解出（空流/解码失败）：直接按播完收尾，避免停在缓冲态。
+                DispatchQueue.main.async { [weak self, weak deck] in
+                    guard let self, let deck else { return }
+                    self.pumpDidExhaust(deck: deck, songUID: songUID)
+                }
             }
+        }
+    }
+
+    /// 远程 deck 播完收尾：主 deck 立即推进；过渡重叠期的 incoming deck 先记 pendingEnd，切为主 deck 后由 startCrossfadeMix 收尾推进。
+    private func pumpDidExhaust(deck: Deck, songUID: String?) {
+        guard let songUID, deck.currentSong?.uid == songUID else { return }
+        if deck === activeDeck {
+            handleItemEnded()
+        } else {
+            deck.pendingEnd = true
         }
     }
 
@@ -756,7 +787,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             await wait.value
             automixWaitTask = nil
         }
-        guard generation == transitionGeneration, !Task.isCancelled else {
+        guard generation == transitionGeneration else {
             teardownDeck(targetDeck)
             return
         }
@@ -799,6 +830,12 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
                 self.transitionInFlight = false
                 self.handoffSubject.send(nil)
                 self.publishSnapshot()
+                // 过渡重叠期新曲就已播完（极短曲目）：切为主 deck 后立即推进，避免停在尾部静默。
+                let endedWhileIncoming = target.pendingEnd
+                target.pendingEnd = false
+                if endedWhileIncoming {
+                    self.handleItemEnded()
+                }
             }
         }
     }
@@ -813,6 +850,13 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             for i in 0..<Int(buffer.frameLength) { headSamples.append(ch[i]) }
         }
         return automixAnalyzer.analyze(samples: headSamples, sampleRate: sampleRate)
+    }
+
+    /// 首曲/直接装载（非过渡 incoming）本地播放时补头段分析：automix 模式下首次过渡需要当前曲 chroma。
+    private func analyzeLocalHeadIfNeeded(_ deck: Deck) {
+        let preference = loadTransitionPreference()
+        guard preference.enabled, preference.mode == .automix, deck.headAnalysis == nil else { return }
+        deck.headAnalysis = analyze(localFile: deck.file)
     }
 
     /// 本地文件头段采样读取（上限 12s），供 automix 分析。
@@ -921,6 +965,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         deck.isLocal = false
         deck.resourceLoaderDelegate = nil
         deck.headAnalysis = nil
+        deck.pendingEnd = false
     }
 
     private func applyRate() {

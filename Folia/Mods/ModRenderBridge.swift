@@ -33,6 +33,11 @@ final class ModVisualizerRenderer: VisualizerRendering {
         ModStageView(context: context, registration: registration, inputProvider: inputProvider)
     }
 
+    /// 该渲染器是否归属指定上下文实例（teardown 摘除注册表条目时防误删新实例）。
+    func isOwned(by context: ModRuntimeContext) -> Bool {
+        self.context === context
+    }
+
     func makeSettingsPanel(tuning: TuningBinding) -> AnyView? {
         guard let settings = registration.def["settings"] as? [[String: Any]], !settings.isEmpty else {
             return nil

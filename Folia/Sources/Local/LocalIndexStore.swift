@@ -69,6 +69,36 @@ final class LocalIndexStore: @unchecked Sendable {
         }
     }
 
+    /// 增量应用扫描结果（新增/变更 upsert + 已移除 id），单事务；失败整体回滚并抛错，调用方据此保持内存与库一致。
+    func applyScanChanges(upserts: [LocalTrack], deletions: [String]) throws {
+        try exec("BEGIN TRANSACTION;")
+        do {
+            if let db {
+                for id in deletions {
+                    for sql in ["DELETE FROM tokens WHERE track_id = ?;", "DELETE FROM tracks WHERE id = ?;"] {
+                        var stmt: OpaquePointer?
+                        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                            throw SourceError(.invalidResponse, "索引删除语句准备失败")
+                        }
+                        sqlite3_bind_text(stmt, 1, id, -1, Self.transient)
+                        let step = sqlite3_step(stmt)
+                        sqlite3_finalize(stmt)
+                        guard step == SQLITE_DONE else {
+                            throw SourceError(.invalidResponse, "索引删除失败：\(id)")
+                        }
+                    }
+                }
+            }
+            for track in upserts {
+                try upsert(track)
+            }
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
     func upsert(_ track: LocalTrack, tokenReset: Bool = true) throws {
         guard let db else { return }
         let payload = try JSONEncoder().encode(track)

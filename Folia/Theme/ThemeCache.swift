@@ -21,7 +21,13 @@ final class ThemeCache {
         load()
     }
 
-    func entry(for fingerprint: String) -> CachedTheme? { entries[fingerprint] }
+    func entry(for fingerprint: String) -> CachedTheme? {
+        guard var hit = entries[fingerprint] else { return nil }
+        // LRU：命中即刷新时间戳（淘汰按 updatedAt 取最旧），避免常听旧主题被后来冷门新主题挤出上限。
+        hit.updatedAt = dateFormatter.string(from: Date())
+        entries[fingerprint] = hit
+        return hit
+    }
 
     func store(_ dual: DualTheme, fingerprint: String, source: String) {
         entries[fingerprint] = CachedTheme(

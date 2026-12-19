@@ -17,10 +17,22 @@ final class CommandPaletteModel: ObservableObject {
 
     private let playback: PlaybackBridge
     private let env: AppEnvironment
+    private var cancellables = Set<AnyCancellable>()
 
     init(playback: PlaybackBridge, env: AppEnvironment) {
         self.playback = playback
         self.env = env
+        buildCommands()
+        // 环境晚就绪（模组运行时/音源装配在 init 之后）时重建命令表，避免命令面板只捕获到一份空快照。
+        env.$ready
+            .filter { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.rebuild() }
+            .store(in: &cancellables)
+    }
+
+    /// 重新收集命令（面板再次出现、或 env 就绪后调用）。
+    func rebuild() {
         buildCommands()
     }
 
@@ -145,6 +157,9 @@ public struct CommandPaletteView: View {
                 .padding(20)
             }
         }
-        .onAppear { model.query = "" }
+        .onAppear {
+            model.query = ""
+            model.rebuild()
+        }
     }
 }

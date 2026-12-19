@@ -62,30 +62,56 @@ public func buildPendoloTokenColors(text: String, wordColors: [Theme.WordColor]?
     var ranges: [PendoloWordColorRange] = []
     var englishColors: [String: (color: String, priority: Int)] = [:]
 
+    func appendPhraseRange(_ phraseText: String, color: String) {
+        let phrase = Array(phraseText)
+        guard !phrase.isEmpty else { return }
+        let priority = phrase.count
+        var cursor = 0
+        while cursor + phrase.count <= graphemes.count {
+            var found = -1
+            for k in cursor...(graphemes.count - phrase.count) {
+                if Array(graphemes[k..<(k + phrase.count)]) == phrase { found = k; break }
+            }
+            if found < 0 { break }
+            ranges.append(PendoloWordColorRange(start: found, end: found + phrase.count,
+                                                color: color, priority: priority))
+            cursor = found + max(phrase.count, 1)
+        }
+    }
+
+    func appendLatinToken(_ raw: String, color: String) {
+        let word = pendoloNormalizeToken(raw)
+        guard !word.isEmpty else { return }
+        let priority = word.count
+        if let existing = englishColors[word], existing.priority >= priority { return }
+        englishColors[word] = (color, priority)
+    }
+
     for entry in wordColors {
         let target = entry.word.trimmingCharacters(in: .whitespaces)
         guard !target.isEmpty, !entry.color.isEmpty else { continue }
         if pendoloIsCJK(target) {
-            let phrase = Array(target)
-            let priority = phrase.count
-            var cursor = 0
-            while cursor + phrase.count <= graphemes.count {
-                var found = -1
-                for k in cursor...(graphemes.count - phrase.count) {
-                    if Array(graphemes[k..<(k + phrase.count)]) == phrase { found = k; break }
+            // 混合语种：CJK 连续段按整串匹配；西文/数字段归一化后并入 token 词表（避免「爱love」整串匹配不到西文部分）。
+            var phrase = ""
+            var latin = ""
+            for ch in target {
+                let s = String(ch)
+                if pendoloIsCJK(s) {
+                    if !latin.isEmpty { appendLatinToken(latin, color: entry.color); latin = "" }
+                    phrase.append(ch)
+                } else if ch.isWhitespace || ch.isPunctuation || ch.isSymbol {
+                    if !phrase.isEmpty { appendPhraseRange(phrase, color: entry.color); phrase = "" }
+                    if !latin.isEmpty { appendLatinToken(latin, color: entry.color); latin = "" }
+                } else {
+                    if !phrase.isEmpty { appendPhraseRange(phrase, color: entry.color); phrase = "" }
+                    latin.append(ch)
                 }
-                if found < 0 { break }
-                ranges.append(PendoloWordColorRange(start: found, end: found + phrase.count,
-                                                    color: entry.color, priority: priority))
-                cursor = found + max(phrase.count, 1)
             }
+            if !phrase.isEmpty { appendPhraseRange(phrase, color: entry.color) }
+            if !latin.isEmpty { appendLatinToken(latin, color: entry.color) }
         } else {
             for raw in target.components(separatedBy: .whitespaces) {
-                let word = pendoloNormalizeToken(raw)
-                guard !word.isEmpty else { continue }
-                let priority = word.count
-                if let existing = englishColors[word], existing.priority >= priority { continue }
-                englishColors[word] = (entry.color, priority)
+                appendLatinToken(raw, color: entry.color)
             }
         }
     }

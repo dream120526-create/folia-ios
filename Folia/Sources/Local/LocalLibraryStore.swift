@@ -135,7 +135,10 @@ public final class LocalLibraryStore: ObservableObject {
 
     private var isScanning = false
 
-    /// 扫描增量更新：文件枚举 / 读元数据 / 造记录全部放后台串行队列，完成回主线程写索引并发布，避免大曲库卡主线程。
+    /// 扫描增量更新：文件枚举 / 读元数据 / 造记录全部放后台串行队列，完成回主线程做增量写库并发布。
+    /// 后台只产出 upserts / deletions，不直接覆盖内存；收尾在主线程以当前 tracks 为基线合并，
+    /// 写库用增量事务（applyScanChanges）替代全表 DELETE，扫描期间并发导入的曲目不会被旧快照清掉；
+    /// 写库失败整体回滚，内存保持不变（只有写库成功才 reload）。
     public func rescan() {
         guard !isScanning else { return }
         isScanning = true
@@ -144,8 +147,7 @@ public final class LocalLibraryStore: ObservableObject {
         queue.async { [weak self] in
             let scanned = Self.audioFiles(in: root)
             var seen: Set<String> = []
-            var working = snapshot
-            var incoming: [LocalTrack] = []
+            var upserts: [LocalTrack] = []
 
             for fileURL in scanned {
                 let relative = Self.relativePath(of: fileURL)
@@ -159,10 +161,7 @@ public final class LocalLibraryStore: ObservableObject {
                     if existing.fileSize != size || existing.modifiedAt != mtime {
                         let metadata = LocalMetadataReader.readSync(url: fileURL)
                         let updated = Self.refresh(existing, metadata: metadata, size: size, mtime: mtime, fileURL: fileURL)
-                        working[updated.id] = updated
-                        incoming.append(updated)
-                    } else {
-                        incoming.append(existing)
+                        if updated != existing { upserts.append(updated) }
                     }
                 } else {
                     let metadata = LocalMetadataReader.readSync(url: fileURL)
@@ -178,25 +177,38 @@ public final class LocalLibraryStore: ObservableObject {
                         fileSize: size, modifiedAt: mtime, addedAt: Date(),
                         folder: Self.folder(of: relative), contentType: nil
                     )
-                    working[id] = track
-                    incoming.append(track)
+                    upserts.append(track)
                 }
             }
 
-            // 移除已不存在的文件。
-            for (id, track) in working where !seen.contains(track.relativePath) {
-                working.removeValue(forKey: id)
-            }
+            // 已不存在的文件：只针对扫描开始时快照里存在、且磁盘上看不到的曲目。
+            let deletedIds = snapshot.values
+                .filter { !seen.contains($0.relativePath) }
+                .map { $0.id }
+
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.tracks = working
-                do {
-                    try self.index.replaceTracks(incoming)
-                } catch {
-                    FoliaLog.info("LocalLibrary", "replaceTracks failed: \(error.localizedDescription)")
+                defer { self.isScanning = false }
+                // 扫描期间并发导入/变更的曲目（当前 tracks 里不在 snapshot 中的）一律保留，不被扫描结果覆盖或删除。
+                let concurrentIds = Set(self.tracks.keys).subtracting(snapshot.keys)
+                let effectiveUpserts = upserts.filter { !concurrentIds.contains($0.id) }
+                let effectiveDeletions = deletedIds.filter { id in
+                    guard !concurrentIds.contains(id) else { return false }
+                    // 并发导入复用了同 id：仅当内存记录仍与扫描前快照一致时才视为可删。
+                    guard let current = self.tracks[id], let old = snapshot[id] else { return false }
+                    return current.fileSize == old.fileSize && current.modifiedAt == old.modifiedAt
                 }
-                self.reload()
-                self.isScanning = false
+                guard !effectiveUpserts.isEmpty || !effectiveDeletions.isEmpty else {
+                    self.reload()
+                    return
+                }
+                do {
+                    try self.index.applyScanChanges(upserts: effectiveUpserts, deletions: effectiveDeletions)
+                    self.reload()
+                } catch {
+                    // 写库失败已 ROLLBACK：不改内存，保持与库一致。
+                    FoliaLog.info("LocalLibrary", "applyScanChanges failed: \(error.localizedDescription)")
+                }
             }
         }
     }

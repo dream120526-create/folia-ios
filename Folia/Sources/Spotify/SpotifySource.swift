@@ -493,6 +493,7 @@ final class SpotifyOAuthSession: QRLoginSession {
     private let verifier: String
     private var continuation: CheckedContinuation<QRLoginState, Error>?
     private var finished = false
+    private var completing = false
 
     init(client: SpotifyClient) {
         self.client = client
@@ -510,6 +511,10 @@ final class SpotifyOAuthSession: QRLoginSession {
 
     /// WKWebView 拦截到回跳后把授权码与 state 交进来；state 一致才换票并读账号/套餐。
     func complete(code: String, state: String) async throws {
+        // 回跳可能被 WKWebView/系统重试触发两次：已成功换票或正在换票时忽略重入，避免用已兑换 code 换票失败覆盖错误态。
+        guard !finished, !completing else { return }
+        completing = true
+        defer { completing = false }
         guard state == self.state else {
             throw SourceError(.authRequired, "Spotify 授权 state 校验失败，请重新登录")
         }

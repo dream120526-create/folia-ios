@@ -8,14 +8,12 @@ import AVFoundation
 final class AudioEqualizer {
     let eqNode: AVAudioUnitEQ
     let chain: AudioEffectChain
-    let dsp: SignalDsp
     private let sampleRate: Double
 
     init(sampleRate: Double) {
         self.sampleRate = sampleRate
         eqNode = AVAudioUnitEQ(numberOfBands: AudioEQ.bandFrequencies.count)
         chain = AudioEffectChain(sampleRate: sampleRate)
-        dsp = SignalDsp()
     }
 
     func apply(_ settings: AudioEqualizerSettings) {
@@ -36,6 +34,5 @@ final class AudioEqualizer {
         }
 
         chain.apply(effects: settings.effects, enabled: settings.enabled)
-        dsp.configure(effects: settings.effects, sampleRate: sampleRate, enabled: settings.enabled)
     }
 }

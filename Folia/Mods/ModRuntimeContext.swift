@@ -193,13 +193,19 @@ final class ModRuntimeContext: @unchecked Sendable {
         // 4. 宿主样式注册表摘除
         let unregister = renderers.map { $0.styleID }
         renderers.removeAll()
-        Task { @MainActor in
+        let ownerID = ObjectIdentifier(self)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             for id in unregister {
-                VisualizerRegistry.shared.unregisterMod(styleID: id)
+                // 仅当当前注册表条目仍属于本上下文才摘除：快速禁用→启用 / 同 id 重装时，旧 teardown 不能误删新实例已注册的渲染器。
+                if let current = VisualizerRegistry.shared.modRenderers[id] as? ModVisualizerRenderer,
+                   current.isOwned(by: self) {
+                    VisualizerRegistry.shared.unregisterMod(styleID: id)
+                }
             }
         }
-        // 5. 模组注册表摘除
-        registry.unregisterAll(modId: modId)
+        // 5. 模组注册表摘除（仅本上下文实例注册的条目）
+        registry.unregisterAll(modId: modId, owner: ownerID)
         mountedMount = nil
         context = nil
     }
@@ -338,7 +344,8 @@ final class ModRuntimeContext: @unchecked Sendable {
             let modKind = Self.registryKind(kindStr)
             let localId = (defDict["id"] as? String) ?? UUID().uuidString
             let mount = def.objectForKeyedSubscript("mount") ?? def.objectForKeyedSubscript("run")
-            let reg = ModRegistration(modId: self.modId, localId: localId, def: defDict, mount: mount)
+            let reg = ModRegistration(modId: self.modId, localId: localId, def: defDict, mount: mount,
+                                      owner: ObjectIdentifier(self))
             self.registry.register(kind: modKind, reg: reg)
             return JSValue(object: ["id": "\(self.modId):\(localId)"], in: context)
         }

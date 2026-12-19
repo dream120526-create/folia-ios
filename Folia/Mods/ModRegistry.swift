@@ -11,6 +11,16 @@ struct ModRegistration {
     let def: [String: Any]
     /// 视觉器/背景/图层的挂载函数（JSValue）；命令/音源可为空
     let mount: JSValue?
+    /// 归属的上下文实例标识：旧上下文延迟 teardown 时只摘除自己注册的条目，避免误删同 id 新实例的注册。
+    let owner: ObjectIdentifier?
+
+    init(modId: String, localId: String, def: [String: Any], mount: JSValue?, owner: ObjectIdentifier? = nil) {
+        self.modId = modId
+        self.localId = localId
+        self.def = def
+        self.mount = mount
+        self.owner = owner
+    }
 }
 
 final class ModHostRegistry: @unchecked Sendable {
@@ -33,13 +43,17 @@ final class ModHostRegistry: @unchecked Sendable {
         }
     }
 
-    func unregisterAll(modId: String) {
+    /// 摘除某模组全部注册；传 owner 时只摘除该上下文实例注册的条目（防旧实例延迟 teardown 误删新实例注册）。
+    func unregisterAll(modId: String, owner: ObjectIdentifier? = nil) {
         lock.lock(); defer { lock.unlock() }
-        visualizers.removeAll { $0.modId == modId }
-        backgrounds.removeAll { $0.modId == modId }
-        layers.removeAll { $0.modId == modId }
-        commands.removeAll { $0.modId == modId }
-        sources.removeAll { $0.modId == modId }
+        let match: (ModRegistration) -> Bool = { reg in
+            reg.modId == modId && (owner == nil || reg.owner == owner)
+        }
+        visualizers.removeAll(where: match)
+        backgrounds.removeAll(where: match)
+        layers.removeAll(where: match)
+        commands.removeAll(where: match)
+        sources.removeAll(where: match)
     }
 
     func snapshot(_ kind: ModKind) -> [ModRegistration] {

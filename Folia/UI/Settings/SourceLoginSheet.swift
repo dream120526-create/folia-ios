@@ -19,6 +19,7 @@ public struct SourceLoginSheet: View {
     @State private var error: String?
     @State private var webProgress: Double = 0
     @State private var qrTask: Task<Void, Never>?
+    @State private var prepareTask: Task<Void, Never>?
 
     public init(source: AudioSource) {
         self.source = source
@@ -56,6 +57,8 @@ public struct SourceLoginSheet: View {
         .onDisappear {
             qrTask?.cancel()
             qrTask = nil
+            prepareTask?.cancel()
+            prepareTask = nil
             qrSession?.cancel()
         }
     }
@@ -261,10 +264,15 @@ public struct SourceLoginSheet: View {
 
     private func prepareWebSession() {
         guard qrSession == nil else { return }
-        Task {
+        prepareTask?.cancel()
+        prepareTask = Task {
             do {
-                qrSession = try await source.startQRLogin()
+                let session = try await source.startQRLogin()
+                // 切方式/关闭时已取消：丢弃并作废会话，避免把旧会话写回新流程。
+                guard !Task.isCancelled else { session.cancel(); return }
+                qrSession = session
             } catch {
+                guard !Task.isCancelled else { return }
                 self.error = HomeViewModel.message(for: error)
             }
         }
@@ -307,6 +315,8 @@ public struct SourceLoginSheet: View {
     private func resetFlow() {
         qrTask?.cancel()
         qrTask = nil
+        prepareTask?.cancel()
+        prepareTask = nil
         qrSession?.cancel()
         qrSession = nil
         qrPayload = nil

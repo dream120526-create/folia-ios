@@ -30,22 +30,29 @@ public final class PlaybackQueue {
 
     // MARK: - 变更
 
+    /// 追加到队尾：按 uid 去重（已在队列或本次入参中重复的曲目跳过），避免队列出现重复 uid 导致列表身份错乱。
     public func append(_ incoming: [Song]) {
         guard !incoming.isEmpty else { return }
-        songs.append(contentsOf: incoming)
+        var existing = Set(songs.map { $0.uid })
+        let fresh = incoming.filter { existing.insert($0.uid).inserted }
+        guard !fresh.isEmpty else { return }
+        songs.append(contentsOf: fresh)
         if currentIndex < 0 { currentIndex = 0 }
     }
 
-    /// 插到当前曲之后（下一曲优先播放）。
+    /// 插到当前曲之后（下一曲优先播放）：同样按 uid 去重。
     public func insertNext(_ incoming: [Song]) {
         guard !incoming.isEmpty else { return }
+        var existing = Set(songs.map { $0.uid })
+        let fresh = incoming.filter { existing.insert($0.uid).inserted }
+        guard !fresh.isEmpty else { return }
         let insertAt: Int
         if songs.isEmpty {
             insertAt = 0
         } else {
             insertAt = currentIndex + 1
         }
-        songs.insert(contentsOf: incoming, at: insertAt)
+        songs.insert(contentsOf: fresh, at: insertAt)
         if currentIndex < 0 { currentIndex = 0 }
     }
 

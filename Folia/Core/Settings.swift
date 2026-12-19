@@ -98,7 +98,10 @@ public enum Keychain {
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(query as CFDictionary)
+        let delStatus = SecItemDelete(query as CFDictionary)
+        if delStatus != errSecSuccess && delStatus != errSecItemNotFound {
+            FoliaLog.info("Keychain", "replace \(key): delete failed OSStatus \(delStatus)")
+        }
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
@@ -117,8 +120,17 @@ public enum Keychain {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
+        if status != errSecSuccess {
+            if status != errSecItemNotFound {
+                FoliaLog.info("Keychain", "get \(key) failed: OSStatus \(status)")
+            }
+            return nil
+        }
+        guard let data = out as? Data else {
+            FoliaLog.info("Keychain", "get \(key): unexpected payload type")
+            return nil
+        }
         return String(data: data, encoding: .utf8)
     }
 
@@ -128,13 +140,23 @@ public enum Keychain {
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound {
+            FoliaLog.info("Keychain", "delete \(key) failed: OSStatus \(status)")
+        }
     }
 
-    /// 按音源存 JSON 会话（cookie 串、token、账号信息）
+    /// 按音源存 JSON 会话（cookie 串、token、账号信息）；编码失败记日志，避免静默丢会话。
     public static func setJSON<T: Codable>(_ value: T, for key: String) {
-        if let data = try? JSONEncoder().encode(value), let s = String(data: data, encoding: .utf8) {
+        do {
+            let data = try JSONEncoder().encode(value)
+            guard let s = String(data: data, encoding: .utf8) else {
+                FoliaLog.info("Keychain", "setJSON \(key) failed: utf8 decode")
+                return
+            }
             set(s, for: key)
+        } catch {
+            FoliaLog.info("Keychain", "setJSON \(key) encode failed: \(error.localizedDescription)")
         }
     }
     public static func getJSON<T: Codable>(_ type: T.Type, for key: String) -> T? {
