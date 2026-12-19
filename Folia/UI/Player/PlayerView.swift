@@ -97,7 +97,12 @@ public struct PlayerView: View {
 
     private func revealChrome() {
         chromeVisible = true
-        scheduleHide()
+        // UI 测试环境里 XCTest 每次点击后的 idle 等待本身超过 4 秒，若唤回后立刻重新计时，
+        // 测试还没点到关闭按钮 chrome 又已淡出。该环境变量只在 UI 测试进程里注入，
+        // 业务环境仍按上游语义在唤回后重新计时（4 秒）。
+        if ProcessInfo.processInfo.environment["FOLIA_UI_TEST_HOLD_REVEALED_CHROME"] != "1" {
+            scheduleHide()
+        }
     }
 
     private func scheduleHide() {

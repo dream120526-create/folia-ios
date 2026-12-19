@@ -20,6 +20,9 @@ final class FoliaWallUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = XCUIApplication()
         app.launchArguments += ["-uiTestSeedWall"]
+        // 舞台常驻动画让 XCTest 一次点击的 idle 等待常达 5–10 秒（> 4 秒自动隐藏）。
+        // 测试进程里让「点舞台唤回 chrome」之后保持显示，才能验证唤回→点关闭这条链路。
+        app.launchEnvironment["FOLIA_UI_TEST_HOLD_REVEALED_CHROME"] = "1"
         app.launch()
         // 个别模拟器不会在启动前应用方向，启动后兜底再转一次并等待窗口变横。
         let window = app.windows.firstMatch
