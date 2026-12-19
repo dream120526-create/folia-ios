@@ -25,7 +25,11 @@ final class StageVideoLayerPersistenceTests: XCTestCase {
         let data = try JSONEncoder().encode(perSong)
         let back = try JSONDecoder().decode([String: VideoLayerConfig].self, from: data)
         XCTAssertEqual(back, perSong)
-        XCTAssertEqual(back["qq:DEF"]?.opacity, 0.6, accuracy: 1e-6)
+        guard let backEntry = back["qq:DEF"] else {
+            XCTFail("缺少 qq:DEF 配置")
+            return
+        }
+        XCTAssertEqual(backEntry.opacity, 0.6, accuracy: 1e-6)
     }
 
     func testGlobalConfigDefaultIsDisabled() {

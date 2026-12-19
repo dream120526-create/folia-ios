@@ -321,3 +321,20 @@
 - 配平复核：UI 38 + App 1 + 测试 3，bad=0（脚本 `out/check-balance.ps1`、`out/check-balance-app-tests.ps1`）。
 
 **遗留**：本机 Windows 无 Xcode，类型检查 / 链接待统一编译环境；日志中 `Folia/Mods/`、`Folia/Playback/`、`Folia/Sources/`、`Folia/Visualizers/` 等模块报错不在本分区范围。
+
+## 13. 测试 target 静态全审（UI / App 相关测试）
+
+范围：`FoliaTests/UIFormattersTests.swift`、`UINavigationStateMachineTests.swift`、`UISettingsBindingTests.swift`；逐条对照 `Folia/UI`、`Folia/App`、`Folia/Core` 真实签名核实。
+
+**审核结果：确认签名 / 类型错误 0 处，未改测试。**
+
+- **参数标签**：`Song(source:id:title:artists:album:)`、`AppNavigationStore.select(_:)/push(_:)/pop()/popToRoot()/presentSettings()/toggleQueuePanel()/togglePalette()/openPlayer()/closePlayer()/hideChrome()/revealChrome()/toggleChrome()/resetToRoot()`、`SettingsStore.set(_:_:)/value(_:)/binding(_:)/reset(_:)` 标签与源码一致。
+- **可选解包**：三文件无 `!` / `as!` / `try!`；`accuracy: 0.001` 入参为非可选 `Double`（`crossfadeSec` 键值类型 `Double`），无需兜底。
+- **let/var**：测试内局部变量均为 `let`，无 var 误用。
+- **import**：仅 `import XCTest` + `@testable import Folia`；不直接构造 SwiftUI View，无需 SwiftUI import。
+- **MainActor 隔离**：`AppNavigationStore`、`SettingsStore` 为 @MainActor，两个对应测试类均标 `@MainActor`；无跨隔离域直接调用。
+- **Binding 闭包签名**：`store.binding(AppSettings.reduceMotion)` 取 `Binding<Bool>`，`wrappedValue = true` 类型匹配；无闭包参数个数错配。
+- **枚举成员**：`RepeatMode.off/.all/.one`、`DetailRoute.favorites/.recent`、`NavigationTab.search` 均存在；`AppSettings.showTranslation/sleepTimerMinutes/crossfadeSec/aiThemeEndpoint/reduceMotion/daylightTheme` 键均在 Core 声明。
+- **配平复核**：测试目录 bad=0（脚本 `out/check-balance-app-tests.ps1`）。
+
+**遗留**：本机 Windows 无 Xcode，测试执行与断言行为待统一编译环境；其它模块测试（Lyrics/Mods/Sources/Stage/Playback/Sync/Theme）不在本分区审核范围。

@@ -30,10 +30,8 @@ final class StageLucideIconTests: XCTestCase {
         let star = StageLucideResolver.resolve(name: nil)
         let small = StageLucideResolver.cgPath(star, in: CGRect(x: 0, y: 0, width: 10, height: 10))
         let large = StageLucideResolver.cgPath(star, in: CGRect(x: 0, y: 0, width: 40, height: 40))
-        var smallBounds = CGRect.zero
-        var largeBounds = CGRect.zero
-        small.getBoundingRect(&smallBounds)
-        large.getBoundingRect(&largeBounds)
+        let smallBounds = small.boundingBox
+        let largeBounds = large.boundingBox
         XCTAssertGreaterThan(largeBounds.width, smallBounds.width)
     }
 }

@@ -434,3 +434,28 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 
 - 未触碰 `Folia/Core/`、Stage、Sources、UI、Theme、Mods、Playback、Diorama、Partita；清单中 `FFmpegBridge`、`ModRuntimeContext`、`AppleMusicKitAdapter`、`Local*`、`Diorama*` 等错误属其他分区，本轮未改。
 - 未执行 git；临时脚本仅落 `out\`；本机 Windows 无 Swift 工具链，以上为静态核对，最终以 CI / macOS `xcodebuild` 编译与测试为准。
+
+### 8.7 测试 target 静态全审（歌词 / 视觉分区测试）
+
+> 范围：`FoliaTests` 中歌词 / 视觉相关测试，对照 `Folia/Lyrics` 与 `Folia/Visualizers/{Fume,Classic,Cadenza,Shared}` 源码真实签名逐条核对；只修确证签名 / 类型错，不做推测重构、不加假数据、不动效参数。
+
+**本分区测试文件（3 个）及核对结论**
+
+| 测试文件 | 调用 API | 源码签名（已核实） | 结论 |
+| --- | --- | --- | --- |
+| `LyricMatchScoreTests.swift` | `LyricMatchTarget(title:artist:album:durationMs:)`、`LyricMatchCandidate(title:artist:album:durationMs:)`、`LyricMatchScorer.score(target:candidate:)`；结果字段 `titleMatched/artistMatched/durationMatched/accepted/score/titleSimilarity` | 构造器 `album: String? = nil, durationMs: Int? = nil`；`score(target:candidate:) -> LyricMatchScoreResult`；字段与 `LyricMatchScoreResult` 定义一致 | 标签 / 类型一致，0 错 |
+| `LyricParserTests.swift` | `LyricTextParser().parse(_:)`；`LyricWord(text:startTime:endTime:)`、`LyricLine(words:startTime:endTime:fullText:)`；`LyricSegmentation.segments(for:)`；`LyricData(lines:)`、`lineIndex(at:)`；字段 `title/artist/isWordByWord/words/text/startTime/endTime/translation/songPart/isChorus` | `parse(_ raw: String) -> LyricData?`；`LyricWord`/`LyricLine` 构造器标签与 Core Models 一致；`segments(for:)`、`lineIndex(at:)` 签名一致；所用字段均存在 | 标签 / 类型一致，0 错；`accuracy:` 均传非可选 Double，`Bool?` 比较已用 `??` 兜底 |
+| `LyricServiceTests.swift` | `LyricService.shared`、`offsetSec`、`lyricTime(playbackTime:)`、`setManualLyrics(_:for:)`、`lyric.lines.first`；`Song(source:id:title:artists:)`；字段 `providerSource/providerSongId/autoWordSegments` | `LyricProviding` 协议：`offsetSec: Double { get set }`、`lyricTime(playbackTime: Double) -> Double`、`setManualLyrics(_:for:)`；`Song.init(source:id:title:artists:...)`；`LyricData`/`LyricLine` 字段存在 | 标签 / 类型一致，0 错；`@MainActor` 标注与服务隔离一致 |
+
+**全量扫描结论**
+
+- 对 `FoliaTests` 全部 36 个文件 grep 本分区源码符号（Fume / Classic / Cadenza / Shared / WordPainter / WordGlow / WordColoring / GlowWordTiming / FontStack / ParagraphStructure / LyricSegmentation / LyricTextParser / LyricMatchScorer / LyricService 等）：除上述 3 个 Lyric 测试外，无其他测试引用本分区 API。
+- `StagePartitaLayoutTests` 调用的 `getGlowWordReach(pose: PartitaGlowPose)`、`PartitaTuning`、`PartitaWordConfig`、`PartitaOverlapRow`、`getPartitaOverlapSpacing` 均属 Partita 分区自有实现（`Visualizers/Partita/PartitaOverlap.swift`），与本分区 Shared 的 `glowWordReach(pose: GlowWordPose)` 是两套签名，未混入。
+- `StageDioramaFormationTests`、`StageHandoffIncomingTests`、`CoreModelTests` 仅构造 Core 冻结模型（`LyricLine`/`LyricWord`/`LyricData`/`Song`），写入的 `blockIndex/songPart/isChorus/coverUrl` 等字段均在 Core Models 中存在，构造器标签核对一致；这些测试归 Core/Diorama/Stage 对应分区，本轮未改。`ThemePaletteTests`、`Playback*`、`Sources*`、`Mods*` 不引用本分区符号。
+- 导入审计：3 个 Lyric 测试仅 `import XCTest` + `@testable import Folia`，未直接使用 UIKit/CoreGraphics/SwiftUI/simd 类型，无缺 import；未发现 `UIBezierPath`/`CGPath`/`NSRange` 误用。
+- 本轮未改动任何源码或测试文件；修复数 **0**（零命中）。
+
+**边界与未决**
+
+- 未触碰 `Folia/Core/`、Stage、Sources、UI、Theme、Mods、Playback、Diorama、Partita；未执行 git；临时脚本仅落 `out\`。
+- 本机 Windows 无 Swift 工具链，以上为静态核对；测试 target 能否编译通过、断言是否通过，最终以 CI / macOS `xcodebuild` 与 `xcodebuild test` 为准。

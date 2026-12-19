@@ -659,3 +659,37 @@
 - 分区外 `StageVideoLayerFrame.swift:11`（Double 缺 return）、`FoliaApp.swift:19`、`AudioAnalysisProvider`/`NeteaseCrypto`/`SpotifyAudio` 独占访问错误不在本轮范围，未越界修改。
 - **括号配平**：`ModStorageStore.swift` 经 `out/check_paren.py` 与 `out/balance.py` 差值均为 0。
 
+---
+
+## 19. FoliaTests 分区静态全审（round25 批次，无编译错误清单，对照源码签名核实）
+
+### 19.1 范围与结论
+
+- 纳入审查的测试文件（Mods/Sync/Theme 相关，共 6 个）：
+  - `FoliaTests/ModsManifestTests.swift`
+  - `FoliaTests/ModsStorageTests.swift`
+  - `FoliaTests/ModsZipTests.swift`
+  - `FoliaTests/ZipTestBuilder.swift`
+  - `FoliaTests/SyncCodingTests.swift`
+  - `FoliaTests/ThemePaletteTests.swift`
+- **确认签名/类型错：0；落盘修复：0。** 每个调用点均对照源码签名核实通过，未做推测重构或假数据填充。
+
+### 19.2 对照核实记录
+
+| 测试文件 | 绑定源码 | 核实项 |
+| --- | --- | --- |
+| `ModsManifestTests` | `ModManifestValidator.validate(data:)`、`ModManifest`（`Core/AppEnvironment.swift`）、`ModManifestError` | 参数标签 `data:` 一致；读取字段 `id/folium/client/permissions/sources?.first?.id/localesFolder/warnings` 均存在；错误分支 `missingField/invalidId/invalidEntry/invalidPermission` 与枚举 case 对齐 |
+| `ModsStorageTests` | `ModStorageStore`（`Mods/ModStorageStore.swift`）、`ModStorageError` | 构造器 `init(modId:sourceExempt:)` 一致；`set/get/has/delete/keys/maxBytes` 签名匹配；`limitExceeded(_)` case 对齐；`keys()` 排序返回与断言一致 |
+| `ModsZipTests` | `ZipArchive`、`ZipEntry`、`ZipArchiveError`、`ZipTestBuilder` | `parse(data:)`/`safePath(_:)` 标签一致；`ZipEntry.name/data` 存在；`pathTraversal(_)` case 对齐；`makeZip(entries:)` 元组字段 `name/data/method` 与构造器一致 |
+| `ZipTestBuilder` | CZlib（`Sources/CZlib/shim.h` → `<zlib.h>`） | `z_stream`/`Bytef`/`uInt`/`deflateInit2_`/`deflateEnd`/`deflate`/`zlibVersion` 均由 modulemap `export *` 暴露；本地方法名 `deflateStream` 避让 C `deflate`（模式 P）；`UnsafeMutablePointer<Bytef>(mutating:)` 为合法可变指针构造器，与 `ZipArchive` 同口径 |
+| `SyncCodingTests` | `SyncedSettingsRecord`/`SyncedDualTheme`/`SyncedThemeRecord`/`SyncRemoteState`（`Sync/SyncModels.swift`）、`Theme`（`Core/Models.swift`） | 各构造器标签 `schemaVersion:updatedAt:data:`、`light:dark:`、`fingerprint:theme:updatedAt:source:` 一致；`SyncRemoteState` 字段 `schemaVersion/settingsUpdatedAt/themesUpdatedAt/themeCount` 与 CodingKeys 对齐；`Theme` 初始化缺省 `fontStyle/animationIntensity` 可省略 |
+| `ThemePaletteTests` | `ColorPalette`/`LabColor`/`DualTheme`（`Theme/ColorPalette.swift`）、`Theme.fallback` | `extract(from:)`/`theme(from:name:)` 签名一致；`LabColor(l:a:b:r:g:bBlue:population:)` 字段与类型匹配（`population` Double，Int 字面量可推断）；`DualTheme.light/dark` 存在；`Theme.fallback` 为静态常量 |
+
+### 19.3 风险类别扫描结果
+
+- **参数标签 / 可选解包 / let-var**：6 文件内无 `as!` 强制转换、无 force-unwrap 下标、无 `accuracy` 类可选精度参数；测试方法未引用 MainActor 隔离类型。
+- **JSValue 显式 keyed subscript**：本批测试文件无 JSValue 调用；主程序内写入已统一 `setObject(_:forKeyedSubscript:)`（见 §17.3）。
+- **CZlib/z_stream 互操作**：`ZipTestBuilder` 与 `ZipArchive` 口径一致；`deflateStream` 避让本地符号遮蔽。
+- **括号配平**：6 文件经 `out/check_paren.py` 与 `out/balance.py` 差值均为 0。
+- 分区外测试（Sources/Stage/UI/Playback/Lyrics）不在本轮范围，未越界修改。
+

@@ -458,3 +458,18 @@
 - **Scalar/Character 十六进制**：`SourcesBCryptoTests.swift:22/37` 遍历 `String`/`Character`，`Character.isHexDigit` 为合法成员，未改动；仅 `unicodeScalars` 迭代得到的 `Unicode.Scalar` 需走 `.properties`。
 - `out/balance.py` 复查三个改动测试文件 paren/brace/bracket 差值全为 0。
 - 未改 `Folia/Core/`；未执行 git；临时脚本仅写 `out/`；本机无 Swift 工具链，改动待下次 CI macOS runner 编译确认。
+
+### 6.12 分区测试静态全审（零新增确认错误）
+
+> 范围：`FoliaTests` 中分区 B 四个文件——`SourcesBRequestTests.swift`、`SourcesBSessionTests.swift`、`SourcesBCryptoTests.swift`、`SpotifyBridgeResolutionTests.swift`；对照 `Folia/Sources/{Netease,Bodian,YTM,Spotify,AppleMusic}` 真实签名逐符号核对。其余 `SourcesA*` 及非分区测试不在本轮范围。
+
+**核对维度与结论**
+
+- **参数标签**：逐一比对调用点与源码签名——`YTMClient.contextBody(clientVersion:)`、`YTMParse.song(fromListItem:)`/`formats(from:)`/`parseDuration(_:)`、`SpotifyClient().authorizeURL(state:verifier:)`、`SpotifyNormalize.songOf(_:)`/`playlistOf(_:)`/`lrcTimestamp(_:)`、`NeteaseSource.song(fromRaw:)`、`BodianSource.song(fromRaw:)`、`AppleMusicAPI.song(fromItem:)`、`AppleMusicSource.parseTokenPair(_:)`、`NeteaseAPI.checkResponse(_:)`、`BodianAPI.mapUpstreamCode(_:message:)`、四个音源 `mapHTTPError`、`NeteaseCrypto.md5Hex(_:)`/`eapiEncrypt(path:body:)`/`eapiDecryptBody(hex:)`/`weapi(params:)`、`BodianCrypto.md5Hex(_:)`/`signQuery(path:params:body:)`/`plainLyrics(_:)`/`decodeWordTiming(_:)`、`SpotifyPKCE.challenge(verifier:)`/`base64url(_:)`、`SpotifyAudioCipher.keyBytes(hex:)`/`ctrBlock(at:)`/`decrypt(key:offset:bytes:)`。标签与实参顺序全部匹配；仅 SpotifyClient `mapHTTPError` 需 `operation:`（round27 已补）。
+- **可选解包 / 类型**：`Song.durationMs: Int?`、`album: AlbumRef?`、`data: [String: JSONValue]?`、`lyricIds: [String: String]?`、`PlaylistSummary.trackCount: Int?`/`creator: String?`、`JSONValue.stringValue: String?` 与测试链上的 `?` 解包一致；`SourceError.code: SourceErrorCode`；`HTTPError.badStatus(Int, Data)`/`invalidURL(String)` 调用形态正确。`SpotifySession`/`AppleMusicSession` 成员化初始化器标签、`premium: Bool?`、`isExpiring`、`webChannelReady` 字段口径与测试一致。
+- **隔离（MainActor）**：分区内被 `@MainActor` 标注且被测试引用的类型仅 `AppleMusicSource`（`parseTokenPair`）；测试方法 round27 已标 `@MainActor`。`SpotifyAudioResolver` 虽为 `@MainActor`，测试只引用非隔离的 `SpotifyAudioCipher`，无隔离冲突。`AppleMusicAPI`/`NeteaseSource`/`SpotifyNormalize`/`YTMParse`/`BodianSource` 均非 actor 隔离，静态调用合法。
+- **Scalar / Character 成员**：`SourcesBCryptoTests:22/37` 作用于 `Character`（`Character.isHexDigit` 合法）；`SpotifyBridgeResolutionTests:34` 作用于 `Unicode.Scalar`，round27 已改 `.properties.isHexDigit`。
+- **import**：四个文件均 `import XCTest` + `@testable import Folia`（`SpotifyBridgeResolutionTests` 契约类型为测试内本地定义，不依赖 Folia 符号）；无缺失/多余导入。
+- **括号配平**：`out/balance.py` 复查四个文件 paren/brace/bracket 差值全为 0。
+
+**本轮修复数：0（零新增确认错误）**；round27 已修项保持不动。未改 `Folia/Core/`；未执行 git；临时脚本仅写 `out/`；本机无 Swift 工具链，结论待下次 CI macOS runner 编译复核。

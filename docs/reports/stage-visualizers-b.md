@@ -775,3 +775,55 @@ App 主 target 已全绿，仅 FoliaTests 编译失败；清单 `out/ci-fail-27-
 - 改动文件：`FoliaTests/StageDioramaFormationTests.swift`；未越界改其他目录。
 - 括号配平：`()`=39/39、`{}`=13/13、`[]`=5/5，配平。
 - 本机仍无法编译运行；本轮测试修复待 CI 测试 target 全绿验证，既有保留 warning 一并待后续轮评估。
+
+---
+
+## 20. CI 修复记录（ci-fail-29，测试 target 7 错，3 文件，全属舞台B）
+
+App 主 target 持续全绿，仅 FoliaTests 编译失败；清单 `out/ci-fail-29-tests.txt`，本轮 7 错全部落在本分区 Stage/Diorama 测试。Core 冻结；除下列测试文件外未改其他目录，未做 git 操作，脚本仅写 `out\`。
+
+### 20.1 命中并修复（逐文件计数）
+
+**`FoliaTests/StageHandoffIncomingTests.swift` — 5 错 / 2 处修法覆盖**
+
+| # | 原始行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 12:18 | `cannot assign to property: 'incoming' is a 'let' constant`：`makeSong` 返回的 `Song` 被 `var incoming` 声明，随后对 `incoming.coverUrl` 赋值；原写法为 `let` | 改为 `var incoming`（`Song.coverUrl` 在 Core `Models.swift:42` 即 `public var`，可变异；未重新构造实例，保持测试语义） |
+| 2 | 26:32 | `cannot convert value of type 'Double?' to expected argument type 'Double'`：`mapped?.currentTime` 为可选，传入 `XCTAssertEqual(_:_:accuracy:)`（accuracy 断言要求非可选 Double） | `guard let mapped = ... else { XCTFail(); return }` 解包后比较 `mapped.currentTime`；不用 `?? 0` 掩盖，缺失即失败 |
+| 3 | 28:32 | 同型：`mapped?.progress` 可选 | 同上解包后比较 `mapped.progress` |
+| 4 | 41:32 | 同型：`testProgressClamped` 中 `mapped?.progress` 可选 | 同 `guard let mapped` 解包后比较 `mapped.progress` |
+
+**`FoliaTests/StageVideoLayerPersistenceTests.swift` — 1 错 / 1 处**
+
+| # | 原始行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 5 | 28:40 | `cannot convert value of type 'Double?' to expected argument type 'Double'`：`back["qq:DEF"]?.opacity` 为可选 Double，传入 accuracy 断言 | `guard let backEntry = back["qq:DEF"] else { XCTFail(); return }` 先解包字典条目，再比较 `backEntry.opacity`（`VideoLayerConfig.opacity` 在 Core `Visualizer.swift:240` 为非可选 Double）；不用 `?? 0` |
+
+**`FoliaTests/StageLucideIconTests.swift` — 2 错 / 1 处**
+
+| # | 原始行 | 错误 | 修复 |
+| --- | --- | --- | --- |
+| 6 | 35:15 | `value of type 'CGPath' has no member 'getBoundingRect'`：CGPath 没有 `getBoundingRect(_:)` inout 方法 | 改读属性 `path.boundingBox`（`let smallBounds = small.boundingBox`） |
+| 7 | 36:15 | 同型：`large.getBoundingRect(&largeBounds)` | 改 `let largeBounds = large.boundingBox`；断言 `largeBounds.width > smallBounds.width` 不变；移除原 `var smallBounds/largeBounds = CGRect.zero` 占位变量 |
+
+### 20.2 全分区测试静态全审（不止修本轮 7 处）
+
+对照源码真实签名，把本分区 8 个 Stage/Diorama 测试文件逐一过目：参数标签、可选解包、CGPath API、let/var、simd import、断言两侧类型。
+
+- **参数标签核对通过**：
+  - `stageBuildIncomingHandoff(currentSeed:handoff:theme:)`（`StageSongHandoff.swift:88`）；`PlaybackHandoff(incomingSong:progress:incomingLyrics:incomingTheme:incomingCurrentTime:)`（`Core/Playback.swift:69`）。
+  - `buildPartitaSequentialLayout(line:theme:windowHeight:tuning:)`（`PartitaLayout.swift:112`）；`PartitaOverlapRow(widthsEm:wordConfigs:config:rtl:)`、`PartitaWordConfig(id:x:y:rotate:scale:marginBottomRem:alignSelf:passedRotate:)`、`PartitaGlowPose(scale:rotate:passedRotate:)`（`PartitaOverlap.swift:19,65`、`PartitaLayout.swift:7`）；`getPartitaOverlapSpacing(rows:)`、`getGlowWordReach(width:fontSize:pose:)`（`PartitaOverlap.swift:35,106`）。
+  - `StageVideoLayerGeometry.aspectFillScale(video:view:)`、`centerPixels(centerX:centerY:view:)`、`baseTransform(frame:video:view:)`、`applyPan(previous:translationPx:view:)`、`applyPinch(previous:factor:)`、`applyRotation(previous:deltaRadians:)`（`StageVideoLayerFrame.swift:9,21,26,36,45,51`）。
+  - `getDioramaShot(lineIndex:lines:seed:subMode:)`、`buildDioramaFormation(lineIndex:lines:seed:shot:volumeScale:)`、`buildDioramaPath(count:seed:)`、`getDioramaTextPlacement(lineIndex:seed:weaveScale:)`（`DioramaFormation.swift:223,351,36,90`）。
+- **可选解包核对**：`StageHandoffMappingTests`（`stageProgressSince`/`mapStageTrackHandoffProgress` 返回非可选 Double）、`StageDioramaTextMeasureTests`（`dioramaMeasureTextWidth` 返回非可选 CGFloat）、`StageVideoLayerFrameTests`（transform/frame/center 字段均非可选）、`StageVideoLayerPersistenceTests` 其余两条断言两侧非可选；除本轮修的 4 处 accuracy 可选外，无第二处可选传入 accuracy 断言。
+- **CGPath API**：全分区仅 `StageLucideIconTests` 使用 CGPath，已改 `boundingBox`；无残留 `getBoundingRect`/`CGPathGetBoundingBox` 混用。
+- **let/var 变异**：`LyricLine.blockIndex/songPart/isChorus`（`Core/Models.swift:171,172,177`）均为 `var`；`Song.coverUrl` 为 `var`；测试内仅本轮 `incoming` 一处 `let` 被赋值，已改 `var`。
+- **simd import**：全分区仅 `StageDioramaFormationTests` 使用 `simd_length`，`import simd` 已在（round27 补入）；无其他 simd 符号漏引入。
+- **括号配平自查**（本轮改动的 3 个文件）：`StageHandoffIncomingTests.swift` `()`=29/29、`[]`=3/3、`{}`=7/7；`StageVideoLayerPersistenceTests.swift` `()`=26/26、`[]`=4/4、`{}`=5/5；`StageLucideIconTests.swift` `()`=22/22、`[]`=1/1、`{}`=6/6。
+- 清单中其余错误属音源/桥/歌词/其他视觉器分区（SourcesACrypto/SourcesBRequest/SourcesBSession/SpotifyBridgeResolution/Classic/Cadenza/Fume/Shared 等），不在本分区处理范围。
+
+### 20.3 自查与保留项
+
+- 改动文件：`FoliaTests/StageHandoffIncomingTests.swift`、`FoliaTests/StageVideoLayerPersistenceTests.swift`、`FoliaTests/StageLucideIconTests.swift`；未越界改 Core 或其他目录。
+- 动效参数、13 镜头编队、擒纵齿数 24/秒轮 15、刚度/阻尼规格零改动。
+- 本机仍无法编译运行；本轮测试修复待 CI 测试 target 全绿验证。既有保留 warning（`StageStyleTransition` Sendable、`StageVideoLayerView` 废弃 API 与主隔离闭包引用）待后续轮评估；Metal 管线与单测同样待真机/Xcode 首构建核对。

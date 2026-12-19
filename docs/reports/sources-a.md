@@ -374,6 +374,20 @@
 - **同类核对**：全 FoliaTests 扫描 `Data(hexString:)` / `hex:` 构造调用；本分区仅此两处；其余 `hex:` 为函数参数（`qrcDecrypt(hex:)`），不构成 init 重载。
 - 括号配平自查；行为与加解密语义不变；Core 冻结；未改 `project.yml`；范围外测试错误（SourcesB / SpotifyBridge / StageDiorama）归其它分区未触碰。
 
+### 4.28 测试 target 静态全审记录（音源A 分区，零新增修复）
+- **范围**：FoliaTests 中 6 个 SourcesA* 文件：`SourcesACryptoTests` / `SourcesAIdMappingTests` / `SourcesAIndexTests` / `SourcesAQrLoginTests` / `SourcesASignatureTests` / `SourcesASubsonicTests`。
+- **核对维度**：参数标签、可选解包（断言接收非可选）、let/var、import、API 名、MainActor 调用、init 重载歧义；逐条对照 `Folia/Sources/{Local,Navidrome,Kugou,QQ,Shared}` 真实签名与 Core Models。
+- **核对结果（零命中新错）**：
+  - **Crypto**：`md5Hex / sha256Hex / hexToBytes / krcDecrypt / decompressZlib / qrcDecrypt / randomString` 标签与返回类型一致；round27 的 `Data(hexString:)` 显式 `Data` 标注保留，未改回。
+  - **IdMapping**：`KugouModels.mapSong`、`QQModels.mapSong / songMid(of:) / numericSongId(of:) / mapPlaylistSummary` 签名一致；读取的 `Song.source/id/publicId/lyricIds/data`、`PlaylistSummary.source/id/name/trackCount` 字段存在；断言可选比较成立。
+  - **Index**：`LocalIndexStore.init(dbPath:) / open() / replaceTracks(_:) / search(keyword:) / albums() / artists() / folders() / tokenize(_:)` 签名一致；`LocalTrack` 成员标签与模型一致，可选成员由合成成员式 init 给 nil 默认；分组元组字段名匹配。
+  - **Signature**：`KugouCrypto.liteSalt / webSalt / androidSignature(params:body:) / webSignature(params:) / anonymousSearchSignature(params:now:) / trackKey(hash:mid:userid:appid:) / freshMid() / freshDfid()` 签名一致；trackKey 拼接口径与测试向量一致。
+  - **Subsonic**：`NavidromeClient.init() / Config(serverURL:username:password:) / queryParams(config:) / authToken(password:salt:) / streamURL(config:songID:format:) / coverArtURL(config:coverArtID:size:)` 签名一致；Config 成员式 init 标签匹配。
+  - **QrLogin**：`QQPtlLoginSession.ptuiArguments(_:) / ptqrtoken(of:) / webGtk(pSkey:)` 签名一致；返回 Int，掩码 `0x7fffffff` 与断言区间一致。
+- **MainActor 核对**：测试构造的 `LocalIndexStore`、`NavidromeClient` 均为非隔离类型；未在测试上下文直接调用 `@MainActor` 方法（`NavidromeClient.save` 等未被引用）。
+- **未修项**：本轮无确证签名/类型错，未做推测重构；范围外测试文件（SourcesB / SpotifyBridge / Stage / Playback / UI / Mods / Lyric）未触碰。
+- Core 冻结；未执行 git；未改 `project.yml`；行为与加解密语义不变。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。

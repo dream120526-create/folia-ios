@@ -290,3 +290,14 @@
 1. `AudioAnalysisProvider.swift:91` — `vDSP_vmul(&padded, …, &padded, …)` 同一数组同时作源与目的 inout 实参，触发 overlapping access（独占访问冲突）。拆出独立目的数组 `windowed`：`padded × window → windowed`，后续 packedRe/packedIm 读取改用 `windowed`；`padded` 仅作源。行为（加窗后样本）不变。
 
 **同类清查**：分区内其余 vDSP 调用（`vDSP_hann_window` 单数组原地、`DSPSplitComplex` 持指针后 `vDSP_fft_zrip`）无 inout 别名；`withUnsafe*` 闭包内无对原变量的二次读写；Widget 无 vDSP/unsafe 指针调用；播放相关测试无同类形态（crypto/zip 测试属其他分区，未触碰）。配平自查通过；未执行 git 操作。
+
+### 测试 target 静态全审（播放/Widget 相关测试）— 零命中
+
+对照 `Folia/Playback/`、`FoliaWidget/` 与 `Folia/Core/` 真实签名逐文件核查 6 个分区测试：`PlaybackQueueTests`、`PlaybackCurveTests`（含 `AnalysisBandTests`/`BeatTracker`）、`PlaybackExternalRouteTests`、`RecentHistoryTests`、`PlaybackAudioOptionsTests`（已修的 crushSteps/curve 两处保持现状）、`SpotifyBridgeResolutionTests`；Widget 无对应测试文件。
+
+核查项与结论：
+- **参数标签**：`PlaybackQueue(songs:startAt:repeatMode:shuffleEnabled:randomIndex:)`、`insertNext/remove(at:)/move(from:to:)/jump(to:)`、`nextIndex()/previousIndex()`；`CrossfadeCurve.outGain/inGain/headroomAttenuation/clampCrossfade`；`AnalysisBands.binIndex(for:sampleRate:fftSize:)/bandEnergy/snapshot`；`PlaybackExternalRoute.driver(for:)/matches(status:song:)/snapshotFields(status:song:fallbackPosition:fallbackDuration:)/isEnded(status:duration:)`；`CacheEvictionPolicy.evictedUids(entries:limitBytes:)`；`PlaybackFailurePolicy.decision(error:attempt:autoSkipUnplayable:)`；`AudioEQ.normalizeGains`、`AudioEffects.clamp(_:_:)`、`SignalDsp.crushSteps/saturationCurve`——标签与签名全部一致。
+- **可选/解包**：`XCTAssertEqual` 两侧类型一致（Double/Float 字面量正确推断）；`BeatEvent?` 经 `??`/`== true` 比较；`ExternalPlaybackStatus` 可选 songId 处理与源码契约一致；无 `as!` 强转。
+- **隔离域**：`RecentHistoryTests`、`PlaybackExternalRouteTests` 标 `@MainActor`，与 `RecentPlayHistory`/`ExternalPlaybackDriving`/`externalPlayback` 隔离域一致；纯逻辑测试无隔离标注。
+- **import/API 名**：无缺失 `@testable import Folia`；无 UIBezierPath/CGPath/Unicode 成员名误用；`properties.isHexDigit` 为合法 API。
+- **未改动项**：`RecentHistoryTests` 两处 `UserDefaults(suiteName:)!` 为既有测试骨架（suiteName 合法），非编译错误，未改；未做推测性重构；未引入假数据。配平自查通过；未执行 git 操作。
