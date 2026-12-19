@@ -83,7 +83,12 @@ final class NetworkErrorClassificationTests: XCTestCase {
     func testHTTPAuthAndRateLimitMappings() {
         let unauthorized = SourceHTTPError.make(HTTPError.badStatus(401, Data()), operation: "搜索")
         XCTAssertEqual(unauthorized.code, .authRequired)
-        XCTAssertEqual(HomeViewModel.message(for: unauthorized), FoliaStrings.loginExpired)
+        // 有具体错误详情时直接展示详情（「搜索: 登录态已失效」），而不是吞成笼统的「登录已过期」。
+        XCTAssertEqual(HomeViewModel.message(for: unauthorized), unauthorized.message)
+        XCTAssertTrue(HomeViewModel.message(for: unauthorized).contains("登录态已失效"))
+        XCTAssertNotEqual(HomeViewModel.message(for: unauthorized), FoliaStrings.weakNetwork)
+        // 只有空详情的鉴权失败才回落到通用登录过期文案。
+        XCTAssertEqual(HomeViewModel.message(for: SourceError(.authRequired, "")), FoliaStrings.loginExpired)
 
         let forbidden = SourceHTTPError.make(HTTPError.badStatus(403, Data()), operation: "搜索")
         XCTAssertEqual(forbidden.code, .notAvailable)
