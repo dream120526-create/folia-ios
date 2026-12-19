@@ -81,6 +81,27 @@ final class FoliaWallUITests: XCTestCase {
         return false
     }
 
+    /// 轮询直到元素消失。实测 XCTNSPredicateExpectation(object: XCUIElement, "exists == false")
+    /// 会在元素已消失后仍超时（DBG close tap done: exists=false 但等待失败），改为自己读 exists 轮询。
+    private func waitUntilGone(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if !element.exists { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        return false
+    }
+
+    /// 轮询直到元素 label 包含指定文本（同样避开 XCTNSPredicateExpectation 的不稳定表现）。
+    private func waitForLabel(_ element: XCUIElement, contains text: String, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if element.exists, element.label.contains(text) { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        return false
+    }
+
     /// 播放页 chrome 4 秒自动隐藏：若关闭按钮已淡出（frame 无效），点一下舞台唤回再关闭。
     /// 舞台有常驻动画，XCTest 每次交互前的 idle 等待可能超过 4 秒，所以按「唤回 → 立刻按坐标点关闭 → 确认已收起」循环，最多 3 轮。
     private func closePlayer(_ app: XCUIApplication) {
@@ -112,9 +133,7 @@ final class FoliaWallUITests: XCTestCase {
             // 改用元素自身的 activation point 点击（hittable=true 已确认）。
             close.tap()
             print("DBG close tap done: state=\(chromeState(app)) exists=\(close.exists)")
-            dismissed = XCTWaiter().wait(
-                for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: close)],
-                timeout: 3) == .completed
+            dismissed = waitUntilGone(close, timeout: 3)
         }
         XCTAssertTrue(dismissed, "播放页关闭按钮应可见可点击（点舞台唤回 chrome）")
     }
@@ -151,9 +170,7 @@ final class FoliaWallUITests: XCTestCase {
         XCTAssertTrue(enqueue.waitForExistence(timeout: 3), "聚焦卡应有加入队列按钮")
         XCTAssertTrue(enqueue.isHittable)
         enqueue.tap()
-        let queued = NSPredicate(format: "label CONTAINS %@", "已在队列")
-        expectation(for: queued, evaluatedWith: enqueue, handler: nil)
-        waitForExpectations(timeout: 4)
+        XCTAssertTrue(waitForLabel(enqueue, contains: "已在队列", timeout: 4), "加入队列后按钮应变成「已在队列」")
         attachScreenshot("03-focus-enqueued")
 
         // 点聚焦卡播放键：只开始播放，不自动打开播放页（上游语义），底部出现迷你播放条。
@@ -161,9 +178,7 @@ final class FoliaWallUITests: XCTestCase {
         let miniBar = app.buttons["wall-mini-player"].firstMatch
         XCTAssertTrue(miniBar.waitForExistence(timeout: 8), "点播放键后应开始播放并出现底部迷你播放条")
         XCTAssertFalse(app.buttons["player-close"].firstMatch.exists, "聚焦卡播放键不应自动跳进播放页")
-        let pause = NSPredicate(format: "label CONTAINS %@", "暂停")
-        expectation(for: pause, evaluatedWith: playButton, handler: nil)
-        waitForExpectations(timeout: 8)
+        XCTAssertTrue(waitForLabel(playButton, contains: "暂停", timeout: 8), "播放后聚焦卡播放键应显示「暂停」，实际：\(playButton.label)")
         XCTAssertTrue(miniBar.label.contains("雨爱"), "迷你播放条应显示当前曲《雨爱》，实际：\(miniBar.label)")
         attachScreenshot("04-focus-playing-mini-bar")
 
