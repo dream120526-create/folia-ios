@@ -48,7 +48,7 @@ public struct PlayerView: View {
         .background(Color(css: "#0B0B10"))
         // SwiftUI 的 onTapGesture 在这层叠满 UIViewRepresentable 的舞台上报不到单击，
         // 用窗口级手势识别器兜底：点播放页任意位置唤回 chrome（不抢按钮/拖动）。
-        .background(PlayerWindowTapCatcher(onTap: { revealChrome() }))
+        .background(PlayerWindowTapCatcher(isActive: !chromeVisible, onTap: { revealChrome() }))
         // 与视频层的拖动手势并行识别单击；自动隐藏后仍可通过点舞台唤回关闭按钮。
         .simultaneousGesture(TapGesture().onEnded { revealChrome() })
         .onChange(of: playback.isPlaying) { isPlaying in
