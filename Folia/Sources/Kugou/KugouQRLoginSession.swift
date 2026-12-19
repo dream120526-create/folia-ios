@@ -43,8 +43,13 @@ public final class KugouQRLoginSession: QRLoginSession, @unchecked Sendable {
             confirmed = true
             let token = SourceJSON.string(data["token"]) ?? ""
             let userid = SourceJSON.string(data["userid"]) ?? SourceJSON.string(data["user_id"]) ?? ""
+            let dfid = SourceJSON.string(data["dfid"]) ?? ""
+            guard !token.isEmpty, !userid.isEmpty else {
+                return .expired
+            }
             let account = UserAccount(id: userid, nickname: userid)
-            KugouClient.saveSession(cookie: nil, token: token, userid: userid, dfid: nil, account: account)
+            KugouClient.saveSession(cookie: nil, token: token, userid: userid,
+                                    dfid: dfid.isEmpty ? nil : dfid, account: account)
             return .confirmed(account)
         default:
             return .waiting

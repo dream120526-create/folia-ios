@@ -102,7 +102,15 @@ public final class KugouClient: @unchecked Sendable {
     }
 
     private var defaultParams: [String: String] {
-        let dfid = Keychain.get(KugouKeychain.dfid) ?? KugouCrypto.freshDfid()
+        let dfid: String
+        if let stored = Keychain.get(KugouKeychain.dfid), !stored.isEmpty {
+            dfid = stored
+        } else {
+            // 设备标识首次生成后落盘复用：每请求 fresh 会让网关把登录态判成失效（152）。
+            let fresh = KugouCrypto.freshDfid()
+            Keychain.set(fresh, for: KugouKeychain.dfid)
+            dfid = fresh
+        }
         let mid = KugouCrypto.freshMid()
         var params: [String: String] = [
             "dfid": dfid, "mid": mid, "uuid": "-",

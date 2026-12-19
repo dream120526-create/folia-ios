@@ -213,7 +213,10 @@ private struct SourceRow: View {
         }
         .padding(12)
         .foliaGlass(tier: .thin, cornerRadius: 14)
-        .sheet(isPresented: $showLogin, onDismiss: { account = source.currentAccount }) {
+        .sheet(isPresented: $showLogin, onDismiss: {
+            account = source.currentAccount
+            if account != nil { env.sources.enable(source.id) }
+        }) {
             SourceLoginSheet(source: source)
         }
         .onAppear { account = source.currentAccount }

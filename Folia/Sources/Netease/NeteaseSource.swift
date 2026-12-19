@@ -273,11 +273,15 @@ final class NeteaseQRLoginSession: QRLoginSession {
         guard !cancelled else { return .expired }
         let (code, cookie) = try await api.qrLoginPoll(key: key)
         switch code {
-        case 200:
+        // 公开协议：800 过期 / 801 待扫 / 802 已扫待确认 / 803 授权成功（兼容旧网关的 200）。
+        case 200, 803:
             var session = NeteaseSession.load()
             if let cookie { session.apply(setCookieHeaders: [cookie]) }
+            // 必须先把 cookie 落盘再调 accountDetail（api 每次请求从 Keychain 重新读会话）。
+            session.save()
             let json = try await api.accountDetail()
             let account = try NeteaseSource.account(from: json)
+            session = NeteaseSession.load()
             session.account = account
             session.save()
             return .confirmed(account)

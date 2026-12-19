@@ -197,22 +197,44 @@ public final class SourceRegistry: ObservableObject {
     public static let shared = SourceRegistry()
     @Published public private(set) var sources: [AudioSource] = []
     @Published public var enabledIds: Set<String> = [] {
-        didSet { UserDefaults.standard.set(Array(enabledIds), forKey: "sources.enabled") }
+        didSet {
+            guard !seedingDefaults else { return }
+            UserDefaults.standard.set(Array(enabledIds), forKey: "sources.enabled")
+        }
     }
+    /// 首次启动：所有内置/在线音源注册期间都默认启用，全部注册完再一次性落盘。
+    private var seedingDefaults = false
 
     private init() {
         if let saved = UserDefaults.standard.array(forKey: "sources.enabled") as? [String] {
             enabledIds = Set(saved)
+        } else {
+            seedingDefaults = true
         }
     }
 
     public func register(_ source: AudioSource) {
         sources.removeAll { $0.id == source.id }
         sources.append(source)
-        if UserDefaults.standard.object(forKey: "sources.enabled") == nil {
+        if seedingDefaults {
+            // 首次启动不写盘的插入：didSet 里 guard seedingDefaults 拦住了 UserDefaults 写入，
+            // 否则首个注册的 local 一 insert 就把 key 写死，后续在线音源全被排除在默认启用之外。
             enabledIds.insert(source.id)
         }
         objectWillChange.send()
+    }
+
+    /// 所有音源注册完毕后调用：把默认启用集合一次性写入 UserDefaults。
+    public func finishSeedingDefaults() {
+        guard seedingDefaults else { return }
+        seedingDefaults = false
+        UserDefaults.standard.set(Array(enabledIds), forKey: "sources.enabled")
+    }
+
+    /// 登录成功后自动启用该音源（否则登录了也不会进入首页/歌单/收藏聚合）。
+    public func enable(_ id: String) {
+        guard !enabledIds.contains(id) else { return }
+        enabledIds.insert(id)
     }
 
     public func source(_ id: String) -> AudioSource? { sources.first { $0.id == id } }

@@ -22,6 +22,9 @@ enum AppleMusicJSON {
 final class AppleMusicAPI {
     private let base = "https://api.music.apple.com/v1"
     private let session: HTTPSession
+    /// 网页登录通道的兜底传输（由 AppleMusicSource 注入）：网页会话通常拿不到 developer token，
+    /// 此时所有只读请求经隐藏 companion 页内 MusicKit JS 的 passthrough API 发出（自动带页内令牌）。
+    @MainActor var companionTransport: (@MainActor (_ method: String, _ path: String, _ query: [String: String], _ body: [String: Any]?) async throws -> Any)?
 
     init(session: HTTPSession = HTTPSession(name: "appleMusic")) {
         self.session = session
@@ -29,7 +32,26 @@ final class AppleMusicAPI {
 
     // MARK: 请求
 
+    @MainActor
     func request(method: String, path: String, query: [String: String] = [:], body: [String: Any]? = nil) async throws -> Any {
+        if let stored = AppleMusicSession.load(), stored.webChannelReady {
+            do {
+                return try await directRequest(method: method, path: path, query: query, body: body)
+            } catch let error as SourceError where error.code == .authRequired {
+                // 令牌过期/无效：回退页内 passthrough（页内 MusicKit 自己续期并附带正确令牌）。
+                if let transport = companionTransport {
+                    return try await transport(method, path, query, body)
+                }
+                throw error
+            }
+        }
+        if let transport = companionTransport {
+            return try await transport(method, path, query, body)
+        }
+        throw SourceError(.authRequired, "Apple Music 网页通道缺少令牌", httpStatus: 401)
+    }
+
+    private func directRequest(method: String, path: String, query: [String: String] = [:], body: [String: Any]? = nil) async throws -> Any {
         guard let stored = AppleMusicSession.load(), stored.webChannelReady else {
             throw SourceError(.authRequired, "Apple Music 网页通道缺少令牌", httpStatus: 401)
         }
@@ -38,15 +60,15 @@ final class AppleMusicAPI {
             "Music-User-Token": stored.musicUserToken,
             "Accept": "application/json",
         ]
-        var responseHeaders = headers
+        var requestHeaders = headers
         let response: HTTPResponse
         do {
             if let body {
-                responseHeaders["Content-Type"] = "application/json"
-                response = try await session.request(method, base + path, query: query, headers: responseHeaders,
+                requestHeaders["Content-Type"] = "application/json"
+                response = try await session.request(method, base + path, query: query, headers: requestHeaders,
                                                      body: try JSONSerialization.data(withJSONObject: body))
             } else {
-                response = try await session.request(method, base + path, query: query, headers: responseHeaders)
+                response = try await session.request(method, base + path, query: query, headers: requestHeaders)
             }
         } catch {
             throw Self.mapHTTPError(error)
@@ -98,7 +120,14 @@ final class AppleMusicAPI {
     func socialProfile() async throws -> UserAccount {
         let json = try await request(method: "GET", path: "/me/social-profile") as? [String: Any] ?? [:]
         let data = AppleMusicJSON.array(json["data"])
-        guard let first = data.first else { throw SourceError(.invalidResponse, "Apple Music 账号资料缺失") }
+        guard !data.isEmpty else {
+            // 部分 Apple ID 没有 social-profile；退化为按 music-user-token 生成稳定账号标识（对齐上游 accountStatus）。
+            let token = AppleMusicSession.load()?.musicUserToken ?? ""
+            guard !token.isEmpty else { throw SourceError(.authRequired, "Apple Music 账号资料缺失", httpStatus: 401) }
+            let digest = SourceCrypto.sha256Hex("folia-apple-music:music-user-token:\(token)")
+            return UserAccount(id: String(digest.prefix(24)), nickname: "Apple Music", avatarUrl: nil)
+        }
+        let first = data.first
         let item = AppleMusicJSON.object(first)
         let attrs = AppleMusicJSON.object(item["attributes"])
         let id = AppleMusicJSON.string(item["id"])

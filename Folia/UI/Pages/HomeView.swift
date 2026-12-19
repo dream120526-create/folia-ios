@@ -46,11 +46,19 @@ final class HomeViewModel: ObservableObject {
 
     static func message(for error: Error) -> String {
         guard let sourceError = error as? SourceError else { return FoliaStrings.exploreFailed }
+        let detail = sourceError.message.trimmingCharacters(in: .whitespacesAndNewlines)
         switch sourceError.code {
         case .network, .rateLimited:
             return FoliaStrings.weakNetwork
         case .authRequired:
+            // 区分「未登录」「需要验证/会话无效」与真正的登录过期，避免所有鉴权失败都笼统显示「登录已过期」。
+            if detail.contains("未登录") || detail.contains("尚未登录") { return FoliaStrings.loginRequired }
+            if !detail.isEmpty { return detail }
             return FoliaStrings.loginExpired
+        case .notAvailable, .regionBlocked, .copyrightBlocked, .vipRequired:
+            return detail.isEmpty ? FoliaStrings.exploreFailed : detail
+        case .notConfigured:
+            return detail.isEmpty ? FoliaStrings.loginRequired : detail
         default:
             return FoliaStrings.exploreFailed
         }

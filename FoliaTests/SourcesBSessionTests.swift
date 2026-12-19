@@ -31,7 +31,7 @@ final class SourcesBSessionTests: XCTestCase {
 
     func testNeteaseHTTPErrorMapping() {
         XCTAssertEqual(NeteaseAPI.mapHTTPError(HTTPError.badStatus(401, Data())).code, .authRequired)
-        XCTAssertEqual(NeteaseAPI.mapHTTPError(HTTPError.badStatus(403, Data())).code, .authRequired)
+        XCTAssertEqual(NeteaseAPI.mapHTTPError(HTTPError.badStatus(403, Data())).code, .notAvailable)
         XCTAssertEqual(NeteaseAPI.mapHTTPError(HTTPError.badStatus(429, Data())).code, .rateLimited)
         XCTAssertEqual(NeteaseAPI.mapHTTPError(HTTPError.badStatus(503, Data())).code, .network)
         XCTAssertEqual(NeteaseAPI.mapHTTPError(HTTPError.invalidURL("x")).code, .invalidResponse)
@@ -48,7 +48,7 @@ final class SourcesBSessionTests: XCTestCase {
 
     func testBodianHTTPErrorMapping() {
         XCTAssertEqual(BodianAPI.mapHTTPError(HTTPError.badStatus(401, Data())).code, .authRequired)
-        XCTAssertEqual(BodianAPI.mapHTTPError(HTTPError.badStatus(403, Data())).code, .authRequired)
+        XCTAssertEqual(BodianAPI.mapHTTPError(HTTPError.badStatus(403, Data())).code, .notAvailable)
         XCTAssertEqual(BodianAPI.mapHTTPError(HTTPError.badStatus(429, Data())).code, .rateLimited)
         XCTAssertEqual(BodianAPI.mapHTTPError(HTTPError.badStatus(502, Data())).code, .network)
     }
@@ -57,7 +57,7 @@ final class SourcesBSessionTests: XCTestCase {
 
     func testYTMHTTPErrorMapping() {
         XCTAssertEqual(YTMClient.mapHTTPError(HTTPError.badStatus(401, Data())).code, .authRequired)
-        XCTAssertEqual(YTMClient.mapHTTPError(HTTPError.badStatus(403, Data())).code, .authRequired)
+        XCTAssertEqual(YTMClient.mapHTTPError(HTTPError.badStatus(403, Data())).code, .notAvailable)
         XCTAssertEqual(YTMClient.mapHTTPError(HTTPError.badStatus(429, Data())).code, .rateLimited)
         XCTAssertEqual(YTMClient.mapHTTPError(HTTPError.badStatus(504, Data())).code, .network)
     }

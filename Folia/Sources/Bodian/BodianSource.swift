@@ -10,7 +10,10 @@ final class BodianSource: AudioSource {
     let capabilities: SourceCapabilities = [.search, .songs, .playbackAudio, .lyrics, .auth, .library, .catalog, .recommendations, .mutations]
     let supportedQualities: [AudioQuality] = [.low128, .high320, .lossless]
     var availability: SourceAvailability {
-        BodianSession.load()?.user != nil ? .ready : .needsConfiguration("请在设置中扫码登录波点音乐")
+        if let stored = BodianSession.load(), stored.user != nil, !stored.uid.isEmpty, !stored.token.isEmpty {
+            return .ready
+        }
+        return .needsConfiguration("请在设置中扫码登录波点音乐")
     }
 
     private let api: BodianAPI

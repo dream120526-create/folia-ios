@@ -56,26 +56,31 @@ final class YTMSource: AudioSource {
         let json = try await client.accountsList(cookie: cookie)
         var accountName = ""
         var accountId = ""
+        var gaiaId = ""
         YTMParse.walk(json) { renderer, key in
-            guard key == "accountItem" || key == "account" else { return }
-            let nameObj = YTMJSON.object(renderer["accountName"])
-            // accountName 常见形态是 runs 数组（[{text: ...}]），先取首个 run 文本，再回退 simpleText。
-            let runText: String = {
-                guard let first = YTMJSON.array(nameObj["runs"]).first else { return "" }
-                return YTMJSON.string(YTMJSON.object(first)["text"])
-            }()
-            accountName = runText.isEmpty ? YTMJSON.string(nameObj["simpleText"]) : runText
-            accountId = YTMJSON.string(renderer["channelId"])
-        }
-        if accountName.isEmpty {
-            // 兜底：读取首个 run 文本
-            YTMParse.walk(json) { _, key in
-                if key == "runs", accountName.isEmpty {
-                    let arr = YTMJSON.array(json[key])
-                    if let first = arr.first { accountName = YTMJSON.string(YTMJSON.object(first)["text"]) }
+            if key == "accountItem" || key == "account" {
+                if accountId.isEmpty {
+                    let cid = YTMJSON.string(renderer["channelId"])
+                    if !cid.isEmpty { accountId = cid }
                 }
             }
+            if key == "accountName", accountName.isEmpty {
+                let nameObj = YTMJSON.object(renderer[key])
+                let runText: String = {
+                    guard let first = YTMJSON.array(nameObj["runs"]).first else { return "" }
+                    return YTMJSON.string(YTMJSON.object(first)["text"])
+                }()
+                let resolved = runText.isEmpty ? YTMJSON.string(nameObj["simpleText"]) : runText
+                if !resolved.isEmpty { accountName = resolved }
+            }
+            // 真实 accounts_list 的账号 id 在 selectActiveIdentityEndpoint → supportedTokens[]
+            // → accountStateToken → obfuscatedGaiaId（不一定带 channelId）。
+            if key == "obfuscatedGaiaId", gaiaId.isEmpty {
+                let value = YTMJSON.string(renderer[key])
+                if !value.isEmpty { gaiaId = value }
+            }
         }
+        if accountId.isEmpty { accountId = gaiaId }
         guard !accountId.isEmpty else { throw SourceError(.authRequired, "YouTube Music 会话无效") }
         return UserAccount(id: accountId, nickname: accountName.isEmpty ? "YouTube Music" : accountName)
     }
@@ -249,11 +254,26 @@ final class YTMWebLoginSession: QRLoginSession {
         completing = true
         defer { completing = false }
         let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-        let youtube = cookies.filter { $0.domain.lowercased().contains("youtube.com") }
-        guard youtube.contains(where: { $0.name == "SAPISID" && !$0.value.isEmpty }) else {
+        // SAPISID 等 Google 登录 Cookie 属于 .google.com 域，只筛 youtube.com 会漏掉它们。
+        let relevant = cookies.filter {
+            let domain = $0.domain.lowercased()
+            return domain.contains("youtube.com") || domain.contains("google.com")
+        }
+        let authNames: Set<String> = [
+            "SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID", "APISID",
+            "SID", "HSID", "SSID", "__Secure-1PSID", "__Secure-3PSID",
+            "__Secure-1PSIDTS", "__Secure-3PSIDTS", "LOGIN_INFO", "PAGE_ID", "SIDCC",
+        ]
+        guard relevant.contains(where: { authNames.contains($0.name) && !$0.value.isEmpty }) else {
             throw SourceError(.authRequired, "未检测到 YouTube 登录 Cookie，请完成登录后再点完成")
         }
-        let header = youtube.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        var byName: [String: String] = [:]
+        // 同名 Cookie 优先保留 youtube.com 域（更具体），其余用 google.com 兜底。
+        let sortedCookies = relevant.sorted { $0.domain.contains("youtube.com") && !$1.domain.contains("youtube.com") }
+        for cookie in sortedCookies where authNames.contains(cookie.name) && !cookie.value.isEmpty {
+            byName[cookie.name] = cookie.value
+        }
+        let header = byName.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
         let account = try await source.login(cookie: header)
         finish(.confirmed(account))
     }

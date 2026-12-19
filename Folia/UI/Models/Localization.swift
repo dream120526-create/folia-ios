@@ -158,6 +158,7 @@ public enum FoliaStrings {
     public static let signedIn = "已登录"
     public static let signedOut = "未登录"
     public static let loginExpired = "登录已过期"
+    public static let loginRequired = "请先在设置中登录音源"
     public static let notConfigured = "未配置"
     public static let sourceDisabled = "音源未启用"
     public static let username = "账号"

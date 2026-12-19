@@ -22,10 +22,13 @@ final class FavoritesViewModel: ObservableObject {
 
         var collected: [Song] = []
         var anyError: Error?
-        for source in library.enabledSources {
+        let sources = library.accountReadySources
+        var succeeded = 0
+        for source in sources {
             do {
                 let liked = try await source.favoriteSongs()
                 collected.append(contentsOf: liked)
+                succeeded += 1
             } catch {
                 anyError = error
             }
@@ -34,8 +37,12 @@ final class FavoritesViewModel: ObservableObject {
         var seen = Set<String>()
         songs = collected.filter { seen.insert($0.uid).inserted }
 
-        if songs.isEmpty, let err = anyError {
-            errorMessage = HomeViewModel.message(for: err)
+        if songs.isEmpty {
+            if sources.isEmpty {
+                errorMessage = FoliaStrings.loginRequired
+            } else if succeeded == 0, let err = anyError {
+                errorMessage = HomeViewModel.message(for: err)
+            }
         }
     }
 

@@ -155,6 +155,99 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
         await pause()
     }
 
+    // MARK: - 页内 Apple Music API 直通（与上游 companionRequests.cjs 同路线）
+
+    /// 通过页内 MusicKit JS 的 passthrough API（`mk.api.v3.music(path, options)`）发起只读请求。
+    /// MusicKit 会自动为请求附带页面的 developer token 与 music-user-token，因此不依赖从页面抠令牌
+    /// （`mk.developerToken` 在真机上可能取不到）。`path` 形如 `v1/me/library/playlists`。
+    /// 返回 Apple Music REST 响应体（含 `data` 字段的 JSON 对象）；HTTP 级失败映射为 SourceError。
+    func webRequest(path: String, query: [String: String], method: String = "GET", body: [String: Any]? = nil) async throws -> Any {
+        await ensureLoaded()
+        let relative = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        // AppleMusicAPI 的 path 相对 api.music.apple.com/v1 书写；页内 MusicKit passthrough 需完整 `v1/...`。
+        let normalized = relative.hasPrefix("v1/") ? relative : "v1/" + relative
+        var bodyString = ""
+        if let body, let encoded = try? JSONSerialization.data(withJSONObject: body),
+           let text = String(data: encoded, encoding: .utf8) {
+            bodyString = text
+        }
+        let jsBody = """
+        const mk = window.MusicKit && window.MusicKit.getInstance && window.MusicKit.getInstance();
+        if (!mk) return { ok: false, error: 'not-ready', status: 0 };
+        const modern = mk.api && mk.api.v3;
+        const legacy = mk.api;
+        const call = (modern && typeof modern.music === 'function') ? modern.music.bind(modern)
+          : (legacy && typeof legacy.music === 'function')
+            ? (path, options, opts) => opts ? legacy.music(path, options, opts.fetchOptions) : legacy.music(path, options)
+            : null;
+        if (!call) return { ok: false, error: 'api-unavailable', status: 0 };
+        const tryPaths = [arguments.path];
+        const alt = arguments.path.startsWith('/') ? arguments.path.slice(1) : '/' + arguments.path;
+        tryPaths.push(alt);
+        const mutating = !!(arguments.method && arguments.method !== 'GET');
+        const extra = {};
+        if (mutating) {
+          const fetchOptions = { method: arguments.method };
+          if (arguments.bodyText && arguments.bodyText.length) {
+            fetchOptions.body = arguments.bodyText;
+            fetchOptions.headers = { 'Content-Type': 'application/json' };
+          }
+          extra.fetchOptions = fetchOptions;
+        }
+        let lastError = '';
+        for (const pth of tryPaths) {
+          try {
+            const result = mutating
+              ? await call(pth, arguments.options || {}, extra)
+              : await call(pth, arguments.options || {});
+            const status = Number(result && result.status) || 0;
+            const data = (result && result.data) || {};
+            return { ok: true, status: status || 200, data: JSON.parse(JSON.stringify(data)) };
+          } catch (e) {
+            lastError = String((e && e.message) || e);
+            const status = Number((e && (e.status || e.statusCode || (e.response && e.response.status))) || 0);
+            if (status === 401 || status === 403) return { ok: false, error: lastError, status: status };
+            // 写请求不重试第二条路径（可能已到达服务端），只对读请求尝试斜杠变体。
+            if (mutating) return { ok: false, error: lastError, status: status };
+          }
+        }
+        return { ok: false, error: lastError || 'request-failed', status: 0 };
+        """
+        let result: Any?
+        do {
+            result = try await evaluate(jsBody, arguments: [
+                "path": normalized, "options": query, "method": method, "bodyText": bodyString,
+            ])
+        } catch {
+            throw SourceError(.network, "Apple Music 网页通道请求失败: \(error.localizedDescription)")
+        }
+        guard let dict = result as? [String: Any] else {
+            throw SourceError(.invalidResponse, "Apple Music 网页通道响应无法解析")
+        }
+        if dict["ok"] as? Bool == true {
+            let status = AppleMusicJSON.int(dict["status"]) ?? 200
+            let data = dict["data"] ?? [:]
+            let dataDict = AppleMusicJSON.object(data)
+            if status >= 400 || !AppleMusicJSON.array(dataDict["errors"]).isEmpty {
+                switch status {
+                case 401: throw SourceError(.authRequired, "Apple Music 登录态已失效", httpStatus: 401)
+                case 403: throw SourceError(.regionBlocked, "Apple Music 该地区/会员权益不可用", httpStatus: 403)
+                case 404: throw SourceError(.notAvailable, "Apple Music 资源不存在", httpStatus: 404)
+                default: throw SourceError(.invalidResponse, "Apple Music 请求失败（HTTP \(status)）", httpStatus: status)
+                }
+            }
+            return data
+        }
+        let status = AppleMusicJSON.int(dict["status"]) ?? 0
+        let message = AppleMusicJSON.string(dict["error"])
+        switch status {
+        case 401: throw SourceError(.authRequired, "Apple Music 登录态已失效", httpStatus: status)
+        case 403: throw SourceError(.regionBlocked, "Apple Music 拒绝访问（可能受版权/地区/会员权益限制）", httpStatus: status)
+        case 404: throw SourceError(.notAvailable, "Apple Music 资源不存在", httpStatus: 404)
+        default: throw SourceError(.invalidResponse, "Apple Music 网页通道失败: \(message.isEmpty ? "unknown" : message)", httpStatus: status)
+        }
+    }
+
     // MARK: - 账号 / 店铺区（页内 MusicKit JS 读取）
 
     /// 读账号：social-profile 优先；无资料时以 mk.musicUserToken 兜底标识（对齐上游 accountStatus）。

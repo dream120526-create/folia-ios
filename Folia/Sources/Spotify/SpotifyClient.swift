@@ -26,6 +26,8 @@ enum SpotifyJSON {
 /// 公开 Web API 对该登录一律 429，本客户端不调用 `api.spotify.com`。
 final class SpotifyClient {
     private let session: HTTPSession
+    private let refreshLock = NSLock()
+    private var refreshInFlight: Task<SpotifySession, Error>?
 
     init(session: HTTPSession = HTTPSession(name: "spotify")) {
         self.session = session
@@ -62,7 +64,31 @@ final class SpotifyClient {
     }
 
     /// 刷新 token；刷新 token 未变则沿用旧值。续期结果落 Keychain。
+    /// 并发 single-flight：刷新令牌会轮换，两个请求同时拿旧 RT 去换票会触发 invalid_grant 清会话，
+    /// 所以同一时刻只允许一个续期任务在途，其余调用等待同一个结果。
     func refresh() async throws -> SpotifySession {
+        let task: Task<SpotifySession, Error> = {
+            refreshLock.lock()
+            defer { refreshLock.unlock() }
+            if let existing = refreshInFlight { return existing }
+            let created = Task<SpotifySession, Error> { [weak self] in
+                guard let self else {
+                    throw SourceError(.authRequired, "Spotify 登录态缺失", httpStatus: 401)
+                }
+                defer {
+                    self.refreshLock.lock()
+                    self.refreshInFlight = nil
+                    self.refreshLock.unlock()
+                }
+                return try await self.performRefresh()
+            }
+            refreshInFlight = created
+            return created
+        }()
+        return try await task.value
+    }
+
+    private func performRefresh() async throws -> SpotifySession {
         guard let kept = SpotifySession.load(), !kept.refreshToken.isEmpty else {
             throw SourceError(.authRequired, "Spotify 登录态缺失", httpStatus: 401)
         }
@@ -186,9 +212,11 @@ final class SpotifyClient {
         } catch {
             // 401 续期后重试一次（对齐 bridge call：401 用新令牌重发）。
             if let http = error as? HTTPError, case .badStatus(401, _) = http {
-                let renewed = try await validToken(fresh: true)
-                response = try await session.postJSON(url, json: body, headers: headers.merging(
-                    ["Authorization": "Bearer \(renewed)"], uniquingKeysWith: { $1 }))
+                do {
+                    let renewed = try await validToken(fresh: true)
+                    response = try await session.postJSON(url, json: body, headers: headers.merging(
+                        ["Authorization": "Bearer \(renewed)"], uniquingKeysWith: { $1 }))
+                } catch { throw Self.mapHTTPError(error, operation: "Spotify 查询") }
             } else {
                 throw Self.mapHTTPError(error, operation: "Spotify 查询")
             }
@@ -212,9 +240,11 @@ final class SpotifyClient {
             response = try await session.get(url, headers: base)
         } catch {
             if let http = error as? HTTPError, case .badStatus(401, _) = http {
-                let renewed = try await validToken(fresh: true)
-                response = try await session.get(url, headers: base.merging(
-                    ["Authorization": "Bearer \(renewed)"], uniquingKeysWith: { $1 }))
+                do {
+                    let renewed = try await validToken(fresh: true)
+                    response = try await session.get(url, headers: base.merging(
+                        ["Authorization": "Bearer \(renewed)"], uniquingKeysWith: { $1 }))
+                } catch { throw Self.mapHTTPError(error, operation: "Spotify 读取") }
             } else {
                 if absent, let http = error as? HTTPError, case .badStatus(404, _) = http { return nil }
                 throw Self.mapHTTPError(error, operation: "Spotify 读取")
@@ -227,15 +257,24 @@ final class SpotifyClient {
     /// POST spclient 路径（新建歌单等）。
     func spclientPOST(_ path: String, body: [String: Any]) async throws -> [String: Any] {
         let token = try await validToken()
+        let headers: [String: String] = [
+            "Authorization": "Bearer \(token)",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        ]
         let response: HTTPResponse
         do {
-            response = try await session.postJSON(SpotifyConstants.spclientURL + path, json: body, headers: [
-                "Authorization": "Bearer \(token)",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            ])
+            response = try await session.postJSON(SpotifyConstants.spclientURL + path, json: body, headers: headers)
         } catch {
-            throw Self.mapHTTPError(error, operation: "Spotify 写入")
+            if let http = error as? HTTPError, case .badStatus(401, _) = http {
+                do {
+                    let renewed = try await validToken(fresh: true)
+                    response = try await session.postJSON(SpotifyConstants.spclientURL + path, json: body, headers: headers.merging(
+                        ["Authorization": "Bearer \(renewed)"], uniquingKeysWith: { $1 }))
+                } catch { throw Self.mapHTTPError(error, operation: "Spotify 写入") }
+            } else {
+                throw Self.mapHTTPError(error, operation: "Spotify 写入")
+            }
         }
         do { return try response.json() as? [String: Any] ?? [:] }
         catch { throw SourceError(.invalidResponse, "Spotify 响应解析失败") }

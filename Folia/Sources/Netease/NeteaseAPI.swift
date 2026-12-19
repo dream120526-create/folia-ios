@@ -126,8 +126,12 @@ final class NeteaseAPI {
     static func checkResponse(_ json: [String: Any]) throws {
         guard let code = NeteaseJSON.int(json["code"]) else { return }
         switch code {
-        case 301, -401, -460:
+        case 301, -200, -401, -460:
             throw SourceError(.authRequired, "网易云登录态已失效", httpStatus: 401)
+        case -462, 8821:
+            throw SourceError(.authRequired, "网易云要求安全验证，请在设置中重新登录", httpStatus: 401)
+        case -447, -410:
+            throw SourceError(.rateLimited, "网易云请求被风控拦截，请稍后再试", httpStatus: code)
         case 512:
             throw SourceError(.regionBlocked, "网易云该地区不可用", httpStatus: 403)
         case 408, 500:
@@ -142,7 +146,8 @@ final class NeteaseAPI {
             switch http {
             case .badStatus(let status, _):
                 switch status {
-                case 401, 403: return SourceError(.authRequired, "网易云登录态已失效", httpStatus: status)
+                case 401: return SourceError(.authRequired, "网易云登录态已失效", httpStatus: status)
+                case 403: return SourceError(.notAvailable, "网易云拒绝访问（可能受版权或地区限制）", httpStatus: status)
                 case 429: return SourceError(.rateLimited, "网易云请求过于频繁", httpStatus: status)
                 case 500...599: return SourceError(.network, "网易云服务暂不可用", httpStatus: status)
                 default: return SourceError(.invalidResponse, "网易云请求失败", httpStatus: status)
@@ -231,7 +236,17 @@ final class NeteaseAPI {
             "phone": phone, "password": md5Password,
             "rememberLogin": true, "countrycode": "86",
         ])
+        applyInlineCookie(from: json)
         return json
+    }
+
+    /// 有些网关只在响应 JSON 的 `cookie` 字段回会话串而不回 Set-Cookie 头；这里补一次合并落盘。
+    private func applyInlineCookie(from json: [String: Any]) {
+        let inline = NeteaseJSON.string(json["cookie"])
+        guard !inline.isEmpty else { return }
+        var stored = NeteaseSession.load()
+        stored.apply(setCookieHeaders: [inline])
+        stored.save()
     }
 
     /// 申请扫码 key；二维码内容由 key 拼成。
@@ -245,20 +260,20 @@ final class NeteaseAPI {
     }
 
     /// 轮询扫码状态：801 待扫 / 802 已扫待确认 / 800 过期 / 200 确认。
+    /// 与 NeteaseCloudMusicApi 的 `/weapi/login/qrcode/client/login` 一致：必须走 weapi 加密 POST
+    /// （params/encSecKey 表单），GET 带明文 key 会被服务端拒绝、永远停在等待。
     func qrLoginPoll(key: String) async throws -> (code: Int, cookie: String?) {
-        let response: HTTPResponse
-        do {
-            response = try await session.get(base + "/weapi/login/qrcode/client/login",
-                                            query: ["key": key, "type": "1"])
-        } catch {
-            throw Self.mapHTTPError(error)
-        }
-        persistCookies(from: response)
-        let json: [String: Any]
-        do { json = try response.json() as? [String: Any] ?? [:] }
-        catch { throw SourceError(.invalidResponse, "网易云扫码响应解析失败") }
+        let json = try await weapiPost(path: "/weapi/login/qrcode/client/login", body: [
+            "key": key, "type": 1,
+        ])
         let code = NeteaseJSON.int(json["code"]) ?? 0
         let cookie = NeteaseJSON.string(json["cookie"]).isEmpty ? nil : NeteaseJSON.string(json["cookie"])
+        if let cookie {
+            // JSON 里的 cookie 串是兜底（部分网关不回 Set-Cookie 头）；先落盘，后续 accountDetail 才带得上。
+            var stored = NeteaseSession.load()
+            stored.apply(setCookieHeaders: [cookie])
+            stored.save()
+        }
         return (code, cookie)
     }
 

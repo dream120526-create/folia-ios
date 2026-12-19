@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// YTM 内部 JSON 取值辅助
 enum YTMJSON {
@@ -66,6 +67,7 @@ final class YTMClient {
         ]
         if let cookie = cookieOverride ?? YTMSession.load()?.cookie, !cookie.isEmpty {
             headers["Cookie"] = cookie
+            for (k, v) in Self.authorizationHeaders(cookie: cookie, origin: origin) { headers[k] = v }
         }
         let response: HTTPResponse
         do {
@@ -79,7 +81,8 @@ final class YTMClient {
         catch { throw SourceError(.invalidResponse, "YouTube Music 响应解析失败") }
         if let error = json["error"] as? [String: Any],
            let code = YTMJSON.int(error["code"]) {
-            if code == 401 || code == 403 { throw SourceError(.authRequired, "YouTube Music 登录态已失效", httpStatus: code) }
+            if code == 401 { throw SourceError(.authRequired, "YouTube Music 登录态已失效", httpStatus: code) }
+            if code == 403 { throw SourceError(.notAvailable, "YouTube Music 拒绝访问（可能受版权或地区限制）", httpStatus: code) }
             throw SourceError(.invalidResponse, "YouTube Music 请求被拒绝（code \(code)）", httpStatus: code)
         }
         return json
@@ -90,7 +93,8 @@ final class YTMClient {
             switch http {
             case .badStatus(let status, _):
                 switch status {
-                case 401, 403: return SourceError(.authRequired, "YouTube Music 登录态已失效", httpStatus: status)
+                case 401: return SourceError(.authRequired, "YouTube Music 登录态已失效", httpStatus: status)
+                case 403: return SourceError(.notAvailable, "YouTube Music 拒绝访问（可能受版权或地区限制）", httpStatus: status)
                 case 429: return SourceError(.rateLimited, "YouTube Music 请求过于频繁", httpStatus: status)
                 case 500...599: return SourceError(.network, "YouTube Music 服务暂不可用", httpStatus: status)
                 default: return SourceError(.invalidResponse, "YouTube Music 请求失败", httpStatus: status)
@@ -100,6 +104,31 @@ final class YTMClient {
             }
         }
         return SourceError(.unknown, error.localizedDescription)
+    }
+
+    /// Google 账号请求头：Authorization: SAPISIDHASH <ts>_<SHA1(SAPISID origin ts)>。
+    static func authorizationHeaders(cookie: String, origin: String) -> [String: String] {
+        var map: [String: String] = [:]
+        for entry in cookie.split(separator: ";") {
+            let parts = entry.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let name = String(parts[0]).trimmingCharacters(in: .whitespaces)
+            let value = String(parts[1]).trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty, !value.isEmpty, map[name] == nil { map[name] = value }
+        }
+        guard let sapisid = map["SAPISID"] ?? map["__Secure-3PAPISID"] ?? map["__Secure-1PAPISID"],
+              !sapisid.isEmpty else { return [:] }
+        let timestamp = String(Int(Date().timeIntervalSince1970))
+        let input = "\(sapisid) \(origin) \(timestamp)"
+        let digest = Insecure.SHA1.hash(data: Data(input.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        var headers: [String: String] = [
+            "Authorization": "SAPISIDHASH \(timestamp)_\(digest)",
+            "X-Goog-AuthUser": "0",
+            "X-Origin": origin,
+        ]
+        if let pageId = map["PAGE_ID"], !pageId.isEmpty { headers["X-Goog-PageId"] = pageId }
+        return headers
     }
 
     // MARK: 业务端点

@@ -52,6 +52,11 @@ final class BodianAPI {
             throw SourceError(.notAvailable, "波点路径非法")
         }
         let stored = anonymous ? nil : BodianSession.load()
+        if !anonymous {
+            guard let stored, !stored.uid.isEmpty, !stored.token.isEmpty else {
+                throw SourceError(.authRequired, "波点尚未登录")
+            }
+        }
         var query = params
         query["uid"] = stored?.uid ?? "-1"
         query["token"] = stored?.token ?? ""
@@ -104,7 +109,8 @@ final class BodianAPI {
             switch http {
             case .badStatus(let status, _):
                 switch status {
-                case 401, 403: return SourceError(.authRequired, "波点登录态已失效", httpStatus: status)
+                case 401: return SourceError(.authRequired, "波点登录态已失效", httpStatus: status)
+                case 403: return SourceError(.notAvailable, "波点无权限访问该资源（可能受版权或地区限制）", httpStatus: status)
                 case 429: return SourceError(.rateLimited, "波点请求过于频繁", httpStatus: status)
                 case 500...599: return SourceError(.network, "波点服务暂不可用", httpStatus: status)
                 default: return SourceError(.invalidResponse, "波点请求失败", httpStatus: status)

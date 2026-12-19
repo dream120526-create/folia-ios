@@ -191,8 +191,9 @@ public final class NavidromeClient: @unchecked Sendable {
         let error = SourceJSON.dict(envelope["error"])
         let code = SourceJSON.int(error["code"])
         let message = SourceJSON.string(error["message"]) ?? "Subsonic 返回失败"
-        if code == 401 || code == 403 {
-            throw SourceError(.authRequired, message)
+        // Subsonic 错误码：40 账号/密码错、41/42 鉴权方式不兼容、50 用户不存在——都属登录凭据失效。
+        if let code, [40, 41, 42, 50, 401, 403].contains(code) {
+            throw SourceError(.authRequired, message, httpStatus: 401)
         }
         throw SourceError(.invalidResponse, "\(endpoint): \(message)")
     }

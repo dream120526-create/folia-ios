@@ -19,7 +19,10 @@ public final class QQAudioSource: AudioSource, @unchecked Sendable {
     public var displayName: String { "QQ 音乐" }
     public var markGlyph: String { "Q" }
     public var markColorHex: String { "#12B7F5" }
-    public var availability: SourceAvailability { .ready }
+    public var availability: SourceAvailability {
+        QQClient.currentAccount != nil && !(Keychain.get(QQKeychain.cookie) ?? "").isEmpty
+            ? .ready : .needsConfiguration("请在设置中登录 QQ 音乐")
+    }
     public var capabilities: SourceCapabilities {
         [.search, .songs, .playbackAudio, .lyrics, .auth, .library, .catalog,
          .recommendations, .mutations, .covers]
@@ -44,7 +47,10 @@ public final class QQAudioSource: AudioSource, @unchecked Sendable {
             let name = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
             let value = parts[1].trimmingCharacters(in: .whitespaces)
             switch name {
-            case "uin", "qqmusic_uin": uin = value
+            case "uin", "qqmusic_uin":
+                // 网页 Cookie 的 uin 常带 "o" 前缀（o012345），接口参数与账号 id 要纯数字。
+                let stripped = value.hasPrefix("o") || value.hasPrefix("O") ? String(value.dropFirst()) : value
+                uin = stripped.allSatisfy(\.isNumber) && !stripped.isEmpty ? stripped : value
             case "qm_keyst", "qqmusic_key": key = value
             default: break
             }
@@ -167,10 +173,14 @@ public final class QQAudioSource: AudioSource, @unchecked Sendable {
     // MARK: library@1 / catalog@1
 
     public func userPlaylists() async throws -> [PlaylistSummary] {
-        let uin = currentAccount?.id ?? "0"
+        guard let account = currentAccount, !account.id.isEmpty,
+              let cookie = Keychain.get(QQKeychain.cookie), !cookie.isEmpty else {
+            throw SourceError(.authRequired, "QQ 音乐尚未登录")
+        }
+        let uin = account.id
         let data = try await client.call(
             module: "music.musicasset.PlaylistBaseRead", method: "GetPlaylistByUin",
-            param: ["uin": uin]
+            param: ["uin": uin], comm: QQClient.authenticatedComm(for: uin)
         )
         let lists = SourceJSON.array(data["v_playlist"])
         return lists.compactMap { QQModels.mapPlaylistSummary($0) }
@@ -221,6 +231,7 @@ public final class QQAudioSource: AudioSource, @unchecked Sendable {
     // MARK: mutations@1
 
     public func setLiked(song: Song, liked: Bool) async throws {
+        let uin = try requireLoginUIN()
         guard let songId = QQModels.numericSongId(of: song) else {
             throw SourceError(.invalidResponse, "缺少 QQ 数字 songid")
         }
@@ -230,38 +241,52 @@ public final class QQAudioSource: AudioSource, @unchecked Sendable {
             "v_songInfo": [["songId": songId, "songType": 0]],
         ]
         _ = try await client.call(
-            module: "music.musicasset.PlaylistDetailWrite", method: method, param: param
+            module: "music.musicasset.PlaylistDetailWrite", method: method, param: param,
+            comm: QQClient.authenticatedComm(for: uin)
         )
     }
 
     public func isLiked(song: Song) async throws -> Bool {
+        let uin = try requireLoginUIN()
         let mid = QQModels.songMid(of: song)
         guard !mid.isEmpty else { return false }
         let data = try await client.call(
             module: "music.musicasset.SongFavRead", method: "IsSongFanByMid",
-            param: ["v_songMid": [mid]]
+            param: ["v_songMid": [mid]], comm: QQClient.authenticatedComm(for: uin)
         )
         let fan = SourceJSON.dict(data["m_fan"])
         return fan[mid] as? Bool ?? false
     }
 
     public func addSongs(_ songs: [Song], toPlaylist id: String) async throws {
+        let uin = try requireLoginUIN()
         let items = songs.compactMap { song -> [String: Any]? in
             guard let songId = QQModels.numericSongId(of: song) else { return nil }
             return ["songId": songId, "songType": 0]
         }
         _ = try await client.call(
             module: "music.musicasset.PlaylistDetailWrite", method: "AddSonglist",
-            param: ["dirId": Int(id) ?? 0, "v_songInfo": items]
+            param: ["dirId": Int(id) ?? 0, "v_songInfo": items],
+            comm: QQClient.authenticatedComm(for: uin)
         )
     }
 
     public func removeSongs(_ songIds: [String], fromPlaylist id: String) async throws {
+        let uin = try requireLoginUIN()
         let items = songIds.compactMap { Int($0) }.map { ["songId": $0, "songType": 0] }
         _ = try await client.call(
             module: "music.musicasset.PlaylistDetailWrite", method: "DelSonglist",
-            param: ["dirId": Int(id) ?? 0, "v_songInfo": items]
+            param: ["dirId": Int(id) ?? 0, "v_songInfo": items],
+            comm: QQClient.authenticatedComm(for: uin)
         )
+    }
+
+    private func requireLoginUIN() throws -> String {
+        guard let account = currentAccount, !account.id.isEmpty,
+              let cookie = Keychain.get(QQKeychain.cookie), !cookie.isEmpty else {
+            throw SourceError(.authRequired, "QQ 音乐尚未登录")
+        }
+        return account.id
     }
 
     public func createPlaylist(name: String) async throws -> PlaylistSummary {

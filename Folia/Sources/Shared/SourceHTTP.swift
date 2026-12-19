@@ -52,8 +52,12 @@ enum SourceHTTPError {
         if let http = error as? HTTPError {
             switch http {
             case .badStatus(let status, _):
-                if status == 401 || status == 403 {
+                if status == 401 {
                     return SourceError(.authRequired, "\(operation): 登录态已失效", httpStatus: status)
+                }
+                if status == 403 {
+                    // 403 多数是版权/地区/风控拒绝，不是登录过期；误判成 authRequired 会触发全局「登录已过期」。
+                    return SourceError(.notAvailable, "\(operation): 无权访问（可能受版权或地区限制）", httpStatus: status)
                 }
                 if status == 429 {
                     return SourceError(.rateLimited, "\(operation): 触发限流", httpStatus: status)

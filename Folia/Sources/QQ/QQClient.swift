@@ -81,6 +81,26 @@ public final class QQClient: @unchecked Sendable {
         "tmeAppID": "qqmusiclight", "nettype": "NETWORK_WIFI", "udid": "0", "uid": "0",
     ]
 
+    /// 已登录用户的 comm：在 liteComm 基础上写入 uin/uid（部分 musicasset 接口校验 comm.uid 与 cookie.uin 一致）
+    /// 以及 authst（Cookie 里的 qm_keyst / qqmusic_key）。
+    public static func authenticatedComm(for accountID: String) -> [String: Any] {
+        var comm = liteComm
+        comm["uin"] = accountID
+        comm["uid"] = accountID
+        let cookie = Keychain.get(QQKeychain.cookie) ?? ""
+        for entry in cookie.split(separator: ";") {
+            let parts = entry.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let name = String(parts[0]).trimmingCharacters(in: .whitespaces).lowercased()
+            if name == "qm_keyst" || name == "qqmusic_key" {
+                let value = String(parts[1]).trimmingCharacters(in: .whitespaces)
+                if !value.isEmpty { comm["authst"] = value }
+                break
+            }
+        }
+        return comm
+    }
+
     /// 安卓身份（取播放链接）。
     static let androidComm: [String: Any] = [
         "ct": 11, "cv": 14090008, "v": 14090008, "uin": "0",

@@ -21,6 +21,11 @@ public final class LibraryBridge: ObservableObject {
 
     public var sources: [AudioSource] { env.sources.sources }
     public var enabledSources: [AudioSource] { env.sources.enabledSources }
+    /// 已启用且已登录就绪的音源：歌单/收藏/曲库这类账号数据聚合只看它们，
+    /// 避免把另一批未登录音源的 authRequired 误显示成「登录已过期」。
+    public var accountReadySources: [AudioSource] {
+        env.sources.enabledSources.filter { $0.availability == .ready }
+    }
 
     /// 选文件后导入本地曲库。
     public func importFiles(urls: [URL]) async {

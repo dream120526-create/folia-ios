@@ -29,7 +29,8 @@ final class SpotifySource: AudioSource {
     }
 
     var availability: SourceAvailability {
-        session != nil ? .ready : .needsConfiguration("请在设置中登录 Spotify")
+        if let session, !session.accessToken.isEmpty || !session.refreshToken.isEmpty { return .ready }
+        return .needsConfiguration("请在设置中登录 Spotify")
     }
 
     var supportedQualities: [AudioQuality] { [.low128, .high320] }

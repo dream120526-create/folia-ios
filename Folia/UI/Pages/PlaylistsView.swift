@@ -22,10 +22,13 @@ final class PlaylistsModel: ObservableObject {
 
         var list: [PlaylistSummary] = []
         var anyError: Error?
-        for source in library.enabledSources {
+        let sources = library.accountReadySources
+        var succeeded = 0
+        for source in sources {
             do {
                 let playlists = try await source.userPlaylists()
                 list.append(contentsOf: playlists)
+                succeeded += 1
             } catch {
                 anyError = error
             }
@@ -33,8 +36,12 @@ final class PlaylistsModel: ObservableObject {
         var seen = Set<String>()
         playlists = list.filter { seen.insert($0.uid).inserted }
 
-        if playlists.isEmpty, let err = anyError {
-            errorMessage = HomeViewModel.message(for: err)
+        if playlists.isEmpty {
+            if sources.isEmpty {
+                errorMessage = FoliaStrings.loginRequired
+            } else if succeeded == 0, let err = anyError {
+                errorMessage = HomeViewModel.message(for: err)
+            }
         }
     }
 }

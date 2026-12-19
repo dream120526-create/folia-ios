@@ -24,6 +24,22 @@ final class AppleMusicSource: AudioSource {
     init(api: AppleMusicAPI = AppleMusicAPI(), kit: AppleMusicKitAdapter = .shared) {
         self.api = api
         self.kit = kit
+        // 网页会话通道：只读目录/资料库/歌单全部走隐藏 companion 页内 MusicKit passthrough，
+        // 不依赖从页面抠 developer token（真机上 mk.developerToken 往往取不到，导致所有请求被判「登录已过期」）。
+        api.companionTransport = { [weak self] method, path, query, body in
+            guard let self else { throw SourceError(.notConfigured, "Apple Music 音源已释放") }
+            let driver = self.ensureCompanionDriver()
+            return try await driver.webRequest(path: path, query: query, method: method, body: body)
+        }
+    }
+
+    /// 取/建 companion 驱动（与登录时同一个 WKWebsiteDataStore.default()，共享网页登录 Cookie）。
+    private func ensureCompanionDriver() -> AppleMusicCompanionDriver {
+        if let driver { return driver }
+        let session = AppleMusicSession.load()
+        let created = AppleMusicCompanionDriver(storefront: session?.storefront ?? "us")
+        driver = created
+        return created
     }
 
     // MARK: 通道判定
@@ -78,10 +94,16 @@ final class AppleMusicSource: AudioSource {
         }
         var session = AppleMusicSession(developerToken: developer, musicUserToken: userToken,
                                         storefront: "", account: nil)
+        let previous = AppleMusicSession.load()
+        // 先把令牌写进 Keychain：api.request 每次都从 AppleMusicSession.load() 取令牌，
+        // 若等读完账号再 save，socialProfile/resolveStorefront 必然因「缺少令牌」被误判成登录已过期。
+        session.save()
         do {
             session.account = try await api.socialProfile()
             session.storefront = try await api.resolveStorefront()
-        } catch let error as SourceError where error.code == .authRequired {
+        } catch {
+            // 校验失败（令牌无效等）时回滚，避免留下半登录会话。
+            if let previous { previous.save() } else { AppleMusicSession.clear() }
             throw error
         }
         session.save()
@@ -214,8 +236,9 @@ final class AppleMusicSource: AudioSource {
     func createPlaylist(name: String) async throws -> PlaylistSummary {
         let json = try await api.request(method: "POST", path: "/me/library/playlists",
                                          body: ["attributes": ["name": name]])
-        let item = json as? [String: Any]
-        let id = AppleMusicJSON.string(item?["id"])
+        let root = json as? [String: Any]
+        let first = (root?["data"] as? [Any])?.first as? [String: Any]
+        let id = AppleMusicJSON.string(first?["id"] ?? root?["id"])
         guard !id.isEmpty else { throw SourceError(.invalidResponse, "Apple Music 歌单创建失败") }
         return PlaylistSummary(source: "appleMusic", id: id, name: name)
     }

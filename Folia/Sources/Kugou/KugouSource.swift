@@ -20,7 +20,10 @@ public final class KugouAudioSource: AudioSource, @unchecked Sendable {
     public var displayName: String { "酷狗音乐" }
     public var markGlyph: String { "K" }
     public var markColorHex: String { "#2B6CB0" }
-    public var availability: SourceAvailability { .ready }
+    public var availability: SourceAvailability {
+        (KugouClient.storedToken ?? "").isEmpty || (KugouClient.storedUserID ?? "").isEmpty
+            ? .needsConfiguration("请在设置中登录酷狗音乐") : .ready
+    }
     public var capabilities: SourceCapabilities {
         [.search, .songs, .playbackAudio, .lyrics, .auth, .library, .catalog, .recommendations, .covers]
     }
@@ -44,13 +47,16 @@ public final class KugouAudioSource: AudioSource, @unchecked Sendable {
         var token: String?, userid: String?, dfid: String?
         for (k, v) in entries {
             switch k.lowercased() {
-            case "token": token = v
-            case "userid": userid = v
+            case "token", "t": token = v
+            case "userid", "uid": userid = v
             case "dfid": dfid = v
             default: break
             }
         }
-        let account = UserAccount(id: userid ?? "kugou", nickname: userid ?? "酷狗用户")
+        guard let token, !token.isEmpty, let userid, !userid.isEmpty, userid != "0" else {
+            throw SourceError(.authRequired, "Cookie 缺少有效的 token / userid，请确认已登录酷狗网页版")
+        }
+        let account = UserAccount(id: userid, nickname: userid)
         KugouClient.saveSession(cookie: cookie, token: token, userid: userid, dfid: dfid, account: account)
         return account
     }
@@ -150,6 +156,10 @@ public final class KugouAudioSource: AudioSource, @unchecked Sendable {
     // MARK: library@1 / catalog@1
 
     public func userPlaylists() async throws -> [PlaylistSummary] {
+        guard let token = KugouClient.storedToken, !token.isEmpty,
+              let uid = KugouClient.storedUserID, !uid.isEmpty, uid != "0" else {
+            throw SourceError(.authRequired, "酷狗音乐尚未登录")
+        }
         let root = try await client.userPlaylists(page: 1, pagesize: 50)
         let data = SourceJSON.dict(SourceJSON.dict(root)["data"])
         let lists = SourceJSON.array(data["list"] ?? data["lists"] ?? data["info"])

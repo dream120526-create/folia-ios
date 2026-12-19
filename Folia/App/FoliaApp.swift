@@ -24,6 +24,7 @@ struct FoliaApp: App {
             PlaybackBootstrap.bootstrap()
             BuiltinSourcesBootstrap.bootstrap()
             OnlineSourcesBootstrap.bootstrap()
+            SourceRegistry.shared.finishSeedingDefaults()
             LyricVisualizersBootstrap.bootstrap()
             StageVisualizersBootstrap.bootstrap()
             ModsBootstrap.bootstrap()
