@@ -84,7 +84,6 @@ jobs:
           exit ${PIPESTATUS[0]}
 
       - name: Unit tests (simulator)
-        continue-on-error: true
         run: |
           xcodebuild \
             -project Folia.xcodeproj \

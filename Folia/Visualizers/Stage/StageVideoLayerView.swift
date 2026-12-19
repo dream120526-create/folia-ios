@@ -21,6 +21,10 @@ public final class StageVideoLayerView: UIView, UIGestureRecognizerDelegate {
     /// 手势开始时的帧（增量累加基准）。
     private var gestureStartFrame: VideoLayerFrame?
 
+    /// 舞台单击回调：视频层启用时会整体接住触摸，外层 SwiftUI 的点击手势收不到，
+    /// 由 UIKit 轻点手势把「点舞台」转给播放页唤回 chrome。
+    public var onTap: (() -> Void)?
+
     public init(frame: VideoLayerFrame) {
         self.videoFrame = frame
         super.init(frame: .zero)
@@ -92,6 +96,14 @@ public final class StageVideoLayerView: UIView, UIGestureRecognizerDelegate {
         addGestureRecognizer(pan)
         addGestureRecognizer(pinch)
         addGestureRecognizer(rotation)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.delegate = self
+        addGestureRecognizer(tap)
+    }
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        onTap?()
     }
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

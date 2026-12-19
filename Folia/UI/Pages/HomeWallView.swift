@@ -301,11 +301,12 @@ struct HomeWallCanvas: View {
         lastTapDate = Date()
     }
 
-    /// 若 0.36s 内刚点过一张歌曲磁贴（已就地展开），把这次点按当作双击的第二下，直接播放该歌曲。
+    /// 若 0.65s 内刚点过一张歌曲磁贴（已就地展开），把这次点按当作双击的第二下，直接播放该歌曲。
+    /// 真机快速双击通常远低于此值；模拟器 / 辅助功能自动化在相机移动时可能有数百毫秒调度延迟。
     /// 比系统双击手势更稳：磁贴在展开时从 Button 换成聚焦卡且相机同步移动，系统双击会跨视图丢失。
     private func playFocusedSongIfRecent() -> Bool {
         guard focus != nil, lastTapSlotId != nil,
-              Date().timeIntervalSince(lastTapDate) < 0.36,
+              Date().timeIntervalSince(lastTapDate) < 0.65,
               let f = focus, feed.tiles.indices.contains(f.itemIndex) else { return false }
         let tile = feed.tiles[f.itemIndex]
         guard case .song = tile.kind else { return false }

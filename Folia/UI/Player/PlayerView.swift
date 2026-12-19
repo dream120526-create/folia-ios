@@ -18,7 +18,7 @@ public struct PlayerView: View {
     public var body: some View {
         ZStack {
             // 舞台本体（背景 + 视频背景 + 歌词动画 + 转场），内部自取数据
-            PlayerStageView()
+            PlayerStageView(onStageTap: { revealChrome() })
 
             VStack(spacing: 16) {
                 topBar
@@ -34,7 +34,8 @@ public struct PlayerView: View {
             .animation(.easeInOut(duration: 0.25), value: chromeVisible)
         }
         .background(Color(css: "#0B0B10"))
-        .onTapGesture { revealChrome() }
+        // 与视频层的拖动手势并行识别单击；自动隐藏后仍可通过点舞台唤回关闭按钮。
+        .simultaneousGesture(TapGesture().onEnded { revealChrome() })
         .onChange(of: playback.isPlaying) { isPlaying in
             if isPlaying { scheduleHide() } else { chromeVisible = true }
         }

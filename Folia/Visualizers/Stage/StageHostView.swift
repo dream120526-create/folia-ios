@@ -144,11 +144,14 @@ private struct BackgroundRepresentable: UIViewRepresentable {
 
 private struct VideoLayerRepresentable: UIViewRepresentable {
     weak var model: StageHostModel?
+    var onTap: (() -> Void)?
     func makeUIView(context: Context) -> StageVideoLayerView {
         guard let model else { return StageVideoLayerView(frame: .identity) }
         return model.videoLayerView
     }
-    func updateUIView(_ uiView: StageVideoLayerView, context: Context) {}
+    func updateUIView(_ uiView: StageVideoLayerView, context: Context) {
+        uiView.onTap = onTap
+    }
 }
 
 private struct RendererHostRepresentable: UIViewRepresentable {
@@ -161,19 +164,29 @@ private struct RendererHostRepresentable: UIViewRepresentable {
 public struct StageHostView: View {
     @StateObject private var model = StageHostModel()
 
-    public init() {}
+    /// 点舞台任意位置（含启用中的视频背景层）时的回调；播放页用它唤回自动隐藏的 chrome。
+    public var onStageTap: (() -> Void)?
+
+    public init(onStageTap: (() -> Void)? = nil) {
+        self.onStageTap = onStageTap
+    }
 
     public var body: some View {
         ZStack {
+            // 纯视觉 UIView 会默认接住触摸，导致外层 PlayerView 的「点舞台唤回 chrome」失效。
+            // 背景 / 歌词渲染器没有交互，明确穿透；可拖动视频层保留自己的手势并转发单击。
             BackgroundRepresentable(model: model)
-            VideoLayerRepresentable(model: model)
+                .allowsHitTesting(false)
+            VideoLayerRepresentable(model: model, onTap: onStageTap)
             ForEach(model.layers, id: \.key) { layer in
                 if let host = model.host(for: layer) {
                     RendererHostRepresentable(view: host)
+                        .allowsHitTesting(false)
                         .modifier(StageLayerTransitionModifier(layer: layer, transition: model.transitionSpec))
                 }
             }
         }
+        .contentShape(Rectangle())
         .onAppear { model.start() }
         .background(Color.black)
     }

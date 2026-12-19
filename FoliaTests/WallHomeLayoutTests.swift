@@ -199,8 +199,15 @@ final class WallHomeLayoutTests: XCTestCase {
     func testAssignGridFillsEverySlotAndPlacesFeaturesInHeroSlots() {
         let pitch = 72.0
         let placements = WallHomeLayout.gridPlacements(blocksWide: 2, blocksHigh: 2, pitch: pitch)
-        let feed = WallHomeBuilder.build(daily: [], recommended: [], playlists: [], localSongs: [], queue: [])
-        let assigned = WallHomeLayout.assignGrid(tiles: feed.tiles, to: placements)
+        // assignGrid 是通用布局函数：即使调用方显式提供功能主卡，也应稳定分配；
+        // 首页 Builder 是否生成功能卡由独立的内容编排测试约束。
+        let featureTiles = ["favorites", "daily", "local", "search"].map {
+            WallTile(id: "action:\($0)", kind: .action(.search), title: $0, subtitle: nil, isFeature: true)
+        }
+        let normalTiles = (0..<8).map {
+            WallTile(id: "song:test:\($0)", kind: .action(.search), title: "歌曲 \($0)", subtitle: nil)
+        }
+        let assigned = WallHomeLayout.assignGrid(tiles: featureTiles + normalTiles, to: placements)
         XCTAssertEqual(assigned.count, placements.count)
         XCTAssertEqual(assigned.compactMap(\.tile).count, placements.count, "墙面不允许出现空画框")
         // 每块最大槽位放一个功能主卡，且 4 个块拿到 4 张不同主卡。
@@ -217,7 +224,7 @@ final class WallHomeLayoutTests: XCTestCase {
             }?.tile?.id
         })
         XCTAssertEqual(heroIds.count, 4)
-        // 第 5 张功能卡（搜索）也必须在墙面上出现。
+        // 第 4 张功能卡（搜索）也必须在墙面上出现。
         XCTAssertTrue(assigned.contains { $0.tile?.id == "action:search" })
         // 每张分配记录的几何信息来自原 placement。
         for entry in assigned {
@@ -245,7 +252,7 @@ final class WallHomeLayoutTests: XCTestCase {
              coverUrl: cover)
     }
 
-    func testBuilderPutsFeatureTilesFirstAndDeduplicates() {
+    func testBuilderDeduplicatesSongsAndPlaylistsWithoutFeatureCards() {
         let s1 = makeSong(source: "netease", id: "1", title: "每日一", cover: "https://example.com/1.jpg")
         let s2 = makeSong(source: "netease", id: "2", title: "推荐二", cover: "https://example.com/2.jpg")
         let s3 = makeSong(source: "local", id: "3", title: "本地三")
@@ -261,12 +268,11 @@ final class WallHomeLayoutTests: XCTestCase {
             queue: [s2, s4]
         )
 
-        XCTAssertEqual(feed.tiles.prefix(2).map(\.id), ["action:favorites", "action:daily"])
-        XCTAssertEqual(feed.tiles[0].title, FoliaStrings.favorites)
-        XCTAssertEqual(feed.tiles[1].title, FoliaStrings.dailyRecommend)
-        XCTAssertEqual(feed.tiles[1].coverUrl, s1.coverUrl)
-        XCTAssertTrue(feed.tiles[1].isFeature)
-        XCTAssertTrue(feed.tiles[1].subtitle?.contains("1 首") == true)
+        XCTAssertEqual(feed.tiles.first?.id, "song:netease:1")
+        XCTAssertEqual(feed.tiles.first?.coverUrl, s1.coverUrl)
+        XCTAssertFalse(feed.tiles.contains { $0.id.hasPrefix("action:") }, "Bravais 首页不生成纯色功能大卡")
+        XCTAssertTrue(feed.tiles.allSatisfy { !$0.isFeature })
+        XCTAssertEqual(feed.tiles.first?.badge, "01")
 
         // 歌单去重
         XCTAssertEqual(feed.tiles.filter { $0.id == "playlist:netease:p1" }.count, 1)
@@ -296,17 +302,9 @@ final class WallHomeLayoutTests: XCTestCase {
         XCTAssertEqual(feed.tiles.first { $0.id == "song:netease:1" }?.kind, .song(s1))
     }
 
-    func testBuilderFillsSparseWallWithActionEntries() {
+    func testBuilderWithNoContentReturnsEmptyFeedInsteadOfFakeFeatureCards() {
         let feed = WallHomeBuilder.build(daily: [], recommended: [], playlists: [], localSongs: [], queue: [])
-        let ids = feed.tiles.map(\.id)
-        XCTAssertEqual(ids.prefix(2), ["action:favorites", "action:daily"])
-        XCTAssertTrue(ids.contains("action:local"))
-        XCTAssertTrue(ids.contains("action:playlists"))
-        XCTAssertTrue(ids.contains("action:search"))
-        // 5 张功能主卡常驻，墙面渲染时循环铺满所有槽位（不再出现空画框）。
-        XCTAssertEqual(feed.tiles.count, 5)
-        XCTAssertEqual(feed.tiles[1].subtitle, "点按刷新")
-        XCTAssertTrue(feed.tiles.allSatisfy { $0.isFeature })
+        XCTAssertTrue(feed.tiles.isEmpty)
         XCTAssertTrue(feed.playableSongs.isEmpty)
     }
 
@@ -321,10 +319,9 @@ final class WallHomeLayoutTests: XCTestCase {
         XCTAssertTrue(feed.playableSongs.map(\.uid).contains("apple-music:f2"))
         XCTAssertEqual(feed.tiles.filter { $0.id == "song:apple-music:f1" }.count, 1)
         XCTAssertEqual(feed.tiles.first { $0.id == "song:apple-music:f2" }?.coverUrl, "https://example.com/f2.jpg")
-        // 没有日推时，每日推荐卡用收藏第一首封面兜底，不再是空白渐变。
-        XCTAssertEqual(feed.tiles[1].coverUrl, "https://example.com/f1.jpg")
-        XCTAssertTrue(feed.tiles[1].subtitle?.contains("2 首") == true)
-        XCTAssertTrue(feed.tiles[1].subtitle?.contains("收藏精选") == true)
+        // 收藏歌曲本身就是墙面内容，不再额外生成「每日推荐」功能卡。
+        XCTAssertEqual(feed.tiles.map(\.id), ["song:apple-music:f1", "song:apple-music:f2"])
+        XCTAssertEqual(feed.tiles.map(\.badge), ["01", "02"])
     }
 
     func testBuilderPrioritizesTilesWithRealCovers() {
@@ -345,16 +342,20 @@ final class WallHomeLayoutTests: XCTestCase {
         let songs = (0..<50).map { makeSong(source: "netease", id: "\($0)", title: "歌曲 \($0)") }
         let feed = WallHomeBuilder.build(daily: songs, recommended: [], playlists: [], localSongs: [], queue: [], maxTiles: 10)
         XCTAssertEqual(feed.tiles.count, 10)
-        XCTAssertEqual(feed.tiles[0].id, "action:favorites")
-        XCTAssertEqual(feed.tiles[1].id, "action:daily")
+        XCTAssertEqual(feed.tiles[0].id, "song:netease:0")
+        XCTAssertEqual(feed.tiles[9].id, "song:netease:9")
+        XCTAssertEqual(feed.tiles.map(\.badge), (1...10).map { String(format: "%02d", $0) })
         // 被 maxTiles 截断的歌曲仍保留在可播放队列中，播放完整列表不受墙上数量限制
         XCTAssertEqual(feed.playableSongs.count, 50)
     }
 
-    func testBuilderUsesRecommendedCoverWhenDailyEmpty() {
+    func testBuilderUsesRecommendedSongWhenDailyEmpty() {
         let s = makeSong(source: "qq", id: "9", title: "推荐", cover: "https://example.com/r.jpg")
         let feed = WallHomeBuilder.build(daily: [], recommended: [s], playlists: [], localSongs: [], queue: [])
-        XCTAssertEqual(feed.tiles[1].coverUrl, "https://example.com/r.jpg")
-        XCTAssertTrue(feed.tiles[1].subtitle?.contains("1 首") == true)
+        XCTAssertEqual(feed.tiles.count, 1)
+        XCTAssertEqual(feed.tiles.first?.id, "song:qq:9")
+        XCTAssertEqual(feed.tiles.first?.coverUrl, "https://example.com/r.jpg")
+        XCTAssertEqual(feed.tiles.first?.subtitle, "歌手 9")
+        XCTAssertEqual(feed.tiles.first?.badge, "01")
     }
 }
