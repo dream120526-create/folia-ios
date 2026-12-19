@@ -87,7 +87,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     /// 目标输入总线已有连接会被中断）。结果 deckA 被静默断开，点播放时 AVAudioPlayerNode.play()
     /// 直接抛 NSException「player started when in a disconnected state」→ SIGABRT。
     /// 必须经多输入总线的 AVAudioMixerNode 分别接入，再汇入混响 → EQ → 主混音。
-    private let deckMixer = AVAudioMixerNode()
+    private var deckMixer = AVAudioMixerNode()
     private var equalizer: AudioEqualizer!
     private var dspA: SignalDsp!
     private var dspB: SignalDsp!
@@ -111,11 +111,16 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private var sleepTimer: DispatchSourceTimer?
     private var sleepDeadline: Date?
     private var loadTask: Task<Void, Never>?
+    /// 每次 reload 递增；await 回来发现代次变了（已被切歌/重载/暂停取消）就直接放弃，
+    /// 取消不能被当成加载失败去重试旧歌。
+    private var loadGeneration: UInt64 = 0
     private var networkRetryTask: Task<Void, Never>?
     private var failureAttempt = 0
     private var failureRetryTask: Task<Void, Never>?
     private var externalPlayer: ExternalPlaybackDriving?
     private var externalPollTask: Task<Void, Never>?
+    private var externalPlayTask: Task<Void, Never>?
+    private var externalStarting = false
     private var externalSongUid: String?
     private var cancellables = Set<AnyCancellable>()
 
@@ -167,19 +172,24 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         // 引擎还在跑：这次通知只是格式协商之类的提示，不打断播放。
         if engine.isRunning { return }
         let position = positionSec
+        let generation = loadGeneration
         configurationRecoveryTask?.cancel()
         configurationRecoveryTask = Task { [weak self] in
             // 等系统完成本次路由切换。
             try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled, let self, self.currentSong?.uid == song.uid, self.isPlaying else { return }
+            guard !Task.isCancelled, let self, self.isPlaying,
+                  self.currentSong?.uid == song.uid, self.loadGeneration == generation else { return }
             FoliaLog.info("Playback", "recovering after configuration change at \(position)")
             // 先原地重启引擎（不翻转 isPlaying，避免 UI 闪一下暂停）；0.5s 后位置还在走才算恢复成功。
             if self.tryRestartEngineInPlace() {
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                if !Task.isCancelled, self.isPlaying, self.positionSec > position + 0.05 {
-                    FoliaLog.info("Playback", "engine restarted in place")
-                    return
-                }
+            }
+            // 睡眠期间用户暂停/切歌/seek：必须放弃，不能把用户刚点的暂停翻回播放。
+            guard !Task.isCancelled, self.isPlaying,
+                  self.currentSong?.uid == song.uid, self.loadGeneration == generation else { return }
+            if self.engine.isRunning, self.positionSec > position + 0.05 {
+                FoliaLog.info("Playback", "engine restarted in place")
+                return
             }
             // 原地起不来（硬件格式已变、旧连接可能失效）：重建整张图再按原位置重载。
             FoliaLog.info("Playback", "in-place recovery failed; rebuilding audio graph at \(position)")
@@ -205,6 +215,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     /// 整张音频图重建（硬件格式变化后旧连接可能失效）：换一个新的 AVAudioEngine 重跑 buildGraph，
     /// 并重新订阅它的配置变化通知。调用方负责 reload 当前曲目。
     private func rebuildAudioGraph() {
+        // 先撤掉旧订阅（它持有旧 engine 作 publisher object），再停旧引擎、建新图。
+        cancelActiveTransition()
+        engineConfigurationCancellable = nil
         engine.stop()
         engine = AVAudioEngine()
         buildGraph()
@@ -254,6 +267,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         var pendingEnd = false
         /// 装载代次：teardown/重新装载时递增；旧的末缓冲/片段完成回调（stop() 也会触发）据此自弃。
         var pumpGeneration = 0
+        /// 本地文件从第几帧开始播（seek / reload(at:) 的起点）；playerTime.sampleTime 是相对起点的帧数。
+        var startFrameOffset: AVAudioFramePosition = 0
 
         init(engine: AVAudioEngine) {
             node = AVAudioPlayerNode()
@@ -273,6 +288,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         deckB = Deck(engine: engine)
 
         let chain = equalizer.chain
+        // 每次建图都用新的混音器节点：同一 AVAudioNode 不能挂着旧 engine 再 attach 到新 engine
+        // （重建音频图时旧 engine 还持有它）。
+        deckMixer = AVAudioMixerNode()
         engine.attach(deckMixer)
         engine.attach(chain.reverb)
         engine.attach(equalizer.eqNode)
@@ -330,18 +348,31 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     // MARK: PlaybackControlling
 
     func play(songs: [Song], startAt index: Int) {
+        let oldRepeat = playbackQueue?.repeatMode ?? .off
+        let oldShuffle = playbackQueue?.shuffleEnabled ?? false
         playbackQueue = PlaybackQueue(songs: songs, startAt: index)
+        // 换列表/点歌不要重置用户的循环/随机设置（否则开了循环仍会在队尾停）。
+        playbackQueue.repeatMode = oldRepeat
+        playbackQueue.shuffleEnabled = oldShuffle
         queueSubject.send(playbackQueue.songs)
         loadCurrent(autoplay: true)
     }
 
     func play(song: Song) {
+        let oldRepeat = playbackQueue?.repeatMode ?? .off
+        let oldShuffle = playbackQueue?.shuffleEnabled ?? false
         playbackQueue = PlaybackQueue(songs: [song], startAt: 0)
+        playbackQueue.repeatMode = oldRepeat
+        playbackQueue.shuffleEnabled = oldShuffle
         queueSubject.send(playbackQueue.songs)
         loadCurrent(autoplay: true)
     }
 
     func pause() {
+        FoliaLog.info("Playback", "pause() called isPlaying=\(isPlaying) pos=\(positionSec) engineRunning=\(engine.isRunning) external=\(isExternalRoute)")
+        configurationRecoveryTask?.cancel()
+        configurationRecoveryTask = nil
+        networkRetryTask?.cancel()
         guard isPlaying else { return }
         isPlaying = false
         if isExternalRoute {
@@ -362,6 +393,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             do { try session.activate() } catch {
                 FoliaLog.info("Playback", "session activate: \(error.localizedDescription)")
             }
+            externalStarting = true
             Task { await externalPlayer?.resume() }
             isPlaying = true
             rescheduleSleepTimer()
@@ -370,11 +402,17 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         }
         do {
             try session.activate()
+        } catch {
+            FoliaLog.info("Playback", "session activate failed: \(error as NSError) \(error.localizedDescription)")
+            publishSnapshot()
+            return
+        }
+        do {
             try ensureEngineRunning()
             activeDeck.node.play()
         } catch {
             // 启动失败时保持暂停态并回报真实原因，绝不在引擎未运行时调用 node.play()（会抛 NSException 崩溃）。
-            FoliaLog.info("Playback", "resume failed: \(error.localizedDescription)")
+            FoliaLog.info("Playback", "resume failed: \(error as NSError) \(error.localizedDescription)")
             // 配置变化后旧图可能已经失效：重建整张图并按原位重载一次（reload 内部会重试并在失败时收敛为停止）。
             if let song = currentSong {
                 FoliaLog.info("Playback", "resume failed → rebuild audio graph and reload")
@@ -455,10 +493,17 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         loadTask?.cancel()
         // 切歌/重载时作废尚未触发的失败重试，避免旧曲的重试任务把新曲顶掉。
         failureRetryTask?.cancel()
-        loadTask = Task { await performReload(song: song, at: position, autoplay: autoplay) }
+        networkRetryTask?.cancel()
+        configurationRecoveryTask?.cancel()
+        // 每首歌的首次失败从 0 计数（不继承上一首的失败次数）。
+        failureAttempt = 0
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        loadTask = Task { await performReload(song: song, at: position, autoplay: autoplay, generation: generation) }
     }
 
-    private func performReload(song: Song, at position: Double, autoplay: Bool) async {
+    private func performReload(song: Song, at position: Double, autoplay: Bool, generation: UInt64) async {
+        guard generation == loadGeneration, !Task.isCancelled else { return }
         cancelActiveTransition()
         // 过渡中被打断（seek / 跳播 / 重载）：停掉残留的另一个 deck 及其已排队缓冲，防止串音与旧回调误推进。
         teardownDeck(inactiveDeck)
@@ -476,6 +521,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
 
         // 切到普通音源：停掉残留外部播放器。
         await stopExternalRoute()
+        guard generation == loadGeneration, !Task.isCancelled else { return }
 
         // 缓存命中优先：非 DRM 落盘文件直接本地回放。
         if let cached = SongCacheStore.shared.cachedFileURL(for: song) {
@@ -492,6 +538,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
 
         do {
             let item = try await AudioStreamResolver.resolve(song: song, quality: preferredQuality)
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             try session.activate()
             switch item.kind {
             case .localFile:
@@ -503,19 +550,26 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
                 try await loadRemote(on: activeDeck, asset: asset, song: song,
                                      durationHint: item.durationHint ?? 0, at: position, autoplay: autoplay,
                                      delegate: item.resourceLoaderDelegate)
+                guard generation == loadGeneration, !Task.isCancelled else { return }
                 if let stream = item.stream {
                     Task { await SongCacheStore.shared.download(song: song, stream: stream) }
                 }
             }
             failureAttempt = 0
             RecentPlayHistory.shared.record(song)
+        } catch is CancellationError {
+            // 取消（切歌/重载/用户操作）不是加载失败：不能进重试，否则旧歌 1 秒后会卷土重来。
+            return
         } catch {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             handleLoadFailure(error: error, song: song, position: position, autoplay: autoplay)
         }
     }
 
     /// 失败处理：按策略重试 / 跳下一首 / 停下，不静默卡死。
     private func handleLoadFailure(error: Error, song: Song, position: Double, autoplay: Bool) {
+        let ns = error as NSError
+        FoliaLog.info("Playback", "load failure song=\(song.title) domain=\(ns.domain) code=\(ns.code) desc=\(error.localizedDescription) attempt=\(failureAttempt)")
         let sourceError = error as? SourceError ?? SourceError(.unknown, error.localizedDescription)
         let autoSkip = AppEnvironment.shared.settings.value(PlaybackSettingsKeys.autoSkipUnplayable)
         let decision = PlaybackFailurePolicy.decision(error: sourceError, attempt: failureAttempt,
@@ -526,9 +580,11 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             isBuffering = true
             publishSnapshot()
             failureRetryTask?.cancel()
+            let retryGeneration = loadGeneration
             failureRetryTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self,
+                      self.loadGeneration == retryGeneration, self.currentSong?.uid == song.uid else { return }
                 // 保留本次装载的播放意图：首次点播（用户意图是播放）失败重试时，
                 // 之前误用 self.isPlaying（此刻仍为 false）会把重试装载成暂停态，表现为「点了没反应」。
                 self.reload(song: song, at: position, autoplay: autoplay)
@@ -538,7 +594,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             Task { await advance() }
         case .stop:
             failureAttempt = 0
-            FoliaLog.info("Playback", "load stopped: \(sourceError.message)")
+            FoliaLog.info("Playback", "load stopped: \(sourceError.message) domain=\(ns.domain) code=\(ns.code)")
             isBuffering = false
             isPlaying = false
             publishSnapshot()
@@ -622,8 +678,13 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         deck.currentSong = song
 
         let sampleRate = file.processingFormat.sampleRate
-        let startFrame = AVAudioFramePosition(position * sampleRate)
-        let frameCount = AVAudioFrameCount(max(0, file.length - startFrame))
+        guard file.length > 0, sampleRate > 0 else {
+            throw SourceError(.invalidResponse, "本地音频文件为空或格式无效")
+        }
+        // 位置夹在 [0, 文件长度)：越界会让 frameCount=0，调度立即完成 → 被当成「播完」→ 切歌/暂停。
+        let startFrame = min(max(0, AVAudioFramePosition(position * sampleRate)), file.length - 1)
+        let frameCount = AVAudioFrameCount(file.length - startFrame)
+        deck.startFrameOffset = startFrame
 
         let songUID = song.uid
         let generation = deck.pumpGeneration
@@ -636,10 +697,15 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             completionCallbackType: .dataPlayedBack
         ) { [weak self, weak deck] _ in
             DispatchQueue.main.async {
-                // 旧装载/过渡被换下后迟到的结束回调自弃：代次、主 deck、歌曲三重校验（stop() 也会触发 completionHandler）。
+                // 旧装载/过渡被换下后迟到的结束回调自弃：代次、歌曲校验（stop() 也会触发 completionHandler）。
                 guard let self, let deck, deck.pumpGeneration == generation,
-                      deck === self.activeDeck, deck.currentSong?.uid == songUID else { return }
-                self.handleItemEnded()
+                      deck.currentSong?.uid == songUID else { return }
+                if deck === self.activeDeck {
+                    self.handleItemEnded()
+                } else {
+                    // 过渡重叠期 incoming deck 播完先记下，切为主 deck 后推进（与 pumpDidExhaust 同语义）。
+                    deck.pendingEnd = true
+                }
             }
         }
 
@@ -665,6 +731,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         let decoder = RemoteStreamDecoder(asset: asset, durationHint: durationHint)
         try await decoder.prepare()
         teardownDeck(deck)
+        deck.startFrameOffset = 0
         deck.resourceLoaderDelegate = delegate
         deck.decoder = decoder
         deck.isLocal = false
@@ -701,13 +768,30 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             guard let self, let deck else { return }
             // 留一缓冲：最后一块才能挂 .dataPlayedBack 完成回调（播完才推进，且不依赖泵耗尽时 deck 是否已切为主 deck）。
             var pendingBuffer: AVAudioPCMBuffer?
-            while let buffer = try? deck.decoder?.nextBuffer() {
-                deckDsp.process(buffer: buffer)
-                if let previous = pendingBuffer {
-                    deck.node.scheduleBuffer(previous, at: nil, options: [], completionHandler: nil)
-                    deck.scheduledFrames += AVAudioFramePosition(previous.frameLength)
+            var decodeError: Error?
+            while true {
+                do {
+                    guard let buffer = try deck.decoder?.nextBuffer() else { break }
+                    deckDsp.process(buffer: buffer)
+                    if let previous = pendingBuffer {
+                        deck.node.scheduleBuffer(previous, at: nil, options: [], completionHandler: nil)
+                        deck.scheduledFrames += AVAudioFramePosition(previous.frameLength)
+                    }
+                    pendingBuffer = buffer
+                } catch {
+                    decodeError = error
+                    break
                 }
-                pendingBuffer = buffer
+            }
+            if let decodeError {
+                // 解码失败不能当「播完」去 advance——那会在队列尾部直接 pause（用户看到的就是「自动暂停」）。
+                DispatchQueue.main.async { [weak self, weak deck] in
+                    guard let self, let deck, deck.pumpGeneration == generation,
+                          deck.currentSong?.uid == songUID, let song = deck.currentSong else { return }
+                    FoliaLog.info("Playback", "remote decode failed: \(decodeError) song=\(song.title)")
+                    self.handleLoadFailure(error: decodeError, song: song, position: self.positionSec, autoplay: true)
+                }
+                return
             }
             if let last = pendingBuffer {
                 deck.node.scheduleBuffer(last, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self, weak deck] _ in
@@ -748,44 +832,73 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private func startExternalRoute(driver: ExternalPlaybackDriving, song: Song,
                                     position: Double, autoplay: Bool) {
         externalPollTask?.cancel()
+        externalPlayTask?.cancel()
         externalPlayer = driver
         externalSongUid = song.uid
         currentSong = song
         positionSec = position
         durationSec = 0
         isBuffering = true
+        // 起播宽限：MusicKit JS 刚 setQueue/play 时 nowPlayingItem / isPlaying 会短暂停在上一曲或未加载
+        // （上游 companionRequests.cjs 的 __foliaStart 状态机就是处理这件事）。
+        // 这段期间轮询不能把 isPlaying 写成 false，否则就是「点开始→马上暂停」。
+        externalStarting = autoplay
         publishSnapshot()
 
-        Task {
+        let generation = loadGeneration
+        let uid = song.uid
+        externalPlayTask = Task { [weak self] in
+            guard let self else { return }
             do {
+                try? session.activate()
                 try await driver.play(song: song, startSec: position)
+                guard !Task.isCancelled, self.loadGeneration == generation,
+                      self.externalSongUid == uid else { return }
                 if autoplay {
-                    try? await session.activate()
-                    isPlaying = true
-                    rescheduleSleepTimer()
+                    self.isPlaying = true
+                    self.rescheduleSleepTimer()
                 }
                 RecentPlayHistory.shared.record(song)
-                isBuffering = false
-                publishSnapshot()
+                self.isBuffering = false
+                self.publishSnapshot()
             } catch {
+                guard !Task.isCancelled, self.loadGeneration == generation,
+                      self.externalSongUid == uid else { return }
                 FoliaLog.info("Playback", "external play failed: \(error.localizedDescription)")
-                isBuffering = false
-                isPlaying = false
-                publishSnapshot()
+                self.externalStarting = false
+                self.isBuffering = false
+                self.isPlaying = false
+                self.publishSnapshot()
             }
         }
 
         externalPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                guard let self, let driver = self.externalPlayer, self.externalSongUid == song.uid else { return }
+                guard let self, let driver = self.externalPlayer, self.externalSongUid == uid else { return }
                 guard let status = await driver.status() else { continue }
+                let statusSong = status.songId ?? ""
+                let belongs = PlaybackExternalRoute.matches(status: status, song: song)
+                if self.externalStarting {
+                    // 还没落到本曲（nowPlayingItem 为空/还是上一首）或还没开口：保持加载态，不置暂停。
+                    if belongs, status.isPlaying {
+                        self.externalStarting = false
+                        self.isBuffering = false
+                        self.isPlaying = true
+                        self.publishSnapshot()
+                    } else {
+                        if status.durationSec > 0 { self.durationSec = status.durationSec }
+                        continue
+                    }
+                }
+                // 稳态：这一拍指向别的歌 → 不可信，保持原有状态（不要写 isPlaying=false）。
+                if !belongs { continue }
                 let fields = PlaybackExternalRoute.snapshotFields(
                     status: status, song: song,
                     fallbackPosition: self.positionSec, fallbackDuration: self.durationSec
                 )
                 if fields.isPlaying != self.isPlaying {
-                    FoliaLog.info("Playback", "external isPlaying \(self.isPlaying) → \(fields.isPlaying) (statusSong=\(status.songId ?? "nil") expected=\(song.id) pos=\(status.positionSec) dur=\(status.durationSec))")
+                    FoliaLog.info("Playback", "external isPlaying \(self.isPlaying) → \(fields.isPlaying) (statusSong=\(statusSong.isEmpty ? "nil" : statusSong) expected=\(song.id) pos=\(status.positionSec) dur=\(status.durationSec))")
                 }
                 self.positionSec = fields.positionSec
                 self.durationSec = fields.durationSec
@@ -802,6 +915,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private func stopExternalRoute() async {
         externalPollTask?.cancel()
         externalPollTask = nil
+        externalPlayTask?.cancel()
+        externalPlayTask = nil
+        externalStarting = false
         if let player = externalPlayer {
             await player.stop()
         }
@@ -1022,18 +1138,24 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private func incomingTime(of deck: Deck) -> Double {
         guard let lastTime = deck.node.lastRenderTime,
               let playerTime = deck.node.playerTime(forNodeTime: lastTime) else { return 0 }
-        return Double(playerTime.sampleTime) / playerTime.sampleRate / Double(max(0.01, deck.pitch.rate))
+        return Double(deck.startFrameOffset + playerTime.sampleTime) / playerTime.sampleRate / Double(max(0.01, deck.pitch.rate))
     }
 
     // MARK: 网络恢复 / 中断 / 定时
 
     private func retryAfterNetworkRestore() {
-        guard let song = currentSong, !isPlaying else { return }
+        // 只对「因断网正在缓冲」的歌曲自动续播；用户主动暂停（isBuffering=false）不能自己又播起来。
+        guard let song = currentSong, !isPlaying, isBuffering else { return }
         networkRetryTask?.cancel()
-        networkRetryTask = Task {
+        let uid = song.uid
+        let generation = loadGeneration
+        networkRetryTask = Task { [weak self] in
             // 断网恢复后 2 秒内自动续播。
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            reload(song: song, at: positionSec, autoplay: true)
+            guard !Task.isCancelled, let self,
+                  self.currentSong?.uid == uid, self.loadGeneration == generation,
+                  !self.isPlaying, self.isBuffering else { return }
+            self.reload(song: song, at: self.positionSec, autoplay: true)
         }
     }
 
@@ -1074,7 +1196,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         guard deck.node.isPlaying,
               let lastTime = deck.node.lastRenderTime,
               let playerTime = deck.node.playerTime(forNodeTime: lastTime) else { return }
-        positionSec = Double(playerTime.sampleTime) / playerTime.sampleRate / Double(max(0.01, _rate))
+        positionSec = Double(deck.startFrameOffset + playerTime.sampleTime) / playerTime.sampleRate / Double(max(0.01, _rate))
         publishSnapshot()
     }
 
@@ -1107,6 +1229,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         deck.resourceLoaderDelegate = nil
         deck.headAnalysis = nil
         deck.pendingEnd = false
+        deck.startFrameOffset = 0
     }
 
     private func applyRate() {

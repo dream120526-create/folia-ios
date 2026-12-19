@@ -111,12 +111,13 @@ public final class LyricService: LyricProviding {
         }
 
         guard let result = loaded else {
-            lyric = .empty
+            if currentSongUID == uid { lyric = .empty }
             return
         }
         memoryCache[uid] = result
         writeDiskCache(uid, result)
-        lyric = Self.annotate(result)
+        // 快速切歌：await 回来发现当前歌已经换了，别让旧歌歌词覆盖新歌。
+        if currentSongUID == uid { lyric = Self.annotate(result) }
     }
 
     public func setManualLyrics(_ data: LyricData, for song: Song) {

@@ -94,7 +94,9 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
         case .lossless, .hires, .dolby: format = nil
         }
         let url = client.streamURL(config: config, songID: songID, format: format)
-        return AudioStream(url: url, quality: quality, mimeType: format == nil ? nil : "audio/mpeg")
+        // 不再硬写 audio/mpeg：服务器若忽略 format 参数直接回源文件（flac/ogg），错误的 MIME 覆盖会让
+        // AVURLAsset（iOS 17+ AVURLAssetOverrideMIMETypeKey）解不了；交给响应头/扩展名嗅探。
+        return AudioStream(url: url, quality: quality, mimeType: nil)
     }
 
     // MARK: lyrics@1

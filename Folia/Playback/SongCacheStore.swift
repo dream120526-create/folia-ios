@@ -136,7 +136,20 @@ public final class SongCacheStore: ObservableObject {
                     continuation.resume(throwing: SourceError(.invalidResponse, "下载地址为空"))
                     return
                 }
-                continuation.resume(returning: url)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    continuation.resume(throwing: SourceError(.invalidResponse, "缓存下载失败 HTTP \(http.statusCode)", httpStatus: http.statusCode))
+                    return
+                }
+                // downloadTask 的临时文件在 completion handler 返回后即被系统删除：
+                // 必须在 handler 里先挪到自己的临时路径，再 resume continuation 交给主线程 store。
+                let staging = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("folia-cache-\(UUID().uuidString).tmp")
+                do {
+                    try FileManager.default.moveItem(at: url, to: staging)
+                    continuation.resume(returning: staging)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
             task.resume()
         }

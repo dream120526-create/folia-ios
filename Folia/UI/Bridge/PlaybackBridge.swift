@@ -125,7 +125,13 @@ public final class PlaybackBridge: ObservableObject {
         playback?.play(song: song)
     }
 
+    /// 防抖：手指双击/补点会在几十毫秒内触发两次 toggle，第二次会把刚起的播暂停。
+    private var lastToggleAt = Date.distantPast
+
     public func togglePlayPause() {
+        let now = Date()
+        guard now.timeIntervalSince(lastToggleAt) > 0.35 else { return }
+        lastToggleAt = now
         playback?.togglePlayPause()
     }
 

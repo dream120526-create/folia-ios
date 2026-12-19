@@ -35,6 +35,7 @@ struct HomeWallCanvas: View {
     @State private var focus: WallHomeLayout.WallFocusLocation?
     @State private var lastTapSlotId: String?
     @State private var lastTapDate: Date = .distantPast
+    @State private var lastFocusPlayTap: Date = .distantPast
     @State private var dragStartCenter: CGPoint?
     @State private var isDragging = false
     @State private var lastDragEnd: Date = .distantPast
@@ -328,6 +329,10 @@ struct HomeWallCanvas: View {
 
     /// 聚焦卡「立即播放」键：当前曲暂停/继续，其它曲目立即播放；不自动跳转播放页（上游语义）。
     private func handleFocusPlay(_ tile: WallTile) {
+        // 防抖：一次点击被系统/双击连发两次时，第二次 toggle 会把刚起播的曲子暂停。
+        let now = Date()
+        guard now.timeIntervalSince(lastFocusPlayTap) > 0.35 else { return }
+        lastFocusPlayTap = now
         guard case .song(let song) = tile.kind else {
             onActivate(tile)
             return

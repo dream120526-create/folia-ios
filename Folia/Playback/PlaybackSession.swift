@@ -19,12 +19,22 @@ final class PlaybackSession {
     private var observers: [NSObjectProtocol] = []
     private var isConfigured = false
 
+    private var categoryConfigured = false
+
     /// 仅设置类别、不激活会话：让 AVAudioEngine 在启动阶段就能拿到有效的输出硬件格式
     /// （默认 ambient 类别下模拟器/后台可能给 0Hz 格式，导致 EQ 频率为 0、引擎启动失败）。
+    /// 只配置一次：会话激活状态下重复 setCategory 会重协商路由/采样率并发出
+    /// AVAudioEngineConfigurationChange（引擎停机），恢复流程又会 activate → 循环。
     func configureCategory() {
-        try? AVAudioSession.sharedInstance().setCategory(
-            .playback, mode: .default, policy: .longFormAudio, options: []
-        )
+        guard !categoryConfigured else { return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(
+                .playback, mode: .default, policy: .longFormAudio, options: []
+            )
+            categoryConfigured = true
+        } catch {
+            FoliaLog.info("Playback", "setCategory failed: \(error as NSError)")
+        }
     }
 
     func configure() {
@@ -63,21 +73,9 @@ final class PlaybackSession {
     }
 
     func activate() throws {
-        let session = AVAudioSession.sharedInstance()
-        // 只在类别/模式/策略确实不同时才 setCategory：会话已激活时重复 setCategory 会让系统
-        // 重新协商路由/采样率并发出 AVAudioEngineConfigurationChange（引擎随之停机），
-        // 我们的恢复流程又会调 activate() —— 形成「播一下就停」的循环（真机反馈）。
-        if session.category != .playback
-            || session.mode != .default
-            || session.routeSharingPolicy != .longFormAudio {
-            try session.setCategory(
-                .playback,
-                mode: .default,
-                policy: .longFormAudio,
-                options: []
-            )
-        }
-        try session.setActive(true)
+        // 类别只在启动时配置一次；之后 activate 只 setActive(true)。
+        configureCategory()
+        try AVAudioSession.sharedInstance().setActive(true)
     }
 
     func deactivate() throws {

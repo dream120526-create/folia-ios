@@ -47,7 +47,10 @@ final class RemoteStreamDecoder {
             throw SourceError(.invalidResponse, "无法向 reader 添加音频输出")
         }
         reader.add(trackOutput)
-        reader.startReading()
+        guard reader.startReading() else {
+            let detail = reader.error?.localizedDescription ?? "status=\(reader.status.rawValue)"
+            throw SourceError(.invalidResponse, "远程流开始读取失败: \(detail)")
+        }
 
         self.reader = reader
         self.output = trackOutput
@@ -62,9 +65,21 @@ final class RemoteStreamDecoder {
     /// 取下一个 PCM 缓冲；流耗尽返回 nil。调用方在后台队列串行调用。
     func nextBuffer() throws -> AVAudioPCMBuffer? {
         guard let output else { return nil }
-        guard let sampleBuffer = output.copyNextSampleBuffer() else { return nil }
+        var sampleBuffer: CMSampleBuffer?
+        while true {
+            sampleBuffer = output.copyNextSampleBuffer()
+            if let sampleBuffer {
+                if CMSampleBufferGetNumSamples(sampleBuffer) > 0 { break }
+                continue   // 空样本：跳过，别当结尾
+            }
+            // 只有 reader.status == .failed 才是错误；.completed 才是正常 EOS。
+            if let reader, reader.status == .failed {
+                throw reader.error ?? SourceError(.invalidResponse, "远程流解码失败")
+            }
+            return nil
+        }
+        guard let sampleBuffer else { return nil }
         let frames = AVAudioFrameCount(CMSampleBufferGetNumSamples(sampleBuffer))
-        guard frames > 0 else { return nil }
 
         guard let format = AVAudioFormat(
             standardFormatWithSampleRate: targetSampleRate,

@@ -89,7 +89,7 @@ final class NeteaseSource: AudioSource {
                 url: url,
                 quality: level.audioQuality,
                 bitrateKbps: br,
-                mimeType: NeteaseJSON.string(raw["type"]).isEmpty ? nil : NeteaseJSON.string(raw["type"]),
+                mimeType: Self.mimeType(for: NeteaseJSON.string(raw["type"])),
                 headers: Self.streamHeaders())
         }
         // 首选档位被服务端下架：降级到标准档；仍无流则如实抛错
@@ -108,6 +108,19 @@ final class NeteaseSource: AudioSource {
         }
         return AudioStream(url: url, quality: .low128, bitrateKbps: NeteaseJSON.int(rawFb["br"]),
                            headers: Self.streamHeaders())
+    }
+
+    /// 网易云 /song/url 的 type 是 "mp3"/"flac" 这类短名，不是 MIME；iOS 17+ 的
+    /// AVURLAssetOverrideMIMETypeKey 会忽略 URL 扩展名和服务器 MIME，传错会直接解不了。
+    static func mimeType(for rawType: String) -> String? {
+        switch rawType.lowercased() {
+        case "mp3": return "audio/mpeg"
+        case "flac": return "audio/flac"
+        case "m4a", "aac", "mp4": return "audio/mp4"
+        case "ogg", "opus": return "audio/ogg"
+        case "": return nil
+        default: return rawType.contains("/") ? rawType : nil
+        }
     }
 
     // MARK: 歌词

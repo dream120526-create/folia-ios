@@ -15,7 +15,11 @@ public enum PlaybackExternalRoute {
     /// 状态归属校验：status.songId 兼容歌曲 id 与 uid；未给 id 时不校验。
     public static func matches(status: ExternalPlaybackStatus?, song: Song) -> Bool {
         guard let sid = status?.songId, !sid.isEmpty else { return true }
-        return sid == song.id || sid == song.uid
+        if sid == song.id || sid == song.uid { return true }
+        // Apple Music 库曲目（song.id = i.xxx）与 catalogId / playParamsId 的口径差。
+        if let appleId = song.data?["appleMusicId"]?.stringValue, appleId == sid { return true }
+        if let playId = song.data?["playParamsId"]?.stringValue, playId == sid { return true }
+        return false
     }
 
     /// 把外部状态映射为快照字段；归属不符或状态缺失时沿用兜底值。

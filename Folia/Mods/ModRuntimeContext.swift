@@ -75,12 +75,18 @@ final class ModRuntimeContext: @unchecked Sendable {
     // MARK: - 生命周期
 
     /// 激活：加载语言表 → 注入宿主 API → 执行入口 → 调用 activate(folium)
-    func activate(localesFolder: String?, files: [String: Data], activate: @escaping (Error) -> Void) {
+    func activate(localesFolder: String?, files: [String: Data], activate: @escaping (Error?) -> Void) {
         queue.async { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                activate(ModRuntimeError.evaluateFailed("context released"))
+                return
+            }
             do {
                 try self.setupContext(localesFolder: localesFolder, files: files)
                 try self.runEntry()
+                // 成功也必须回调：之前只在 catch 里调用，withCheckedContinuation 永不恢复，
+                // registerHostRenderers / 模组视觉器与命令注册全部卡死。
+                activate(nil)
             } catch {
                 activate(error)
             }
