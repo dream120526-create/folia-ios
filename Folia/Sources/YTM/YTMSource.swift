@@ -123,7 +123,14 @@ final class YTMSource: AudioSource {
             throw SourceError(.notAvailable, "YouTube Music 未返回可播放格式（可能需要 poToken 或会员）")
         }
         let audioOnly = formats.filter { $0.audioOnly }
-        let pool = audioOnly.isEmpty ? formats : audioOnly
+        var pool = audioOnly.isEmpty ? formats : audioOnly
+        // AVFoundation 在 iOS 上解不了 WebM/Opus：只挑 m4a/aac（audio/mp4）格式；没有就如实报不可播。
+        let mp4 = pool.filter { $0.mimeType.lowercased().hasPrefix("audio/mp4") }
+        if !mp4.isEmpty {
+            pool = mp4
+        } else if !pool.isEmpty {
+            throw SourceError(.notAvailable, "YouTube Music 只返回了 iOS 无法解码的格式（WebM/Opus）；该曲在 iOS 上不可播")
+        }
         let selected: YTMParse.YTMFormat?
         switch quality {
         case .low128: selected = pool.min(by: { $0.bitrate < $1.bitrate })
