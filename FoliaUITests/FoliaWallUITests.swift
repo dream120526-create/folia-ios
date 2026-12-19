@@ -107,7 +107,9 @@ final class FoliaWallUITests: XCTestCase {
                 // 横屏 iPhone 16：safe-area 左 59 + padding 20 + 按钮中心 20；顶 20 + 20。
                 point = CGVector(dx: 99.2, dy: 40.2)
             }
+            print("DBG close tap: frame=\(f) point=\(point) hittable=\(close.isHittable) state=\(chromeState(app))")
             app.coordinate(withNormalizedOffset: .zero).withOffset(point).tap()
+            print("DBG close tap done: state=\(chromeState(app)) exists=\(close.exists)")
             dismissed = XCTWaiter().wait(
                 for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: close)],
                 timeout: 3) == .completed
