@@ -83,6 +83,7 @@ public struct SourceLoginSheet: View {
                 if let payload = qrPayload, let image = QRCodeView.image(fromDataURL: payload) {
                     Image(uiImage: image)
                         .resizable()
+                        .interpolation(.none)
                         .aspectRatio(contentMode: .fit)
                 } else if let payload = qrPayload {
                     QRCodeView(payload: payload)
@@ -91,6 +92,7 @@ public struct SourceLoginSheet: View {
                 }
             }
             .frame(width: 220, height: 220)
+            .clipped()
             .padding(16)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
