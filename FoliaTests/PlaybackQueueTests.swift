@@ -94,7 +94,7 @@ final class PlaybackQueueTests: XCTestCase {
             songs: [song("1"), song("2"), song("3")],
             startAt: 0,
             shuffleEnabled: true,
-            randomIndex: { $0 }
+            randomIndex: { $0 - 1 }
         )
         let next = q.nextIndex()
         XCTAssertNotEqual(next, 0)
@@ -106,7 +106,7 @@ final class PlaybackQueueTests: XCTestCase {
             songs: [song("1"), song("2")],
             startAt: 0,
             shuffleEnabled: true,
-            randomIndex: { $0 }
+            randomIndex: { $0 - 1 }
         )
         XCTAssertEqual(q.nextIndex(), 1)
     }
