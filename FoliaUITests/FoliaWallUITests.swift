@@ -38,16 +38,28 @@ final class FoliaWallUITests: XCTestCase {
         super.tearDown()
     }
 
-    /// 播放页 chrome 4 秒自动隐藏：若关闭按钮已淡出，先点一下舞台唤回再关闭。
+    /// chrome 可见判定：播放页 chrome 自动隐藏时是 opacity 0，SwiftUI 会同时撤掉无障碍 frame
+    /// （XCTest 读到 `{{inf, inf}, {0, 0}}`，此时访问 isHittable 会直接报错），所以只看 frame 是否有限。
+    private var chromeFrameValid: NSPredicate {
+        NSPredicate(format: "frame.minX < 100000 AND frame.minY < 100000 AND frame.width > 0 AND frame.height > 0")
+    }
+
+    private func waitForValidFrame(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: chromeFrameValid, object: element)],
+                         timeout: timeout) == .completed
+    }
+
+    /// 播放页 chrome 4 秒自动隐藏：若关闭按钮已淡出（frame 无效），点一下舞台唤回再关闭。
     private func closePlayer(_ app: XCUIApplication) {
         let close = app.buttons["player-close"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 8), "播放页应出现关闭按钮")
-        if !close.isHittable {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            let hittable = NSPredicate(format: "hittable == true")
-            _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: close)], timeout: 3)
+        if !waitForValidFrame(close, timeout: 1) {
+            for _ in 0..<3 {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if waitForValidFrame(close, timeout: 2) { break }
+            }
         }
-        XCTAssertTrue(close.isHittable, "播放页关闭按钮应可点击")
+        XCTAssertTrue(waitForValidFrame(close, timeout: 1), "播放页关闭按钮应可见可点击（点舞台唤回 chrome）")
         close.tap()
     }
 
