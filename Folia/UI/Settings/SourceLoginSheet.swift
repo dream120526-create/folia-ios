@@ -20,6 +20,7 @@ public struct SourceLoginSheet: View {
     @State private var webProgress: Double = 0
     @State private var qrTask: Task<Void, Never>?
     @State private var prepareTask: Task<Void, Never>?
+    @State private var actionTask: Task<Void, Never>?
 
     public init(source: AudioSource) {
         self.source = source
@@ -59,6 +60,8 @@ public struct SourceLoginSheet: View {
             qrTask = nil
             prepareTask?.cancel()
             prepareTask = nil
+            actionTask?.cancel()
+            actionTask = nil
             qrSession?.cancel()
         }
     }
@@ -184,16 +187,19 @@ public struct SourceLoginSheet: View {
     private func submitPassword() {
         busy = true
         error = nil
-        Task {
+        actionTask?.cancel()
+        actionTask = Task {
             do {
                 _ = try await source.login(username: username, password: password,
                                            serverURL: serverURL.isEmpty ? nil : serverURL)
+                guard !Task.isCancelled else { return }
                 SettingsStore.shared.set(AppSettings.navidromeServerURL, serverURL)
                 dismiss()
             } catch {
+                guard !Task.isCancelled else { return }
                 self.error = HomeViewModel.message(for: error)
             }
-            busy = false
+            if !Task.isCancelled { busy = false }
         }
     }
 
@@ -280,7 +286,8 @@ public struct SourceLoginSheet: View {
 
     private func finishWebLogin() {
         guard let session = qrSession else { return }
-        Task {
+        actionTask?.cancel()
+        actionTask = Task {
             do {
                 switch source.id {
                 case "appleMusic":
@@ -291,8 +298,10 @@ public struct SourceLoginSheet: View {
                     try await s.complete()
                 default: return
                 }
+                guard !Task.isCancelled else { return }
                 dismiss()
             } catch {
+                guard !Task.isCancelled else { return }
                 self.error = HomeViewModel.message(for: error)
             }
         }
@@ -301,14 +310,17 @@ public struct SourceLoginSheet: View {
     private func submitCookie() {
         busy = true
         error = nil
-        Task {
+        actionTask?.cancel()
+        actionTask = Task {
             do {
                 _ = try await source.login(cookie: cookie)
+                guard !Task.isCancelled else { return }
                 dismiss()
             } catch {
+                guard !Task.isCancelled else { return }
                 self.error = HomeViewModel.message(for: error)
             }
-            busy = false
+            if !Task.isCancelled { busy = false }
         }
     }
 
@@ -317,6 +329,8 @@ public struct SourceLoginSheet: View {
         qrTask = nil
         prepareTask?.cancel()
         prepareTask = nil
+        actionTask?.cancel()
+        actionTask = nil
         qrSession?.cancel()
         qrSession = nil
         qrPayload = nil

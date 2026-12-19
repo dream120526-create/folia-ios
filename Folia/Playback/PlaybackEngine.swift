@@ -174,6 +174,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         var headAnalysis: SongTempoAnalysis?
         /// 过渡重叠期（仍为 incoming deck）远程曲已播完：切为主 deck 后立即推进。
         var pendingEnd = false
+        /// 装载代次：teardown/重新装载时递增；旧的末缓冲/片段完成回调（stop() 也会触发）据此自弃。
+        var pumpGeneration = 0
 
         init(engine: AVAudioEngine) {
             node = AVAudioPlayerNode()
@@ -506,6 +508,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         let frameCount = AVAudioFrameCount(max(0, file.length - startFrame))
 
         let songUID = song.uid
+        let generation = deck.pumpGeneration
         deck.node.stop()
         deck.node.scheduleSegment(
             file,
@@ -515,8 +518,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             completionCallbackType: .dataPlayedBack
         ) { [weak self, weak deck] _ in
             DispatchQueue.main.async {
-                // 旧装载/过渡被换下后迟到的结束回调自弃：仅当该 deck 仍是当前主 deck 且歌曲未换才推进。
-                guard let self, let deck, deck === self.activeDeck, deck.currentSong?.uid == songUID else { return }
+                // 旧装载/过渡被换下后迟到的结束回调自弃：代次、主 deck、歌曲三重校验（stop() 也会触发 completionHandler）。
+                guard let self, let deck, deck.pumpGeneration == generation,
+                      deck === self.activeDeck, deck.currentSong?.uid == songUID else { return }
                 self.handleItemEnded()
             }
         }
@@ -573,6 +577,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private func pump(deck: Deck) {
         let pumpQueue = DispatchQueue(label: "folia.deck.pump.\(deck === deckA ? "a" : "b")")
         let songUID = deck.currentSong?.uid
+        let generation = deck.pumpGeneration
         let deckDsp = self.dsp(for: deck)
         pumpQueue.async { [weak self, weak deck] in
             guard let self, let deck else { return }
@@ -590,7 +595,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
                 deck.node.scheduleBuffer(last, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self, weak deck] _ in
                     DispatchQueue.main.async {
                         guard let self, let deck else { return }
-                        self.pumpDidExhaust(deck: deck, songUID: songUID)
+                        self.pumpDidExhaust(deck: deck, songUID: songUID, generation: generation)
                     }
                 }
                 deck.scheduledFrames += AVAudioFramePosition(last.frameLength)
@@ -598,15 +603,16 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
                 // 一个缓冲都没解出（空流/解码失败）：直接按播完收尾，避免停在缓冲态。
                 DispatchQueue.main.async { [weak self, weak deck] in
                     guard let self, let deck else { return }
-                    self.pumpDidExhaust(deck: deck, songUID: songUID)
+                    self.pumpDidExhaust(deck: deck, songUID: songUID, generation: generation)
                 }
             }
         }
     }
 
-    /// 远程 deck 播完收尾：主 deck 立即推进；过渡重叠期的 incoming deck 先记 pendingEnd，切为主 deck 后由 startCrossfadeMix 收尾推进。
-    private func pumpDidExhaust(deck: Deck, songUID: String?) {
-        guard let songUID, deck.currentSong?.uid == songUID else { return }
+    /// 远程 deck 播完收尾：代次不符（已被 teardown/重载作废，stop() 触发的旧回调）直接丢弃；
+    /// 主 deck 立即推进；过渡重叠期的 incoming deck 先记 pendingEnd，切为主 deck 后由 startCrossfadeMix 收尾推进。
+    private func pumpDidExhaust(deck: Deck, songUID: String?, generation: Int) {
+        guard deck.pumpGeneration == generation, let songUID, deck.currentSong?.uid == songUID else { return }
         if deck === activeDeck {
             handleItemEnded()
         } else {
@@ -828,6 +834,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
                 self.applyVolume(to: target)
                 self.activeIsA = (self.deckA === target)
                 self.transitionInFlight = false
+                self.transitionState = .inactive
                 self.handoffSubject.send(nil)
                 self.publishSnapshot()
                 // 过渡重叠期新曲就已播完（极短曲目）：切为主 deck 后立即推进，避免停在尾部静默。
@@ -957,6 +964,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     }
 
     private func teardownDeck(_ deck: Deck) {
+        // 先递增代次再 stop()：stop() 会触发已挂的 .dataPlayedBack 完成回调，旧回调据此自弃。
+        deck.pumpGeneration &+= 1
         deck.node.stop()
         deck.file = nil
         deck.decoder = nil

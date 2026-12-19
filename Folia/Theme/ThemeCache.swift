@@ -26,6 +26,8 @@ final class ThemeCache {
         // LRU：命中即刷新时间戳（淘汰按 updatedAt 取最旧），避免常听旧主题被后来冷门新主题挤出上限。
         hit.updatedAt = dateFormatter.string(from: Date())
         entries[fingerprint] = hit
+        // 命中刷新也落盘，避免进程被杀后热度回滚导致常听主题被淘汰。
+        persist()
         return hit
     }
 

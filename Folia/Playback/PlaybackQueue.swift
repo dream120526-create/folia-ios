@@ -21,8 +21,18 @@ public final class PlaybackQueue {
         shuffleEnabled: Bool = false,
         randomIndex: @escaping (Int) -> Int = { Int.random(in: 0..<max(1, $0)) }
     ) {
-        self.songs = songs
-        self.currentIndex = songs.isEmpty ? -1 : max(0, min(startAt, songs.count - 1))
+        // 整列表装载同样按 uid 去重（保留首次出现顺序）；startAt 按原下标曲目的 uid 映射到去重后的位置。
+        let targetUID = songs.indices.contains(startAt) ? songs[startAt].uid : nil
+        var seen = Set<String>()
+        let unique = songs.filter { seen.insert($0.uid).inserted }
+        self.songs = unique
+        if unique.isEmpty {
+            self.currentIndex = -1
+        } else if let targetUID, let mapped = unique.firstIndex(where: { $0.uid == targetUID }) {
+            self.currentIndex = mapped
+        } else {
+            self.currentIndex = max(0, min(startAt, unique.count - 1))
+        }
         self.repeatMode = repeatMode
         self.shuffleEnabled = shuffleEnabled
         self.randomIndex = randomIndex
