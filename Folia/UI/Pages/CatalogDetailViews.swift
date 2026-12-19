@@ -19,21 +19,28 @@ final class AlbumDetailViewModel: ObservableObject {
     }
 
     func load() async {
+        if isLoading { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
-        var lastError: Error?
-        for source in env.sources.enabledSources {
-            do {
-                let detail = try await source.album(id: album.id)
+        let sources = env.sources.enabledSources.filter {
+            $0.availability == .ready && $0.capabilities.contains(.catalog)
+        }
+        let outcomes = await SourceAggregation.collect(sources: sources) {
+            try await $0.album(id: album.id)
+        }
+        var errors: [Error] = []
+        for outcome in outcomes {
+            switch outcome {
+            case .success(let detail):
                 songs = detail.songs
                 return
-            } catch {
-                lastError = error
+            case .failure(let error):
+                errors.append(error)
             }
         }
-        errorMessage = lastError.map { HomeViewModel.message(for: $0) } ?? FoliaStrings.exploreFailed
+        errorMessage = HomeViewModel.aggregateMessage(for: errors) ?? FoliaStrings.exploreFailed
     }
 }
 
@@ -94,21 +101,28 @@ final class ArtistDetailViewModel: ObservableObject {
     }
 
     func load() async {
+        if isLoading { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
-        var lastError: Error?
-        for source in env.sources.enabledSources {
-            do {
-                let top = try await source.artistTopSongs(id: artist.id)
+        let sources = env.sources.enabledSources.filter {
+            $0.availability == .ready && $0.capabilities.contains(.catalog)
+        }
+        let outcomes = await SourceAggregation.collect(sources: sources) {
+            try await $0.artistTopSongs(id: artist.id)
+        }
+        var errors: [Error] = []
+        for outcome in outcomes {
+            switch outcome {
+            case .success(let top):
                 songs = top
                 return
-            } catch {
-                lastError = error
+            case .failure(let error):
+                errors.append(error)
             }
         }
-        errorMessage = lastError.map { HomeViewModel.message(for: $0) } ?? FoliaStrings.exploreFailed
+        errorMessage = HomeViewModel.aggregateMessage(for: errors) ?? FoliaStrings.exploreFailed
     }
 }
 

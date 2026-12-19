@@ -63,7 +63,10 @@ public final class QQAudioSource: AudioSource, @unchecked Sendable {
         return account
     }
 
-    public func logout() async { QQClient.clearSession() }
+    public func logout() async {
+        QQClient.clearSession()
+        HTTPPool.session("qq").clearCookies()
+    }
 
     // MARK: search@1 / songs@1
 

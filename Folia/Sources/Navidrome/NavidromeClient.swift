@@ -109,10 +109,13 @@ public final class NavidromeClient: @unchecked Sendable {
         SettingsStore.shared.set(AppSettings.navidromeServerURL, serverURL)
     }
 
+    @MainActor
     public static func clear() {
         Keychain.delete(NavidromeKeychain.username)
         Keychain.delete(NavidromeKeychain.password)
         Keychain.delete(NavidromeKeychain.account)
+        // 退出同时清服务器地址，重新登录页不会预填旧服务器（凭据也不该留在设置里）。
+        SettingsStore.shared.set(AppSettings.navidromeServerURL, "")
     }
 
     public static var storedAccount: UserAccount? {
@@ -161,11 +164,11 @@ public final class NavidromeClient: @unchecked Sendable {
         trustDelegate.update(host: Self.host(of: config.serverURL), allowSelfSigned: allowSelfSigned)
 
         guard var comps = URLComponents(string: "\(base)/rest/\(endpoint)") else {
-            throw SourceError(.network, "Navidrome 地址无效：\(endpoint)")
+            throw SourceError(.invalidResponse, "Navidrome 地址无效：\(endpoint)")
         }
         comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         guard let url = comps.url else {
-            throw SourceError(.network, "Navidrome 地址无效：\(endpoint)")
+            throw SourceError(.invalidResponse, "Navidrome 地址无效：\(endpoint)")
         }
         let req = URLRequest(url: url)
 

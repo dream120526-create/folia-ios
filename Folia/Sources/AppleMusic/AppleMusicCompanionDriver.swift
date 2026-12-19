@@ -155,6 +155,26 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
         await pause()
     }
 
+    /// 退出登录时销毁 companion 页面：先尽力 `mk.unauthorize()`，再停止加载/卸载页面。
+    /// 仅清 WKWebsiteDataStore 不足以影响仍然存活的 WKWebView 内存态页面与播放引擎持有引用。
+    func invalidate() async {
+        if let view = webView, musicKitReady {
+            let js = """
+            try {
+              const mk = window.MusicKit && window.MusicKit.getInstance && window.MusicKit.getInstance();
+              if (mk && typeof mk.unauthorize === 'function') { await mk.unauthorize(); }
+            } catch (e) {}
+            return true;
+            """
+            _ = try? await view.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .page)
+        }
+        webView?.stopLoading()
+        webView?.loadHTMLString("<html><body></body></html>", baseURL: nil)
+        webView = nil
+        companionLoaded = false
+        musicKitReady = false
+    }
+
     // MARK: - 页内 Apple Music API 直通（与上游 companionRequests.cjs 同路线）
 
     /// 通过页内 MusicKit JS 的 passthrough API（`mk.api.v3.music(path, options)`）发起只读请求。
@@ -219,7 +239,9 @@ final class AppleMusicCompanionDriver: ExternalPlaybackDriving {
                 "path": normalized, "options": query, "method": method, "bodyText": bodyString,
             ])
         } catch {
-            throw SourceError(.network, "Apple Music 网页通道请求失败: \(error.localizedDescription)")
+            // callAsyncJavaScript 抛出的多是 WKError（站点脚本异常/桥接失败），不能一律当网络差；
+            // 只有真正的 URLError 连通性错误才标 isConnectivityFailure。
+            throw SourceError.transport(error, message: "Apple Music 网页通道请求失败: \(error.localizedDescription)")
         }
         guard let dict = result as? [String: Any] else {
             throw SourceError(.invalidResponse, "Apple Music 网页通道响应无法解析")

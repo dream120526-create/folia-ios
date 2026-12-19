@@ -1,112 +1,241 @@
 import SwiftUI
 import Combine
 
-// MARK: - 主页：推荐 / 日推 / 最近播放 / 收藏与歌单入口（对齐上游首页栏目）
+// MARK: - 主页数据模型：账号就绪音源并发聚合（日推 + 歌单）
 
 @MainActor
 final class HomeViewModel: ObservableObject {
     @Published var daily: [Song] = []
     @Published var recommended: [Song] = []
+    @Published var playlists: [PlaylistSummary] = []
     @Published var isLoading = false
     @Published var errorMessage: String?
 
     private let library: LibraryBridge
+    private var pendingReload = false
 
     init(library: LibraryBridge) {
         self.library = library
     }
 
     func load() async {
+        if isLoading {
+            pendingReload = true
+            return
+        }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
-
-        let sources = library.enabledSources
-        guard !sources.isEmpty else { return }
-
-        var daily: [Song] = []
-        for source in sources {
-            let songs = (try? await source.dailyRecommendations()) ?? []
-            if !songs.isEmpty { daily = songs; break }
+        defer {
+            isLoading = false
+            if pendingReload {
+                pendingReload = false
+                Task { await self.load() }
+            }
         }
-        self.daily = daily
 
-        var rec: [Song] = []
-        for source in sources {
-            let songs = (try? await source.dailyRecommendations()) ?? []
-            rec.append(contentsOf: songs)
-            if rec.count >= 20 { break }
+        let recSources = library.enabledSources.filter {
+            $0.availability == .ready && $0.capabilities.contains(.recommendations)
         }
-        self.recommended = Array(rec.prefix(20))
+        let libSources = library.enabledSources.filter {
+            $0.id != "local" && $0.availability == .ready && $0.capabilities.contains(.library)
+        }
 
-        if daily.isEmpty && rec.isEmpty {
-            errorMessage = FoliaStrings.exploreEmpty
+        // 日推与歌单两个请求组并发；每个组内各音源也并发（过去逐源串行 + 日推重复请求两次，
+        // 一个超时音源会把首屏拖到 15–30 秒）。
+        async let recommendationResults = SourceAggregation.collect(sources: recSources) {
+            try await $0.dailyRecommendations()
+        }
+        async let playlistResults = SourceAggregation.collect(sources: libSources) {
+            try await $0.userPlaylists()
+        }
+        let recOutcomes = await recommendationResults
+        let playlistOutcomes = await playlistResults
+
+        var errors: [Error] = []
+        var dailyCandidate: [Song] = []
+        var recommendedAll: [Song] = []
+        for outcome in recOutcomes {
+            switch outcome {
+            case .success(let songs):
+                if dailyCandidate.isEmpty && !songs.isEmpty { dailyCandidate = songs }
+                recommendedAll.append(contentsOf: songs)
+            case .failure(let error):
+                errors.append(error)
+            }
+        }
+        var seenSongs = Set<String>()
+        let recommendedUnique = recommendedAll.filter { seenSongs.insert($0.uid).inserted }
+
+        var mergedPlaylists: [PlaylistSummary] = []
+        var seenPlaylists = Set<String>()
+        for outcome in playlistOutcomes {
+            switch outcome {
+            case .success(let lists):
+                for playlist in lists where seenPlaylists.insert(playlist.uid).inserted {
+                    mergedPlaylists.append(playlist)
+                }
+            case .failure(let error):
+                errors.append(error)
+            }
+        }
+
+        daily = dailyCandidate
+        recommended = Array(recommendedUnique.prefix(20))
+        playlists = mergedPlaylists
+
+        if daily.isEmpty && recommended.isEmpty && playlists.isEmpty {
+            let hasReadySource = library.enabledSources.contains { $0.availability == .ready }
+            if !hasReadySource {
+                // 没登录任何账号不是网络错误；过去这里静默或显示「网络弱」。
+                errorMessage = FoliaStrings.loginRequired
+            } else if let aggregated = Self.aggregateMessage(for: errors) {
+                errorMessage = aggregated
+            }
         }
     }
 
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        if let sourceError = error as? SourceError {
+            let detail = sourceError.message.lowercased()
+            if sourceError.code == .unknown && (detail.contains("取消") || detail.contains("cancel")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 多源错误聚合：优先暴露可操作的问题（登录失效 → 真断网 → 服务不可用 → 限流 → 其它）。
+    static func aggregateMessage(for errors: [Error]) -> String? {
+        let meaningful = errors.filter { !isCancellation($0) }
+        guard !meaningful.isEmpty else { return nil }
+        if let auth = meaningful.first(where: {
+            guard let se = $0 as? SourceError else { return false }
+            return se.code == .authRequired || se.code == .notConfigured
+        }) {
+            return message(for: auth)
+        }
+        if let connectivity = meaningful.first(where: {
+            guard let se = $0 as? SourceError else { return false }
+            return se.code == .network && se.isConnectivityFailure
+        }) {
+            return message(for: connectivity)
+        }
+        if let server = meaningful.first(where: {
+            guard let se = $0 as? SourceError else { return false }
+            switch se.code {
+            case .network, .unknown:
+                return true
+            case .invalidResponse:
+                return se.httpStatus.map { $0 >= 500 } ?? true
+            default:
+                return false
+            }
+        }) {
+            return message(for: server)
+        }
+        if let rate = meaningful.first(where: { ($0 as? SourceError)?.code == .rateLimited }) {
+            return message(for: rate)
+        }
+        return message(for: meaningful[0])
+    }
+
+    /// 把错误映射成用户可读文案。
+    /// 关键：只有 isConnectivityFailure 的 .network 才允许出现「网络较弱」，
+    /// 5xx / 429 / 解析失败 / 网页通道 JS 异常都有各自的真实文案。
     static func message(for error: Error) -> String {
+        if isCancellation(error) { return FoliaStrings.requestCancelled }
+        if let urlError = error as? URLError {
+            let mapped = SourceError.transport(urlError, message: urlError.localizedDescription)
+            return message(for: mapped)
+        }
         guard let sourceError = error as? SourceError else { return FoliaStrings.exploreFailed }
         let detail = sourceError.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = detail.lowercased()
+
         switch sourceError.code {
-        case .network, .rateLimited:
-            return FoliaStrings.weakNetwork
+        case .network:
+            if sourceError.isConnectivityFailure {
+                return FoliaStrings.weakNetwork
+            }
+            if let status = sourceError.httpStatus, status >= 500 || status == 408 {
+                return FoliaStrings.serverUnavailable
+            }
+            if detail.contains("暂不可用") || detail.contains("服务不可用") || detail.contains("服务端错误") {
+                return FoliaStrings.serverUnavailable
+            }
+            // 超时（服务端卡住或本机网络慢都可能发生）单独提示，不武断归为「网络较弱」。
+            if detail.contains("超时") || lower.contains("timed out") || lower.contains("timeout") {
+                return FoliaStrings.requestTimeout
+            }
+            // 兼容尚未迁移的旧调用点：detail 明确是离线才归为弱网。
+            if detail.contains("离线") || lower.contains("offline") {
+                return FoliaStrings.weakNetwork
+            }
+            return detail.isEmpty ? FoliaStrings.serverUnavailable : detail
+        case .rateLimited:
+            if detail.contains("风控") || detail.contains("验证码") || lower.contains("captcha") {
+                return detail
+            }
+            return FoliaStrings.tooManyRequests
         case .authRequired:
             // 区分「未登录」「需要验证/会话无效」与真正的登录过期，避免所有鉴权失败都笼统显示「登录已过期」。
             if detail.contains("未登录") || detail.contains("尚未登录") { return FoliaStrings.loginRequired }
             if !detail.isEmpty { return detail }
             return FoliaStrings.loginExpired
-        case .notAvailable, .regionBlocked, .copyrightBlocked, .vipRequired:
+        case .invalidResponse:
             return detail.isEmpty ? FoliaStrings.exploreFailed : detail
+        case .unknown:
+            if lower.contains("网页通道") || lower.contains("musickit") || lower.contains("脚本") {
+                return FoliaStrings.serverUnavailable
+            }
+            return detail.contains("未配置") && !detail.isEmpty ? detail : FoliaStrings.serverUnavailable
         case .notConfigured:
             return detail.isEmpty ? FoliaStrings.loginRequired : detail
-        default:
-            return FoliaStrings.exploreFailed
+        case .notAvailable, .regionBlocked, .copyrightBlocked, .vipRequired:
+            return detail.isEmpty ? FoliaStrings.exploreFailed : detail
         }
     }
 }
 
+// MARK: - 主页：原版 Folia / Bravais 海报墙
+
 public struct HomeView: View {
     @EnvironmentObject private var nav: AppNavigationStore
     @EnvironmentObject private var playback: PlaybackBridge
+    @ObservedObject private var library: LibraryBridge
     @StateObject private var viewModel: HomeViewModel
 
     public init(library: LibraryBridge) {
+        _library = ObservedObject(wrappedValue: library)
         _viewModel = StateObject(wrappedValue: HomeViewModel(library: library))
     }
 
+    private var feed: WallHomeFeed {
+        WallHomeBuilder.build(
+            daily: viewModel.daily,
+            recommended: viewModel.recommended,
+            playlists: viewModel.playlists,
+            localSongs: Array(library.localSongs.prefix(12)),
+            queue: Array(playback.queue.suffix(8))
+        )
+    }
+
     public var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 28) {
-                entryCards
-
-                if viewModel.isLoading {
-                    StateView(.loading)
-                        .frame(maxHeight: 240)
-                } else if let error = viewModel.errorMessage, viewModel.daily.isEmpty && viewModel.recommended.isEmpty {
-                    StateView(.error(message: error, retryTitle: FoliaStrings.retry) {
-                        Task { await viewModel.load() }
-                    })
-                    .frame(maxHeight: 240)
-                }
-
-                if !viewModel.daily.isEmpty {
-                    SongSection(title: FoliaStrings.dailyRecommend, songs: viewModel.daily,
-                                onTap: { playback.play(songs: viewModel.daily, startAt: $0) })
-                }
-
-                if !viewModel.recommended.isEmpty {
-                    SongSection(title: FoliaStrings.recommendations, songs: viewModel.recommended,
-                                onTap: { playback.play(songs: viewModel.recommended, startAt: $0) })
-                }
-
-                if !playback.queue.isEmpty {
-                    SongSection(title: FoliaStrings.recentlyPlayed, songs: playback.queue,
-                                onTap: { playback.jump(to: $0) })
-                }
-            }
-            .padding(24)
-        }
+        HomeWallCanvas(
+            feed: feed,
+            isLoading: viewModel.isLoading,
+            errorMessage: viewModel.errorMessage,
+            onRetry: { Task { await viewModel.load() } },
+            onTileTap: { handleTap($0, feed: feed) }
+        )
         .onAppear {
+            Task { await viewModel.load() }
+        }
+        .onChange(of: nav.settingsPresented) { presented in
+            // 在设置里登录/退登/切换音源后关掉设置面板，首页墙立即按最新账号状态重载。
+            guard !presented else { return }
             Task { await viewModel.load() }
         }
         .refreshable {
@@ -114,87 +243,35 @@ public struct HomeView: View {
         }
     }
 
-    // MARK: 入口卡片：收藏 / 歌单 / 本地曲库
-
-    private var entryCards: some View {
-        HStack(spacing: 16) {
-            EntryCard(systemImage: "heart.fill", title: FoliaStrings.favorites, tint: Color(css: "#F26D8D")) {
+    private func handleTap(_ tile: WallTile, feed: WallHomeFeed) {
+        switch tile.kind {
+        case .playlist(let playlist):
+            nav.push(.playlist(playlist))
+        case .song(let song):
+            if let index = feed.playableSongs.firstIndex(where: { $0.uid == song.uid }) {
+                playback.play(songs: feed.playableSongs, startAt: index)
+            } else {
+                playback.play(song: song)
+            }
+            nav.openPlayer()
+        case .action(let action):
+            switch action {
+            case .favorites:
                 nav.push(.favorites)
-            }
-            EntryCard(systemImage: "music.note.list", title: FoliaStrings.playlists, tint: Color(css: "#8B7CF6")) {
-                nav.select(.playlists)
-            }
-            EntryCard(systemImage: "folder", title: FoliaStrings.library, tint: Color(css: "#5FB8A6")) {
-                nav.select(.library)
-            }
-        }
-    }
-}
-
-/// 横向滚动歌曲卡片组。
-private struct SongSection: View {
-    let title: String
-    let songs: [Song]
-    let onTap: (Int) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.title2.bold())
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(Array(songs.enumerated()), id: \.element.uid) { index, song in
-                        SongCard(song: song) { onTap(index) }
-                    }
+            case .daily:
+                if feed.playableSongs.isEmpty {
+                    Task { await viewModel.load() }
+                } else {
+                    playback.play(songs: feed.playableSongs, startAt: 0)
+                    nav.openPlayer()
                 }
-                .padding(.vertical, 4)
+            case .local:
+                nav.select(.library)
+            case .playlists:
+                nav.select(.playlists)
+            case .search:
+                nav.select(.search)
             }
         }
-    }
-}
-
-private struct SongCard: View {
-    let song: Song
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                CoverArtView(url: song.coverUrl.flatMap(URL.init(string:)), size: 132)
-                Text(song.title)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                Text(FoliaFormatters.songSubtitle(song))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(width: 132)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct EntryCard: View {
-    let systemImage: String
-    let title: String
-    let tint: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(tint)
-                Text(title)
-                    .font(.headline)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(16)
-            .foliaGlass(tier: .thin, cornerRadius: 16)
-        }
-        .buttonStyle(.plain)
     }
 }

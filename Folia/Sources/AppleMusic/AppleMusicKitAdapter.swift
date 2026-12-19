@@ -39,7 +39,7 @@ final class AppleMusicKitAdapter {
         do {
             response = try await request.response()
         } catch {
-            throw SourceError(.network, "MusicKit 目录请求失败: \(error.localizedDescription)")
+            throw SourceError.transport(error, message: "MusicKit 目录请求失败: \(error.localizedDescription)")
         }
         guard let song = response.items.first else {
             throw SourceError(.invalidResponse, "MusicKit 未取到曲目 \(catalogId)")

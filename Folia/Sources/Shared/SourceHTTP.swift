@@ -48,6 +48,7 @@ enum SourceHTTPError {
 
     /// 把底层 HTTP/解析错误映射成 SourceError；网络失败不伪装成「没有数据」。
     static func make(_ error: Error, operation: String) -> SourceError {
+        if error is CancellationError { return SourceError(.unknown, "请求已取消。") }
         if let se = error as? SourceError { return se }
         if let http = error as? HTTPError {
             switch http {
@@ -65,9 +66,14 @@ enum SourceHTTPError {
                 if status == 404 {
                     return SourceError(.notAvailable, "\(operation): 资源不存在", httpStatus: status)
                 }
-                return SourceError(.network, "\(operation): HTTP \(status)", httpStatus: status)
+                if status >= 500 {
+                    // 5xx 是服务端故障，不是用户网络差；保留 .network 供播放重试策略判断，但标记非连通性失败。
+                    return SourceError(.network, "\(operation): 服务暂时不可用（HTTP \(status)）", httpStatus: status)
+                }
+                // 400/405/409/422 等客户端协议错误：过去误归为 .network → UI 显示「网络较弱」。
+                return SourceError(.invalidResponse, "\(operation): 请求失败（HTTP \(status)）", httpStatus: status)
             case .transport(let cause):
-                return SourceError(.network, "\(operation): 网络错误：\(cause.localizedDescription)")
+                return SourceError.transport(cause, message: "\(operation): 网络错误：\(cause.localizedDescription)")
             case .invalidURL(let url):
                 return SourceError(.invalidResponse, "\(operation): 地址无效：\(url)")
             }

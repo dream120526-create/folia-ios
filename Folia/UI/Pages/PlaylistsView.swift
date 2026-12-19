@@ -16,21 +16,23 @@ final class PlaylistsModel: ObservableObject {
     }
 
     func load() async {
+        if isLoading { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
         var list: [PlaylistSummary] = []
-        var anyError: Error?
-        let sources = library.accountReadySources
+        var errors: [Error] = []
+        let sources = library.accountReadySources.filter { $0.id != "local" && $0.capabilities.contains(.library) }
         var succeeded = 0
-        for source in sources {
-            do {
-                let playlists = try await source.userPlaylists()
+        let outcomes = await SourceAggregation.collect(sources: sources) { try await $0.userPlaylists() }
+        for outcome in outcomes {
+            switch outcome {
+            case .success(let playlists):
                 list.append(contentsOf: playlists)
                 succeeded += 1
-            } catch {
-                anyError = error
+            case .failure(let error):
+                errors.append(error)
             }
         }
         var seen = Set<String>()
@@ -39,8 +41,8 @@ final class PlaylistsModel: ObservableObject {
         if playlists.isEmpty {
             if sources.isEmpty {
                 errorMessage = FoliaStrings.loginRequired
-            } else if succeeded == 0, let err = anyError {
-                errorMessage = HomeViewModel.message(for: err)
+            } else if succeeded == 0, let err = HomeViewModel.aggregateMessage(for: errors) {
+                errorMessage = err
             }
         }
     }

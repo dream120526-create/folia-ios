@@ -63,6 +63,8 @@ public final class KugouAudioSource: AudioSource, @unchecked Sendable {
 
     public func logout() async {
         KugouClient.clearSession()
+        HTTPPool.session("kugou").clearCookies()
+        lock.lock(); recent.removeAll(); lock.unlock()
     }
 
     // MARK: search@1 / songs@1

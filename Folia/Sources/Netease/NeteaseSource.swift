@@ -53,6 +53,7 @@ final class NeteaseSource: AudioSource {
     func logout() async {
         NeteaseSession.clear()
         likedIds.removeAll()
+        api.clearSession()
     }
 
 

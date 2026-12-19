@@ -94,6 +94,10 @@ public final class HTTPSession: @unchecked Sendable {
             return HTTPResponse(data: data, statusCode: status, headers: headerMap)
         } catch let e as HTTPError {
             throw e
+        } catch let e as CancellationError {
+            throw e
+        } catch let e as URLError where e.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw HTTPError.transport(error)
         }

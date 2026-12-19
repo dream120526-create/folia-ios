@@ -44,6 +44,7 @@ final class BodianSource: AudioSource {
     func logout() async {
         BodianSession.clear()
         likedIds.removeAll()
+        api.clearSession()
     }
 
     // MARK: 搜索 / 详情

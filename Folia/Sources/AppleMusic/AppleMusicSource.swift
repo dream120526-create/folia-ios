@@ -114,9 +114,15 @@ final class AppleMusicSource: AudioSource {
     }
 
     func logout() async {
+        let activeDriver = driver
         driver = nil
+        await activeDriver?.invalidate()
         AppleMusicSession.clear()
         likedIds.removeAll()
+        api.clearSession()
+        // 关键：清掉 WKWebsiteDataStore.default() 中 apple.com / icloud.com 的 Cookie 与 LocalStorage/IndexedDB，
+        // 否则隐藏 companion 与登录页 WKWebView 仍带旧 Cookie，重开登录页会自动检测为已登录。
+        await WebSessionCleaner.clear(domains: WebSessionCleaner.appleMusicDomains)
     }
 
     // MARK: 外部播放路线（companion 驱动；MusicKit 通道由适配器自行出声）

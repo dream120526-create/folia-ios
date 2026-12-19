@@ -29,6 +29,11 @@ final class BodianAPI {
         self.deviceId = BodianCrypto.deviceId()
     }
 
+    /// 退出登录时清掉 HTTP Cookie 罐。
+    func clearSession() {
+        session.clearCookies()
+    }
+
     private static func desktopHeaders() -> [String: String] {
         [
             "User-Agent": "Dart/3.3 (dart:io)",
@@ -105,6 +110,7 @@ final class BodianAPI {
     }
 
     static func mapHTTPError(_ error: Error) -> SourceError {
+        if error is CancellationError { return SourceError(.unknown, "请求已取消。") }
         if let http = error as? HTTPError {
             switch http {
             case .badStatus(let status, _):
@@ -115,7 +121,9 @@ final class BodianAPI {
                 case 500...599: return SourceError(.network, "波点服务暂不可用", httpStatus: status)
                 default: return SourceError(.invalidResponse, "波点请求失败", httpStatus: status)
                 }
-            case .transport(let underlying): return SourceError(.network, underlying.localizedDescription)
+            case .transport(let underlying):
+                if underlying is CancellationError { return SourceError(.unknown, "请求已取消。") }
+                return SourceError.transport(underlying, message: "波点网络错误：\(underlying.localizedDescription)")
             case .invalidURL(let url): return SourceError(.invalidResponse, "波点地址无效: \(url)")
             }
         }

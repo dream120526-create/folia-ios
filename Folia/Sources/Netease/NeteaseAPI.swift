@@ -55,6 +55,11 @@ final class NeteaseAPI {
         self.session = session
     }
 
+    /// 退出登录时清掉 weapi 会话 Cookie 罐。
+    func clearSession() {
+        session.clearCookies()
+    }
+
     // MARK: 内部请求
 
     private func weapiPost(path: String, body: [String: Any]) async throws -> [String: Any] {
@@ -142,6 +147,7 @@ final class NeteaseAPI {
     }
 
     static func mapHTTPError(_ error: Error) -> SourceError {
+        if error is CancellationError { return SourceError(.unknown, "请求已取消。") }
         if let http = error as? HTTPError {
             switch http {
             case .badStatus(let status, _):
@@ -153,7 +159,7 @@ final class NeteaseAPI {
                 default: return SourceError(.invalidResponse, "网易云请求失败", httpStatus: status)
                 }
             case .transport(let underlying):
-                return SourceError(.network, underlying.localizedDescription)
+                return SourceError.transport(underlying, message: "网易云网络错误：\(underlying.localizedDescription)")
             case .invalidURL(let url):
                 return SourceError(.invalidResponse, "网易云地址无效: \(url)")
             }

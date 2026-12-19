@@ -43,6 +43,11 @@ final class YTMClient {
         self.session = session
     }
 
+    /// 退出登录时清掉 InnerTube 会话 Cookie 罐。
+    func clearSession() {
+        session.clearCookies()
+    }
+
     // MARK: InnerTube 请求
 
     static func contextBody(clientVersion: String) -> [String: Any] {
@@ -89,6 +94,7 @@ final class YTMClient {
     }
 
     static func mapHTTPError(_ error: Error) -> SourceError {
+        if error is CancellationError { return SourceError(.unknown, "请求已取消。") }
         if let http = error as? HTTPError {
             switch http {
             case .badStatus(let status, _):
@@ -99,7 +105,9 @@ final class YTMClient {
                 case 500...599: return SourceError(.network, "YouTube Music 服务暂不可用", httpStatus: status)
                 default: return SourceError(.invalidResponse, "YouTube Music 请求失败", httpStatus: status)
                 }
-            case .transport(let underlying): return SourceError(.network, underlying.localizedDescription)
+            case .transport(let underlying):
+                if underlying is CancellationError { return SourceError(.unknown, "请求已取消。") }
+                return SourceError.transport(underlying, message: "YouTube Music 网络错误：\(underlying.localizedDescription)")
             case .invalidURL(let url): return SourceError(.invalidResponse, "YouTube Music 地址无效: \(url)")
             }
         }

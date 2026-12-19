@@ -33,6 +33,11 @@ final class SpotifyClient {
         self.session = session
     }
 
+    /// 退出登录时清掉 Spotify HTTP Cookie 罐。
+    func clearSession() {
+        session.clearCookies()
+    }
+
     // MARK: 授权
 
     func authorizeURL(state: String, verifier: String) -> URL? {
@@ -363,6 +368,7 @@ final class SpotifyClient {
     // MARK: 错误映射
 
     static func mapHTTPError(_ error: Error, operation: String) -> SourceError {
+        if error is CancellationError { return SourceError(.unknown, "请求已取消。") }
         if let se = error as? SourceError { return se }
         if let http = error as? HTTPError {
             switch http {
@@ -375,7 +381,8 @@ final class SpotifyClient {
                 case 500...599: return SourceError(.network, "\(operation): 服务暂不可用", httpStatus: status)
                 default: return SourceError(.invalidResponse, "\(operation): HTTP \(status)", httpStatus: status)
                 }
-            case .transport(let underlying): return SourceError(.network, "\(operation): 网络错误：\(underlying.localizedDescription)")
+            case .transport(let underlying):
+                return SourceError.transport(underlying, message: "\(operation): 网络错误：\(underlying.localizedDescription)")
             case .invalidURL(let url): return SourceError(.invalidResponse, "\(operation): 地址无效：\(url)")
             }
         }

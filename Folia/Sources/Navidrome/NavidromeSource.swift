@@ -55,7 +55,7 @@ public final class NavidromeAudioSource: AudioSource, @unchecked Sendable {
     }
 
     public func logout() async {
-        NavidromeClient.clear()
+        await NavidromeClient.clear()
     }
 
     // MARK: search@1 / songs@1

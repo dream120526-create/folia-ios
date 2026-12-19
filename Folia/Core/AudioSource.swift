@@ -24,10 +24,38 @@ public struct SourceError: Error, Hashable, Sendable {
     public var message: String
     public var httpStatus: Int?
     public var retryAfterMs: Int?
+    /// 仅当底层确实是用户侧网络问题（断网、超时、连接丢失、DNS 失败、蜂窝数据被禁）时为 true。
+    /// 服务端 5xx、限流、解析/JS 失败等都不是「网络差」，UI 不得据此显示弱网文案。
+    public var isConnectivityFailure: Bool
     public init(_ code: SourceErrorCode, _ message: String,
-                httpStatus: Int? = nil, retryAfterMs: Int? = nil) {
+                httpStatus: Int? = nil, retryAfterMs: Int? = nil,
+                isConnectivityFailure: Bool = false) {
         self.code = code; self.message = message
         self.httpStatus = httpStatus; self.retryAfterMs = retryAfterMs
+        self.isConnectivityFailure = isConnectivityFailure
+    }
+
+    /// 把底层传输错误分型：只有明确属于用户侧连通性问题的 URLError 才标成网络差；
+    /// 超时单独给「请求超时」（服务端卡住也会超时，不该武断说用户网络差），
+    /// 用户取消与其它系统/脚本错误归为 unknown。
+    public static func transport(_ error: Error, message: String, httpStatus: Int? = nil) -> SourceError {
+        if error is CancellationError { return SourceError(.unknown, "请求已取消。", httpStatus: httpStatus) }
+        if let urlError = error as? URLError {
+            if urlError.code == .cancelled {
+                return SourceError(.unknown, "请求已取消。", httpStatus: httpStatus)
+            }
+            if urlError.code == .timedOut {
+                return SourceError(.network, "请求超时，请稍后重试。", httpStatus: httpStatus)
+            }
+            let connectivity: Set<URLError.Code> = [
+                .notConnectedToInternet, .networkConnectionLost,
+                .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed,
+            ]
+            if connectivity.contains(urlError.code) {
+                return SourceError(.network, message, httpStatus: httpStatus, isConnectivityFailure: true)
+            }
+        }
+        return SourceError(.unknown, message, httpStatus: httpStatus)
     }
 }
 

@@ -203,6 +203,10 @@ public enum FoliaStrings {
     // 状态
     public static let loading = "加载中..."
     public static let weakNetwork = "网络较弱，加载可能较慢。"
+    public static let serverUnavailable = "服务暂时不可用，请稍后重试。"
+    public static let tooManyRequests = "请求过于频繁，请稍后重试。"
+    public static let requestCancelled = "请求已取消。"
+    public static let requestTimeout = "请求超时，请稍后重试。"
     public static let offline = "当前离线，请检查网络连接。"
     public static let none = "—"
     public static let cancel = "取消"

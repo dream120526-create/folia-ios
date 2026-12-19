@@ -202,8 +202,10 @@ final class SpotifyAudioResolver {
         let lower = message.lowercased()
         let notPlayable = [
             "track is unavailable", "no audio files available", "failed to load audio item",
+            "premium", "restricted", "unavailable", "not available", "drm",
         ].contains { lower.contains($0) }
-        return SourceError(notPlayable ? .notAvailable : .network, "Spotify 播放失败: \(message)")
+        // 桥返回的业务失败（会员/版权/DRM/内部错误）不是用户网络差。
+        return SourceError(notPlayable ? .notAvailable : .unknown, "Spotify 播放失败: \(message)")
     }
 
     nonisolated static func unavailableError() -> SourceError {
@@ -228,6 +230,11 @@ final class SpotifyAudioResolver {
 enum SpotifyAudioLoader {
     private static let session = HTTPSession(name: "spotify-audio")
 
+    /// 退出登录时清掉音频 CDN 取流会话 Cookie 罐。
+    static func clearSession() {
+        session.clearCookies()
+    }
+
     /// 拉取并解密 `[start, end)` 字节区间；返回解密后的明文片段。
     static func loadRange(entry: SpotifyAudioEntry, start: Int, end: Int) async throws -> Data {
         guard let url = URL(string: entry.url) else {
@@ -244,7 +251,7 @@ enum SpotifyAudioLoader {
         } catch let http as HTTPError {
             throw SpotifyClient.mapHTTPError(http, operation: "Spotify 音频片段")
         } catch {
-            throw SourceError(.network, "Spotify 音频片段网络错误：\(error.localizedDescription)")
+            throw SourceError.transport(error, message: "Spotify 音频片段网络错误：\(error.localizedDescription)")
         }
 
         guard response.statusCode == 206 else {

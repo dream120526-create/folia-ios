@@ -381,7 +381,9 @@ private struct LoginWebView: UIViewRepresentable {
               let session,
               let url = URL(string: session.qrPayload),
               !session.qrPayload.isEmpty else { return }
-        webView.load(URLRequest(url: url))
+        // 退登后重新打开登录页必须绕过本地/远程缓存，避免 WebKit 直接回放登录态旧页面。
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
+        webView.load(request)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {

@@ -58,33 +58,41 @@ final class SearchViewModel: ObservableObject {
         errorMessage = nil
         defer { if generation == searchGeneration { isLoading = false } }
 
-        var anyError: Error?
-        for source in library.enabledSources {
-            do {
-                let result = try await source.search(keyword: q, page: page, pageSize: 20)
-                guard generation == searchGeneration, !Task.isCancelled else { return }
-                if page == 1 {
-                    songs = Self.dedupSongs(songs + result.songs)
-                    albums = Self.dedupAlbums(albums + result.albums)
-                    artists = Self.dedupArtists(artists + result.artists)
-                    playlists = Self.dedupPlaylists(playlists + result.playlists)
-                } else {
-                    songs.append(contentsOf: result.songs)
-                    albums.append(contentsOf: result.albums)
-                    artists.append(contentsOf: result.artists)
-                    playlists.append(contentsOf: result.playlists)
-                }
-                hasMore = result.hasMore
-            } catch {
-                guard generation == searchGeneration, !Task.isCancelled else { return }
-                anyError = error
-            }
+        let sources = library.enabledSources.filter {
+            $0.availability == .ready && $0.capabilities.contains(.search)
+        }
+        guard !sources.isEmpty else {
+            guard generation == searchGeneration else { return }
+            hasMore = false
+            errorMessage = library.enabledSources.isEmpty ? FoliaStrings.loginRequired : FoliaStrings.exploreEmpty
+            return
+        }
+
+        // 各音源并发搜索、按原音源顺序合并；过去串行等待每个音源 15s 超时，是搜索「加载慢」的主要来源。
+        let outcomes = await SourceAggregation.collect(sources: sources) {
+            try await $0.search(keyword: q, page: page, pageSize: 20)
         }
         guard generation == searchGeneration, !Task.isCancelled else { return }
 
-        if songs.isEmpty && albums.isEmpty && playlists.isEmpty {
-            if let err = anyError {
-                errorMessage = HomeViewModel.message(for: err)
+        var errors: [Error] = []
+        var anyMore = false
+        for outcome in outcomes {
+            switch outcome {
+            case .success(let result):
+                songs = Self.dedupSongs(songs + result.songs)
+                albums = Self.dedupAlbums(albums + result.albums)
+                artists = Self.dedupArtists(artists + result.artists)
+                playlists = Self.dedupPlaylists(playlists + result.playlists)
+                anyMore = anyMore || result.hasMore
+            case .failure(let error):
+                errors.append(error)
+            }
+        }
+        hasMore = anyMore
+
+        if songs.isEmpty && albums.isEmpty && artists.isEmpty && playlists.isEmpty {
+            if let err = HomeViewModel.aggregateMessage(for: errors) {
+                errorMessage = err
             } else {
                 errorMessage = FoliaStrings.noResults
             }

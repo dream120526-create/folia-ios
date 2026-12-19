@@ -30,6 +30,11 @@ final class AppleMusicAPI {
         self.session = session
     }
 
+    /// 退出登录时清掉 API 会话 Cookie 罐，避免旧会话凭据残留。
+    func clearSession() {
+        session.clearCookies()
+    }
+
     // MARK: 请求
 
     @MainActor
@@ -84,6 +89,7 @@ final class AppleMusicAPI {
     }
 
     static func mapHTTPError(_ error: Error) -> SourceError {
+        if error is CancellationError { return SourceError(.unknown, "请求已取消。") }
         if let http = error as? HTTPError {
             switch http {
             case .badStatus(let status, _):
@@ -94,7 +100,9 @@ final class AppleMusicAPI {
                 case 500...599: return SourceError(.network, "Apple Music 服务暂不可用", httpStatus: status)
                 default: return SourceError(.invalidResponse, "Apple Music 请求失败", httpStatus: status)
                 }
-            case .transport(let underlying): return SourceError(.network, underlying.localizedDescription)
+            case .transport(let underlying):
+                if underlying is CancellationError { return SourceError(.unknown, "请求已取消。") }
+                return SourceError.transport(underlying, message: "Apple Music 网络错误：\(underlying.localizedDescription)")
             case .invalidURL(let url): return SourceError(.invalidResponse, "Apple Music 地址无效: \(url)")
             }
         }
