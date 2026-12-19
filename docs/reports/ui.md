@@ -338,3 +338,19 @@
 - **配平复核**：测试目录 bad=0（脚本 `out/check-balance-app-tests.ps1`）。
 
 **遗留**：本机 Windows 无 Xcode，测试执行与断言行为待统一编译环境；其它模块测试（Lyrics/Mods/Sources/Stage/Playback/Sync/Theme）不在本分区审核范围。
+
+## 14. 应用图标硬验收（round32 IPA，2026-12-19）
+
+回应真机反馈「图标不显示、资源库无法安装 Folia」。根因：旧包 `AppIcon.appiconset` 仅空槽位（无 filename/PNG），`Assets.car` 只有 AccentColor/LaunchBackground，Info.plist 无 CFBundleIcons。修复（commit 0efc95a）：补真 1024×1024 三态 PNG（AppIcon/AppIcon-Dark/AppIcon-Tinted）+ Contents.json 三 universal 槽。
+
+round32（run 50418117989）出包解包硬验收（sha256 `ded718cb009bc7a58defa3c5c92dbf641af5f4d20245b482b3d64591e7116ca7`）：
+
+| 验收项 | 结果 |
+| --- | --- |
+| Info.plist `CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName` | `AppIcon`✅（CFBundleIconFiles=[AppIcon60x60]） |
+| Info.plist `CFBundleIcons~ipad.CFBundlePrimaryIcon.CFBundleIconName` | `AppIcon`✅（[AppIcon60x60,AppIcon76x76]） |
+| Assets.car strings | 含 `AppIcon`/`AppIcon-Dark`/`AppIcon-Tinted` 三态✅ |
+| Assets.car 体积 | 18536→54840 字节（图标已嵌入）✅ |
+| 三张 PNG 尺寸 | 均 1024×1024（System.Drawing 实测）✅ |
+
+注入机制：project.yml `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon`，actool 编译资产目录时自动向二进制 Info.plist 注入 CFBundleIcons（源 Info.plist 无需手写）。ci-latest Release 已覆盖为该包。结论：图标资源与声明齐备，真机安装后图标应正常显示。

@@ -827,3 +827,54 @@ App 主 target 持续全绿，仅 FoliaTests 编译失败；清单 `out/ci-fail-
 - 改动文件：`FoliaTests/StageHandoffIncomingTests.swift`、`FoliaTests/StageVideoLayerPersistenceTests.swift`、`FoliaTests/StageLucideIconTests.swift`；未越界改 Core 或其他目录。
 - 动效参数、13 镜头编队、擒纵齿数 24/秒轮 15、刚度/阻尼规格零改动。
 - 本机仍无法编译运行；本轮测试修复待 CI 测试 target 全绿验证。既有保留 warning（`StageStyleTransition` Sendable、`StageVideoLayerView` 废弃 API 与主隔离闭包引用）待后续轮评估；Metal 管线与单测同样待真机/Xcode 首构建核对。
+
+---
+
+## 21. CI 修复记录（ci-fail-32，单测运行期崩溃 1 处，1 文件，真实源码 bug）
+
+App 编译全绿、单测已编译安装运行且多套通过；崩溃在本分区 Stage Lucide 图标测试 `StageLucideIconTests.testAllRegisteredIconsProduceNonEmptyPath`：
+
+```
+Swift/Character.swift:177: Fatal error: Can't form a Character from a String containing more than one extended grapheme cluster
+```
+
+重启 3 次超限，TEST FAILED。Core 冻结；除下列源码文件外未改其他目录，未做 git，脚本仅写 `out\`。
+
+### 21.1 根因定位（`Stage/StageLucideIcons.swift` 轻量 SVG path 解析器 `SVGPathParser`）
+
+- `tokenize(_:)` 把 SVG `d` 串切成两类 token：命令字母（单字符）与数字串（如 `12.5`、`-0.6`、`4.5e-3`，多字符）。
+- `build()` 命令判定原写法：
+  - `"MmLlHhVvCcSsQqAaZz".contains(Character(token))`
+  - `command = Character(token)`
+- `Character(_ string:)` 初始化器在字符串含 **多于一个字素簇** 时直接 trap（正是本次崩溃信息）。数字 token 必然多字符 → 命令检查一构造 `Character(token)` 即崩；测试循环内每个带数字的路径都会复现，重启 3 次超限。
+- 崩溃点共 3 处：`StageLucideIcons.swift` 原 :129（`Character(scalar)`，scalar 为 UnicodeScalar，虽不崩但一并去 Character 化）、:154、:155（`Character(token)`，真正根因）。
+
+### 21.2 逐文件修复
+
+**`Folia/Visualizers/Stage/StageLucideIcons.swift` — 1 文件，3 处构造点 + 1 处健壮性**
+
+| # | 位置 | 问题 | 修复 |
+| --- | --- | --- | --- |
+| 1 | `tokenize(_:)` | 按 UnicodeScalar 分类；数字标量 `0...9`、`.`、`-`、`+`、`e`、`E`，命令标量 18 个字母；数字串用 `String(scalar)` 追加，不经过 `Character` | 新增 `commandScalars: Set<UnicodeScalar>` 与 `isNumberScalar(_:)`；消除原 `Character(scalar)` 构造 |
+| 2 | `build()` 命令判定 | `Character(token)` 对多字符数字串 trap | 改 `guard let first = token.first, commandCharacters.contains(first)`；新增 `commandCharacters: Set<Character>`；命令取 `first`，不再从 String 构造 Character；空 token `first == nil` 直接跳过 |
+| 3 | `nextNumber(_:)` | 原 guard 失败（非法/垃圾 token）时返回 0 且**不推进 index**，存在同 token 死循环风险 | guard 改为 `index < tokens.count` 后 `Double(tokens[index]) ?? 0`，失败也 `index += 1` 跳过；不改变任何几何/动效参数 |
+
+- 负数（`-` 附着数字）、小数（`.`）、指数（`e/E` 与 `+/-`）在 tokenizer 内已按标量收集；空命令、多字符数字、非法标量均有兜底分支，不构造 Character、不崩。
+- 解析器弧线采样步数、视口映射、图标几何参数零改动。
+
+### 21.3 全分区同类清查（Character 构造 / 路径解析边界）
+
+- 全 `Folia/Visualizers/` 分区 grep `Character(`：改动前 3 处（全部在 `StageLucideIcons.swift`），改动后 **0 处**；无第二处从 String/标量构造 Character 的 trap 点。
+- 其余标量/Character 用法逐一核对安全：
+  - `Shared/TextDirection.swift:21` 入参 `Character` 由 `for char in text` 迭代得到，无 String→Character 构造；
+  - `Shared/SharedMath.swift:68,93`、`Diorama/DioramaMoteField.swift:48`、`Partita/PartitaLayout.swift:64` 均按 `unicodeScalars` 哈希/区间判断，不构造 Character；
+  - `Diorama/DioramaTextMeasure.swift:109` 用 `unicodeScalars.count` 量宽，无构造点。
+- 测试侧：8 个 Stage/Diorama 测试文件无 `Character(`、无 SVG 串手拼；`StageLucideIconTests` 调用的 `StageLucideResolver.cgPath(_:in:)` 返回 `CGPath`、`resolve(name: String?)` 签名未变，测试源码无需改动。
+- 已知保留项：`DioramaFormation.swift` 编队权重字典下标 `!`（键字面量初始化覆盖 13 个 DioramaShot，不变量安全，CI 未报错）；`StageVideoLayerView` 废弃 API 与主隔离闭包引用为既有 warning，本轮不动。
+
+### 21.4 自查与保留项
+
+- 改动文件：`Folia/Visualizers/Stage/StageLucideIcons.swift`；未越界改 Core 或其他目录。
+- 括号配平：`()`=145/145、`[]`=32/32、`{}`=49/49。
+- 动效参数、13 镜头编队、擒纵齿数 24/秒轮 15、刚度/阻尼、图标几何零改动。
+- 本机仍无法编译运行；本轮崩溃修复待 CI 测试 target 实跑全绿验证。Metal 管线与其余单测同样待真机/Xcode 首构建核对；既有保留 warning 待后续轮评估。

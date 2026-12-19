@@ -122,16 +122,32 @@ private final class SVGPathParser {
         tokens = SVGPathParser.tokenize(d)
     }
 
+    private static let commandScalars: Set<UnicodeScalar> = [
+        "M", "m", "L", "l", "H", "h", "V", "v",
+        "C", "c", "S", "s", "Q", "q", "A", "a", "Z", "z",
+    ]
+
+    private static let commandCharacters: Set<Character> = [
+        "M", "m", "L", "l", "H", "h", "V", "v",
+        "C", "c", "S", "s", "Q", "q", "A", "a", "Z", "z",
+    ]
+
+    private static func isNumberScalar(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar {
+        case "0"..."9", ".", "-", "+", "e", "E": return true
+        default: return false
+        }
+    }
+
     private static func tokenize(_ d: String) -> [String] {
         var out: [String] = []
         var number = ""
         for scalar in d.unicodeScalars {
-            let ch = Character(scalar)
-            if ch.isNumber || ch == "." || ch == "-" || ch == "+" || ch == "e" || ch == "E" {
-                number.append(ch)
-            } else if "MmLlHhVvCcSsQqAaZz".contains(ch) {
+            if isNumberScalar(scalar) {
+                number.append(String(scalar))
+            } else if commandScalars.contains(scalar) {
                 if !number.isEmpty { out.append(number); number = "" }
-                out.append(String(ch))
+                out.append(String(scalar))
             } else {
                 if !number.isEmpty { out.append(number); number = "" }
             }
@@ -141,7 +157,8 @@ private final class SVGPathParser {
     }
 
     private func nextNumber(_ index: inout Int) -> CGFloat {
-        guard index < tokens.count, let value = Double(tokens[index]) else { return 0 }
+        guard index < tokens.count else { return 0 }
+        let value = Double(tokens[index]) ?? 0
         index += 1
         return CGFloat(value)
     }
@@ -151,8 +168,8 @@ private final class SVGPathParser {
         var command: Character = "M"
         while i < tokens.count {
             let token = tokens[i]
-            if "MmLlHhVvCcSsQqAaZz".contains(Character(token)) {
-                command = Character(token)
+            if let first = token.first, SVGPathParser.commandCharacters.contains(first) {
+                command = first
                 i += 1
             }
             switch command {
