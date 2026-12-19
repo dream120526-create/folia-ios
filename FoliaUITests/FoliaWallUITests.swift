@@ -108,7 +108,9 @@ final class FoliaWallUITests: XCTestCase {
                 point = CGVector(dx: 99.2, dy: 40.2)
             }
             print("DBG close tap: frame=\(f) point=\(point) hittable=\(close.isHittable) state=\(chromeState(app))")
-            app.coordinate(withNormalizedOffset: .zero).withOffset(point).tap()
+            // 之前 app.coordinate(点 frame 中心).tap() 只触发了舞台的 2 个 tap 手势（n +2），按钮 action 没跑；
+            // 改用元素自身的 activation point 点击（hittable=true 已确认）。
+            close.tap()
             print("DBG close tap done: state=\(chromeState(app)) exists=\(close.exists)")
             dismissed = XCTWaiter().wait(
                 for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: close)],

@@ -79,6 +79,7 @@ public struct PlayerView: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 20, weight: .semibold))
                     .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭播放页")
