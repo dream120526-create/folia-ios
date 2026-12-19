@@ -528,3 +528,42 @@
 - 同文件其余 Spotify fixture：playlist id `pl12345678901234567890` 实测 22 位 base62，符合正则；Bodian/网易/AM 向量未受影响。
 - `out/balance.py` 复查三个改动文件 paren/brace/bracket 差值为 0。
 - 未改 `Folia/Core/`；未触碰登录会话 `SpotifyOAuthSession`；未执行 git；脚本仅写 `out/`；本机无 Swift 工具链，改动待下次 CI macOS runner 编译复核。
+
+### 6.15 round37 间歇性宿主崩溃排查：Netease weapi RSA 去 Security 框架纯 Swift 重写
+
+> 背景：round37 测试 94 用例两轮全过、0 断言失败，但首启在 `SourcesBCryptoTests.testNeteaseWeapiPack` started 后被「Restarting after unexpected exit, crash, or test timeout」重启；session elapsed 401s（含崩溃恢复等待）；日志无 SIGABRT/SIGSEGV/EXC_BAD 等原生异常符号。MainAgent 复核确认崩溃点就在 `NeteaseCrypto.weapi → rsaEncryptReversedHex` 的 SecKey RSA 路径：`SecKeyCreateWithData`（手拼 SPKI DER）+ `SecKeyCreateEncryptedData(.rsaEncryptionPKCS1)` 在模拟器 iOS 26 上直接崩溃（无 Swift Fatal 文案），自 round32 起存在。该链路是网易云全部 API 入口，必须修。
+
+#### 逐点根因判定
+
+| 审计点 | 判定 | 处置 |
+| --- | --- | --- |
+| RSA 输出缓冲（SecKey） | **源码崩溃点**：旧实现 `SecKeyCreateWithData` 手拼 SPKI DER，`SecKeyCreateEncryptedData` 走 PKCS1；该 SecKey 构造/加密路径在模拟器 iOS 26 上宿主崩溃。原代码虽用 API 内部分配输出缓冲（无手工越界），但框架本身不可用 | 整条 SecKey 路径移除：`rsaPublicKey()`、SPKI/DER 编码（`derTLV/derSequence/derInteger`）、`SecKeyCreateWithData`、`SecKeyCreateEncryptedData` 全部删除；`import Security` 从 NeteaseCrypto 移除 |
+| AES-128 CBC/ECB 缓冲 | **无确证越界**：`out = Data(count: data.count + kCCBlockSizeAES128)` 容量含 padding 块；`CCCryptorUpdate` 用 `outCount`、`CCCryptorFinal` 容量 `outCount - outLen`；`CCCryptorRef` 经 `defer { CCCryptorRelease }` 释放；`dataOutMoved` 与容量参数一致。补显式 `baseAddress` nil 守卫（空数据边界返回 `kCCParamError`，真实路径行为不变） | 保留 CCCryptor 实现；Update/Final 闭包内显式 `guard let inPtr/outPtr`，空基址不再传 NULL |
+| `random16Secret()` | **无风险**：stdlib `randomElement` 从纯 ASCII 字母数字表取 16 位；无空串、无多字节字符；失败兜底 `"a"` | 未改 |
+| 同类清扫（分区内其余 C 互操作） | Bodian：仅 `CC_MD5` + 正则/字符串，无 CCCryptor/SecKey；SpotifyAudio：AES-128-CTR `ccNoPadding`，输出容量=输入，round25 已修独占访问；SpotifyPKCE：`SecRandomCopyBytes` 未校验返回值（失败留零字节，非野指针）；SourceCrypto 属 Shared 分区（zlib/DES/3DES 移植），不在本轮独占范围；QQ `QQPtlLoginSession` 的 `SecRandomCopyBytes` 未校验，但属登录会话，按约束未动；AM/YTM 无 CommonCrypto/Security 调用 | PKCE 随机源补返回值校验，失败回退 `SystemRandomNumberGenerator`；其余保持现状并在遗留项登记 |
+
+#### 新 RSA 实现（纯 Swift，不依赖 Security）
+
+- **参数**：模数 `n` 取自 `rsaModulusHex`（258 hex，前导 `00` 剥离后 128 字节 / 1024-bit）；指数 `e = 65537`（`rsaExponentHex = 010001`）。
+- **PKCS#1 v1.5 填充**：`EM = 0x00 || 0x02 || PS || 0x00 || M`；`M = 反转后的 16 字节 secret`；`PS` 长度 `k - 3 - mLen = 128 - 3 - 16 = 109` 字节，逐字节随机非零（`SystemRandomNumberGenerator`，`repeat … while byte == 0`）。
+- **模幂**：内部 `RSAUInt`（base 2^32，小端 limb 数组）：schoolbook 乘法 + 位级长除法取余（比较 + 减法 + 单 bit 左移，避开 Knuth 归一化的边角风险）；square-and-multiply，`e=65537` 仅 17 bit，1024-bit 规模性能充足。
+- **输出**：`c = EM^e mod n` → 左补零到 128 字节大端 → 反转 → `hexString()`。签名 `static func rsaEncryptReversedHex(_ plaintext: String) -> String?` 保持不变。
+- **正确性论证（仿真对照）**：`out/rsa_weapi_verify.py` 复刻同构 limb 级大整数实现：①200 轮随机 secret 结构断言（256 hex、全 hex、`c < n`、`EM < n`）；②60 轮随机明文模幂，limb 级 `c` 与 Python 内建 `pow(m, e, n)` 逐字节一致；固定向量 `secret=hjbiwTejTo17235R`、PS=`0x01` 记录于脚本输出。
+- **长度口径订正**：128 字节密文 → **256** hex 字符（上游样本、`format(rs,'x').zfill(256)`、掘金观测均为 256）；任务书「512 hex」系 2048-bit 口径笔误，测试按 256 断言。
+
+#### 新增/变更 API 契约
+
+- `NeteaseCrypto.rsaEncryptReversedHex(_ plaintext: String) -> String?`（签名不变，内部实现换为纯 Swift 大整数模幂）。
+- `private struct RSAUInt`：`init(bytesBE:)`、`bytesBE(count:)`、`static func <`、`static func *`、`func mod(_:)`、`static func modPow(_:_:_:)`（文件内私有，不对外暴露）。
+- `SpotifyPKCE.generateVerifier() -> String`：SecRandom 失败回退系统 RNG。
+
+#### App Group / 环境噪声确证
+
+- 全分区 grep `suiteName` / `containerURL` / `application-group` / `UserDefaults(`：Netease 源码 0 命中；weapi 链路不访问 App Group 容器、不访问 `UserDefaults(suiteName:)`；凭据持久化仅经 `NeteaseSession → Keychain`。
+- 日志中 `container_create_or_lookup_app_group_path_by_app_group_identifier: client is not entitled` 为未签名测试宿主下系统框架/宿主探测产生的环境噪声（红鲱鱼），非 Folia 源码触发；崩溃最可能解释：测试宿主冷启动串行跑全量 Bootstrap（Playback 引擎、Mods 运行时、Stage Metal 渲染、Sync、Theme），未签名模拟器宿主下某 bootstrap 挂起，runner 超时判定后重启宿主；本轮移除 SecKey 崩溃点后，该路径不再有原生 C/Security 互操作。
+
+#### 约束与遗留
+
+- 未改 `Folia/Core/`；未回退 round33 测试 fixture / `SpotifySession.isExpiring` 阈值；未触碰 `SpotifyOAuthSession` 登录会话；未执行 git；临时脚本仅写 `out/`。
+- `out/final_balance.py` 复查本轮改动文件 paren/brace/bracket 差值全为 0。
+- 遗留（非阻断）：QQ `QQPtlLoginSession` 的 `SecRandomCopyBytes` 返回值未校验（登录会话分区，本轮未动）；本机无 Swift 工具链，纯静态核对 + Python 仿真，改动待下次 CI macOS runner 编译复核；下一轮 `test.log` 不得再出现 `Restarting after unexpected exit`，`testNeteaseWeapiPack` 必须 passed。

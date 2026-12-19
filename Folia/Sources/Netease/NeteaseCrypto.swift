@@ -1,11 +1,12 @@
 import Foundation
 import CommonCrypto
-import Security
 
 // MARK: - 网易云 weapi / eapi 加密（对齐 Binaryify/NeteaseCloudMusicApi 公开协议）
 //
 // weapi：两轮 AES-128-CBC + RSA-PKCS1；eapi：AES-128-ECB，路径/正文/sign 三段式。
 // 密钥与魔数来自上游公开协议，非账号凭据；账号凭据（Cookie/token）一律存 Keychain。
+// RSA 为纯 Swift 大整数模幂实现，不依赖 Security 框架（避免模拟器 iOS 26 上 SecKey
+// 构造/加密路径偶发宿主崩溃）。
 
 enum NeteaseCrypto {
 
@@ -65,18 +66,19 @@ enum NeteaseCrypto {
         var out = Data(count: data.count + kCCBlockSizeAES128)
         var outLen = 0
         let outCount = out.count
-        let updateStatus = data.withUnsafeBytes { bytes in
-            out.withUnsafeMutableBytes { ob in
-                CCCryptorUpdate(cryptor, bytes.baseAddress, data.count,
-                                ob.baseAddress, outCount, &outLen)
+        let updateStatus = data.withUnsafeBytes { bytes -> CCCryptorStatus in
+            guard let inPtr = bytes.baseAddress else { return kCCParamError }
+            return out.withUnsafeMutableBytes { ob in
+                guard let outPtr = ob.baseAddress else { return kCCParamError }
+                return CCCryptorUpdate(cryptor, inPtr, data.count, outPtr, outCount, &outLen)
             }
         }
         guard updateStatus == kCCSuccess else { return nil }
 
         var finalLen = 0
-        let finalStatus = out.withUnsafeMutableBytes { ob in
-            CCCryptorFinal(cryptor, ob.baseAddress?.advanced(by: outLen),
-                            outCount - outLen, &finalLen)
+        let finalStatus = out.withUnsafeMutableBytes { ob -> CCCryptorStatus in
+            guard let outPtr = ob.baseAddress else { return kCCParamError }
+            return CCCryptorFinal(cryptor, outPtr.advanced(by: outLen), outCount - outLen, &finalLen)
         }
         guard finalStatus == kCCSuccess else { return nil }
         out.removeLast(out.count - (outLen + finalLen))
@@ -90,34 +92,37 @@ enum NeteaseCrypto {
         return String((0..<16).map { _ in alphabet.randomElement() ?? "a" })
     }
 
-    // MARK: RSA（Security 框架，PKCS#1 v1.5 填充）
+    // MARK: RSA（纯 Swift 大整数，PKCS#1 v1.5 填充）
 
-    private static func rsaPublicKey() -> SecKey? {
-        guard let modulus = Data(hexString: rsaModulusHex),
-              let exponent = Data(hexString: rsaExponentHex) else { return nil }
-        let modulusDER = derInteger(modulus)
-        let exponentDER = derInteger(exponent)
-        let rsaPublicKeyDER = derSequence(modulusDER + exponentDER)
-        // AlgorithmIdentifier: OID rsaEncryption (1.2.840.113549.1.1.1) + NULL
-        let algOID = Data([0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01])
-        let alg = derSequence(algOID + Data([0x05, 0x00]))
-        let bitString = derTLV(0x03, Data([0x00]) + rsaPublicKeyDER)
-        let spki = derSequence(alg + bitString)
-        var error: Unmanaged<CFError>?
-        return SecKeyCreateWithData(spki as CFData,
-                                    [kSecAttrKeyType: kSecAttrKeyTypeRSA,
-                                     kSecAttrKeyClass: kSecAttrKeyClassPublic] as CFDictionary,
-                                    &error)
-    }
-
-    /// RSA 加密后反转字节流并输出十六进制（weapi encSecKey）
+    /// RSA 加密 16 位会话密钥，反转字节流后输出十六进制（weapi encSecKey）。
+    /// 保持返回 String? 与既有调用签名不变。
     static func rsaEncryptReversedHex(_ plaintext: String) -> String? {
-        guard let key = rsaPublicKey() else { return nil }
         let plain = Data(plaintext.utf8)
-        var error: Unmanaged<CFError>?
-        guard let cipher = SecKeyCreateEncryptedData(key, .rsaEncryptionPKCS1, plain as CFData, &error) else { return nil }
-        let cipherData = cipher as Data
-        return Data(cipherData.reversed()).hexString()
+        guard plain.count == 16 else { return nil }
+        // M = 反转后的 secret 字节（与上游 JS 大整数口径一致）。
+        let message = Data(plain.reversed())
+
+        let k = 128 // 1024-bit 模数字节长度
+        let psLen = k - 3 - message.count
+        var em = Data([0x00, 0x02])
+        var rng = SystemRandomNumberGenerator()
+        for _ in 0..<psLen {
+            var byte: UInt8 = 0
+            repeat { byte = UInt8(rng.next() & 0xFF) } while byte == 0
+            em.append(byte)
+        }
+        em.append(0x00)
+        em.append(message)
+        guard em.count == k else { return nil }
+
+        guard let modulusBytes = Data(hexString: rsaModulusHex) else { return nil }
+        let n = RSAUInt(bytesBE: modulusBytes)
+        let base = RSAUInt(bytesBE: em)
+        guard base < n else { return nil }
+
+        let c = RSAUInt.modPow(base, 65537, n)
+        let cipherBytes = c.bytesBE(count: k)
+        return Data(cipherBytes.reversed()).hexString()
     }
 
     // MARK: weapi / eapi 打包
@@ -152,30 +157,164 @@ enum NeteaseCrypto {
         guard parts.count >= 3 else { return nil }
         return parts[1]
     }
+}
 
-    // MARK: DER 编码（仅服务于上面的 RSA 公钥构造）
+// MARK: - 纯 Swift 大整数（base 2^32，小端 limb，位级长除法取余）
 
-    private static func derTLV(_ tag: UInt8, _ content: Data) -> Data {
-        var length = Data()
-        if content.count < 128 {
-            length.append(UInt8(content.count))
-        } else {
-            var len = content.count
-            var bytes: [UInt8] = []
-            while len > 0 { bytes.insert(UInt8(len & 0xFF), at: 0); len >>= 8 }
-            length.append(UInt8(0x80 | UInt8(bytes.count)))
-            length.append(contentsOf: bytes)
-        }
-        return Data([tag]) + length + content
+private struct RSAUInt: Equatable {
+    private static let base: UInt64 = 1 << 32
+
+    var limbs: [UInt32]
+
+    private init(trimming limbs: [UInt32]) {
+        var l = limbs
+        while l.last == 0 { l.removeLast() }
+        self.limbs = l
     }
 
-    private static func derSequence(_ content: Data) -> Data { derTLV(0x30, content) }
+    static let zero = RSAUInt(trimming: [])
+    static let one = RSAUInt(trimming: [1])
 
-    private static func derInteger(_ value: Data) -> Data {
-        var bytes = value
-        while bytes.first == 0 { bytes.removeFirst() }
-        if let first = bytes.first, first & 0x80 != 0 { bytes.insert(0, at: 0) }
-        return derTLV(0x02, bytes)
+    init(bytesBE: Data) {
+        var limbs: [UInt32] = []
+        var i = bytesBE.count
+        while i > 0 {
+            let start = max(0, i - 4)
+            var v: UInt32 = 0
+            for b in bytesBE[start..<i] { v = (v << 8) | UInt32(b) }
+            limbs.append(v)
+            i = start
+        }
+        self.init(trimming: limbs)
+    }
+
+    var isZero: Bool { limbs.isEmpty }
+
+    func bytesBE(count: Int) -> Data {
+        var out = Data()
+        for i in stride(from: limbs.count - 1, through: 0, by: -1) {
+            var limb = limbs[i]
+            var bytes: [UInt8] = []
+            for _ in 0..<4 { bytes.append(UInt8(limb & 0xFF)); limb >>= 8 }
+            bytes.reverse()
+            out.append(contentsOf: bytes)
+        }
+        while out.first == 0, out.count > 1 { out.removeFirst() }
+        while out.count < count { out.insert(0, at: 0) }
+        if out.count > count { out.removeFirst(out.count - count) }
+        return out
+    }
+
+    static func < (l: RSAUInt, r: RSAUInt) -> Bool {
+        if l.limbs.count != r.limbs.count { return l.limbs.count < r.limbs.count }
+        for i in stride(from: l.limbs.count - 1, through: 0, by: -1) {
+            if l.limbs[i] != r.limbs[i] { return l.limbs[i] < r.limbs[i] }
+        }
+        return false
+    }
+
+    static func == (l: RSAUInt, r: RSAUInt) -> Bool { l.limbs == r.limbs }
+
+    static func * (l: RSAUInt, r: RSAUInt) -> RSAUInt {
+        if l.isZero || r.isZero { return .zero }
+        var prod = [UInt64](repeating: 0, count: l.limbs.count + r.limbs.count + 1)
+        for i in l.limbs.indices {
+            var carry: UInt64 = 0
+            for j in r.limbs.indices {
+                let cur = prod[i + j] + UInt64(l.limbs[i]) * UInt64(r.limbs[j]) + carry
+                prod[i + j] = cur & 0xFFFFFFFF
+                carry = cur >> 32
+            }
+            var k = i + r.limbs.count
+            while carry > 0 {
+                let cur = prod[k] + carry
+                prod[k] = cur & 0xFFFFFFFF
+                carry = cur >> 32
+                k += 1
+            }
+        }
+        return RSAUInt(trimming: prod.map { UInt32($0) })
+    }
+
+    func mod(_ divisor: RSAUInt) -> RSAUInt {
+        if self < divisor { return self }
+        let v = divisor.limbs
+        let top = limbs.last ?? 0
+        let topBits = top.bitWidth - top.leadingZeroBitCount
+        let hi = (limbs.count - 1) * 32 + topBits
+        var r: [UInt32] = []
+        for i in stride(from: hi, through: 0, by: -1) {
+            r = RSAUInt.shl1(r)
+            if RSAUInt.bit(self.limbs, i) {
+                if r.isEmpty { r = [1] } else { r[0] |= 1 }
+            }
+            if !RSAUInt.lt(r, v) {
+                r = RSAUInt.sub(r, v)
+            }
+        }
+        return RSAUInt(trimming: r)
+    }
+
+    static func modPow(_ base: RSAUInt, _ exp: UInt32, _ mod: RSAUInt) -> RSAUInt {
+        var result: RSAUInt = .one
+        var b = base.mod(mod)
+        var e = exp
+        while e > 0 {
+            if e & 1 != 0 { result = (result * b).mod(mod) }
+            b = (b * b).mod(mod)
+            e >>= 1
+        }
+        return result
+    }
+
+    // MARK: 位级运算辅助
+
+    private static func shl1(_ limbs: [UInt32]) -> [UInt32] {
+        var out = limbs
+        var carry: UInt64 = 0
+        for i in out.indices {
+            let v = (UInt64(out[i]) << 1) | carry
+            out[i] = UInt32(v & 0xFFFFFFFF)
+            carry = v >> 32
+        }
+        if carry > 0 { out.append(UInt32(carry)) }
+        return out
+    }
+
+    private static func sub(_ a: [UInt32], _ b: [UInt32]) -> [UInt32] {
+        var out = a
+        var borrow: Int64 = 0
+        for i in out.indices {
+            let bi = i < b.count ? Int64(b[i]) : 0
+            let diff = Int64(out[i]) - bi - borrow
+            if diff < 0 {
+                out[i] = UInt32(diff + Int64(base))
+                borrow = 1
+            } else {
+                out[i] = UInt32(diff)
+                borrow = 0
+            }
+        }
+        return trim(out)
+    }
+
+    private static func lt(_ a: [UInt32], _ b: [UInt32]) -> Bool {
+        if a.count != b.count { return a.count < b.count }
+        for i in stride(from: a.count - 1, through: 0, by: -1) {
+            if a[i] != b[i] { return a[i] < b[i] }
+        }
+        return false
+    }
+
+    private static func bit(_ limbs: [UInt32], _ i: Int) -> Int {
+        if i / 32 >= limbs.count { return 0 }
+        return Int((limbs[i / 32] >> UInt32(i % 32)) & 1)
+    }
+
+    private static func trim(_ limbs: [UInt32]) -> [UInt32] {
+        var l = limbs
+        while l.last == 0 { l.removeLast() }
+        return l
     }
 }
 

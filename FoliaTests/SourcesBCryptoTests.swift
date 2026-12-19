@@ -32,9 +32,25 @@ final class SourcesBCryptoTests: XCTestCase {
         XCTAssertFalse(packed.params.isEmpty)
         XCTAssertFalse(packed.encSecKey.isEmpty)
         // params 是 base64；应能解码出非空数据
-        XCTAssertNotNil(Data(base64Encoded: packed.params))
-        // encSecKey 为反转 RSA 密文的十六进制
+        let decoded = try XCTUnwrap(Data(base64Encoded: packed.params))
+        XCTAssertFalse(decoded.isEmpty)
+        // encSecKey：128 字节 RSA 密文反转后的十六进制，恰 256 字符、全 hex
+        XCTAssertEqual(packed.encSecKey.count, 256)
         packed.encSecKey.forEach { XCTAssertTrue($0.isHexDigit) }
+    }
+
+    func testNeteaseRsaEncryptShape() {
+        // 纯 Swift RSA：每轮密文为 256 hex 字符；PS 随机故逐轮值不同。
+        var seen: Set<String> = []
+        for _ in 0..<20 {
+            guard let enc = NeteaseCrypto.rsaEncryptReversedHex("abcdefghijklmnop") else {
+                return XCTFail("RSA 加密失败")
+            }
+            XCTAssertEqual(enc.count, 256)
+            enc.forEach { XCTAssertTrue($0.isHexDigit) }
+            seen.insert(enc)
+        }
+        XCTAssertGreaterThan(seen.count, 1)
     }
 
     func testNeteaseCryptoConstants() {

@@ -101,14 +101,33 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          RESULT=$(find build/Logs/Test -name '*.xccresult' | head -n 1)
+          echo "--- locate xcresult ---"
+          ls -la build/Logs/Test 2>/dev/null || echo "no build/Logs/Test dir"
+          RESULT=$(find "$GITHUB_WORKSPACE/build" -name '*.xcresult' 2>/dev/null | head -n 1)
+          if [ -z "$RESULT" ]; then
+            RESULT=$(find "$GITHUB_WORKSPACE" -name '*.xcresult' 2>/dev/null | head -n 1)
+          fi
+          echo "xcresult: $RESULT"
+          echo "XCRESULT=$RESULT" >> "$GITHUB_ENV"
           if [ -n "$RESULT" ]; then
             xcrun xccov view --report "$RESULT" | tee coverage.txt
             echo '--- per-file (Folia app target) ---'
             xcrun xccov view --report --json "$RESULT" > coverage.json || true
           else
-            echo 'no .xccresult found'
+            echo 'no .xcresult found'
           fi
+
+      - name: Crash diagnostics
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p crashlogs
+          find ~/Library/Logs/DiagnosticReports -name '*.ips' -mmin -90 -exec cp {} crashlogs/ \; 2>/dev/null || true
+          if [ -n "$XCRESULT" ]; then
+            xcrun xcresulttool export diagnostics --path "$XCRESULT" --output-path crashlogs/xcresult-diag || true
+            xcrun xcresulttool get test-results summary --path "$XCRESULT" > crashlogs/xcresult-summary.json || true
+          fi
+          ls -la crashlogs || true
 
       - name: Upload test log (always)
         if: always()
@@ -120,6 +139,7 @@ jobs:
             test.log
             coverage.txt
             coverage.json
+            crashlogs/
 
       - name: Package IPA
         run: |
