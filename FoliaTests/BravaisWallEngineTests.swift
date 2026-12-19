@@ -1,0 +1,206 @@
+import XCTest
+@testable import Folia
+
+// MARK: - 上游 Bravais 墙引擎逐项回归
+// 锁定：48 组让位表精确覆盖 12×8、6×6 展开卡尺寸、周期格几何、可见实例无重叠无空洞、
+// 初始视野与缩放密度、聚焦后整块重排且其它块不受影响、首页 48 卡编排与徽标。
+
+final class BravaisWallEngineTests: XCTestCase {
+
+    private func assertExactCover(_ slots: [WallSlot], file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(slots.count, WallHomeLayout.slotsPerBlock, file: file, line: line)
+        var grid = [Int](repeating: 0, count: WallHomeLayout.blockRows * WallHomeLayout.blockColumns)
+        for slot in slots {
+            XCTAssertGreaterThanOrEqual(slot.col, 0, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(slot.row, 0, file: file, line: line)
+            XCTAssertLessThanOrEqual(slot.col + slot.cols, WallHomeLayout.blockColumns, file: file, line: line)
+            XCTAssertLessThanOrEqual(slot.row + slot.rows, WallHomeLayout.blockRows, file: file, line: line)
+            for r in slot.row..<(slot.row + slot.rows) {
+                for c in slot.col..<(slot.col + slot.cols) {
+                    grid[r * WallHomeLayout.blockColumns + c] += 1
+                }
+            }
+        }
+        XCTAssertTrue(grid.allSatisfy { $0 == 1 }, "12×8 必须每格恰覆盖一次", file: file, line: line)
+    }
+
+    func testAll48ReflowsExactlyCoverBlockAndExpandedSlotIs6x6() {
+        var checked = 0
+        for col in 0..<2 {
+            for row in 0..<2 {
+                for expanded in 0..<WallHomeLayout.slotsPerBlock {
+                    guard let slots = WallHomeLayout.reflowSlots(column: col, row: row, expandedSlot: expanded) else {
+                        XCTFail("reflow nil col=\(col) row=\(row) expanded=\(expanded)")
+                        continue
+                    }
+                    assertExactCover(slots)
+                    XCTAssertEqual(slots[expanded].cols, 6, "展开槽位必须 6 列 (col=\(col) row=\(row) slot=\(expanded))")
+                    XCTAssertEqual(slots[expanded].rows, 6, "展开槽位必须 6 行 (col=\(col) row=\(row) slot=\(expanded))")
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 4 * 12)
+        // 越界槽位返回 nil
+        XCTAssertNil(WallHomeLayout.reflowSlots(column: 0, row: 0, expandedSlot: -1))
+        XCTAssertNil(WallHomeLayout.reflowSlots(column: 0, row: 0, expandedSlot: 12))
+    }
+
+    func testLatticeGeometryMatchesUpstreamFormula() {
+        // 48 项 = 4 块 → 2×2 周期格，48 槽正好一个满周期。
+        let g48 = WallHomeLayout.latticeGeometry(itemCount: 48)
+        XCTAssertEqual(g48.blocksPerRow, 2)
+        XCTAssertEqual(g48.blockRows, 2)
+        XCTAssertEqual(g48.cellSlots, 48)
+        // 36 项 = 3 块 → blocksPerRow = round(sqrt(2.2*3*8/12)) = round(2.097) = 2，blockRows = 2，48 槽。
+        let g36 = WallHomeLayout.latticeGeometry(itemCount: 36)
+        XCTAssertEqual(g36.blocksPerRow, 2)
+        XCTAssertEqual(g36.blockRows, 2)
+        XCTAssertEqual(g36.cellSlots, 48)
+        // 5 项 = 1 块 → 1×1 周期格 12 槽。
+        let g5 = WallHomeLayout.latticeGeometry(itemCount: 5)
+        XCTAssertEqual(g5.blocksPerRow, 1)
+        XCTAssertEqual(g5.blockRows, 1)
+        XCTAssertEqual(g5.cellSlots, 12)
+    }
+
+    func testCameraScaleIsDenseLikeDesktopAndFitsExpandedCard() {
+        XCTAssertEqual(WallHomeLayout.cameraScale(viewportWidth: 1440, viewportHeight: 810), 0.76, accuracy: 0.0001)
+        let phoneW = 874.0, phoneH = 402.0
+        let scale = WallHomeLayout.cameraScale(viewportWidth: phoneW, viewportHeight: phoneH)
+        XCTAssertEqual(phoneW / (scale * 136.0), 14.0, accuracy: 0.05, "手机横屏一屏约 14 列，接近桌面原版密度")
+        let expandedScreen = (6.0 * 136.0 - 8.0) * scale
+        XCTAssertLessThanOrEqual(expandedScreen, phoneH - 20, "6×6 聚焦卡必须能完整放进屏幕高度")
+        XCTAssertGreaterThanOrEqual(expandedScreen, phoneH * 0.78, "聚焦卡不能缩得过小")
+        // 更小手机（734×372）同样一屏 14 列且聚焦卡可放下。
+        let small = WallHomeLayout.cameraScale(viewportWidth: 734, viewportHeight: 372)
+        XCTAssertEqual(734.0 / (small * 136.0), 14.0, accuracy: 0.05)
+        XCTAssertLessThanOrEqual((6.0 * 136.0 - 8.0) * small, 372.0 - 20)
+    }
+
+    func testVisibleInstancesTileWithoutOverlapAndUseAllFourTemplates() {
+        let w = 874.0, h = 402.0
+        let scale = WallHomeLayout.cameraScale(viewportWidth: w, viewportHeight: h)
+        let center = WallHomeLayout.initialCenter(viewportWidth: w, viewportHeight: h, scale: scale)
+        let world = WallHomeLayout.viewportWorldRect(center: center, viewportWidth: w, viewportHeight: h, scale: scale)
+        let instances = WallHomeLayout.visibleInstances(in: world, itemCount: 48, focus: nil)
+        XCTAssertGreaterThan(instances.count, 15, "一屏密集墙应有足够多可见卡片")
+        XCTAssertEqual(Set(instances.map(\.id)).count, instances.count, "实例 ID 必须唯一")
+        XCTAssertTrue(instances.allSatisfy { (0..<48).contains($0.itemIndex) })
+
+        // 块内互不重叠；不同块之间也不重叠（块边界只隔 8 缝）。
+        for i in 0..<instances.count {
+            for j in (i + 1)..<instances.count {
+                let a = instances[i].rect
+                let b = instances[j].rect
+                let ox = min(a.maxX, b.maxX) - max(a.x, b.x)
+                let oy = min(a.maxY, b.maxY) - max(a.y, b.y)
+                XCTAssertFalse(ox > 0.01 && oy > 0.01,
+                               "实例 \(instances[i].id) 与 \(instances[j].id) 重叠 \(ox)×\(oy)")
+            }
+        }
+        // 初始视野附近覆盖多个块，方向哈希让模板/镜像出现多样化。
+        let blocks = Set(instances.map { "\($0.blockColumn),\($0.blockRow)" })
+        XCTAssertGreaterThanOrEqual(blocks.count, 2)
+        let slots = Set(instances.map { "\($0.blockColumn),\($0.blockRow):\($0.slotIndex)" })
+        XCTAssertEqual(slots.count, instances.count)
+        // 所有实例在 overscan 世界范围内。
+        let overscan = WallHomeLayout.overscan
+        for inst in instances {
+            XCTAssertGreaterThanOrEqual(inst.rect.x, world.x - overscan - 0.01)
+            XCTAssertLessThanOrEqual(inst.rect.maxX, world.maxX + overscan + 0.01)
+            XCTAssertGreaterThanOrEqual(inst.rect.y, world.y - overscan - 0.01)
+            XCTAssertLessThanOrEqual(inst.rect.maxY, world.maxY + overscan + 0.01)
+        }
+    }
+
+    func testExpandingInstanceReflowsOnlyItsBlockAndKeepsExactCover() {
+        let w = 874.0, h = 402.0
+        let scale = WallHomeLayout.cameraScale(viewportWidth: w, viewportHeight: h)
+        let center = WallHomeLayout.initialCenter(viewportWidth: w, viewportHeight: h, scale: scale)
+        let world = WallHomeLayout.viewportWorldRect(center: center, viewportWidth: w, viewportHeight: h, scale: scale)
+        let before = WallHomeLayout.visibleInstances(in: world, itemCount: 48, focus: nil)
+        guard let target = before.first(where: { $0.rect.width >= 400 && !$0.isExpanded }) ?? before.first else {
+            return XCTFail("no visible instance")
+        }
+        let focus = WallHomeLayout.WallFocusLocation(
+            blockColumn: target.blockColumn,
+            blockRow: target.blockRow,
+            slotIndex: target.slotIndex,
+            itemIndex: target.itemIndex,
+            tileId: "song:t"
+        )
+        let after = WallHomeLayout.visibleInstances(in: world, itemCount: 48, focus: focus)
+        // 聚焦卡变成 6×6 格。
+        let expanded = after.first { $0.blockColumn == target.blockColumn && $0.blockRow == target.blockRow && $0.slotIndex == target.slotIndex }
+        XCTAssertEqual(expanded?.isExpanded, true)
+        XCTAssertEqual(expanded?.rect.width ?? 0, 6.0 * 136.0 - 8.0, accuracy: 0.01)
+        XCTAssertEqual(expanded?.rect.height ?? 0, 6.0 * 136.0 - 8.0, accuracy: 0.01)
+        // 同块槽位仍然精确覆盖 12×8（无缝、无重叠）。
+        let blockSlots = after.filter { $0.blockColumn == target.blockColumn && $0.blockRow == target.blockRow }
+        XCTAssertEqual(blockSlots.count, 12)
+        for i in 0..<blockSlots.count {
+            for j in (i + 1)..<blockSlots.count {
+                let a = blockSlots[i].rect, b = blockSlots[j].rect
+                let ox = min(a.maxX, b.maxX) - max(a.x, b.x)
+                let oy = min(a.maxY, b.maxY) - max(a.y, b.y)
+                XCTAssertFalse(ox > 0.01 && oy > 0.01, "让位后同块重叠")
+            }
+        }
+        // 其它块几何完全不变。
+        for old in before where !(old.blockColumn == target.blockColumn && old.blockRow == target.blockRow) {
+            if let same = after.first(where: { $0.id == old.id }) {
+                XCTAssertEqual(same.rect, old.rect, "其它块的实例不应移动")
+            }
+        }
+        // 相机居中到 6×6 卡中心。
+        let rect = WallHomeLayout.expandedRect(
+            blockColumn: target.blockColumn,
+            blockRow: target.blockRow,
+            slotIndex: target.slotIndex,
+            itemCount: 48
+        )
+        XCTAssertNotNil(rect)
+        if let rect {
+            let c = WallHomeLayout.revealCenter(for: rect)
+            XCTAssertEqual(Double(c.x), rect.midX, accuracy: 0.001)
+            XCTAssertEqual(Double(c.y), rect.midY, accuracy: 0.001)
+            XCTAssertEqual(rect.width, 6.0 * 136.0 - 8.0, accuracy: 0.01)
+        }
+    }
+
+    func testNegativeBlockCoordinatesUsePeriodicPositiveModulo() {
+        XCTAssertEqual(WallHomeLayout.floorMod(-1, 4), 3)
+        XCTAssertEqual(WallHomeLayout.floorDiv(-1, 4), -1)
+        XCTAssertEqual(WallHomeLayout.floorMod(-4, 4), 0)
+        XCTAssertEqual(WallHomeLayout.floorDiv(-4, 4), -1)
+        let w = 874.0, h = 402.0
+        let scale = WallHomeLayout.cameraScale(viewportWidth: w, viewportHeight: h)
+        let world = WallHomeLayout.viewportWorldRect(center: CGPoint(x: -100, y: -100), viewportWidth: w, viewportHeight: h, scale: scale)
+        let instances = WallHomeLayout.visibleInstances(in: world, itemCount: 48, focus: nil)
+        XCTAssertFalse(instances.isEmpty)
+        XCTAssertTrue(instances.allSatisfy { (0..<48).contains($0.itemIndex) })
+        XCTAssertTrue(instances.contains { $0.blockColumn < 0 || $0.blockRow < 0 })
+    }
+
+    func testBuilderProduces48DistinctTilesAndBadges() {
+        let songs = (0..<60).map { i in
+            Song(source: "netease", id: "s\(i)", title: "歌曲 \(i)",
+                 artists: [ArtistRef(id: "a\(i)", name: "歌手 \(i)")],
+                 coverUrl: "https://example.com/\(i).jpg")
+        }
+        let playlist = PlaylistSummary(source: "qq", id: "pl", name: "通勤歌单",
+                                       coverUrl: "https://example.com/p.jpg", trackCount: 12, creator: "小明")
+        let feed = WallHomeBuilder.build(daily: songs, recommended: [], favoriteSongs: songs,
+                                         playlists: [playlist], localSongs: [], queue: [])
+        XCTAssertEqual(feed.tiles.count, 48, "墙应铺满 2×2 周期格 48 个槽位")
+        XCTAssertEqual(Set(feed.tiles.map(\.id)).count, 48)
+        XCTAssertEqual(feed.tiles.prefix(5).map(\.isFeature), [true, true, true, true, true])
+        XCTAssertEqual(feed.tiles.first { $0.id == "playlist:qq:pl" }?.badge, "歌单 · 12")
+        XCTAssertEqual(feed.tiles.first { $0.id == "song:netease:s0" }?.badge, "001")
+        XCTAssertEqual(feed.tiles.first { $0.id == "action:favorites" }?.badge, "收藏")
+        XCTAssertTrue(feed.tiles.first { $0.id == "playlist:qq:pl" }?.form == .stack)
+        XCTAssertTrue(feed.tiles.first { $0.id == "song:netease:s0" }?.form == .poster)
+        XCTAssertEqual(feed.playableSongs.count, 60)
+    }
+}

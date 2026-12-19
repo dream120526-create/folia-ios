@@ -251,7 +251,8 @@ public struct HomeView: View {
             onRetry: { Task { await viewModel.load() } },
             onOpenSettings: { nav.presentSettings() },
             onOpenSearch: { nav.select(.search) },
-            onActivate: { handleTap($0, feed: feed) }
+            onActivate: { handleTap($0, feed: feed) },
+            onOpenPlayer: { nav.openPlayer() }
         )
         .onAppear {
             Task { await viewModel.load() }
@@ -260,9 +261,6 @@ public struct HomeView: View {
             // 在设置里登录/退登/切换音源后关掉设置面板，首页墙立即按最新账号状态重载。
             guard !presented else { return }
             Task { await viewModel.load() }
-        }
-        .refreshable {
-            await viewModel.load()
         }
     }
 

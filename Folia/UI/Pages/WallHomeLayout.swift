@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // MARK: - Folia 海报墙布局（精确移植上游 Bravais wall 模板）
 //
@@ -13,6 +14,28 @@ struct WallSlot: Equatable, Sendable {
     let cols: Int
     let rows: Int
     var area: Int { cols * rows }
+}
+
+/// 世界坐标矩形（单位为上游 128px 格子坐标，渲染时统一乘相机 scale）。
+struct WallRect: Equatable, Sendable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    var maxX: Double { x + width }
+    var maxY: Double { y + height }
+    var midX: Double { x + width / 2 }
+    var midY: Double { y + height / 2 }
+    func intersects(_ other: WallRect) -> Bool {
+        x < other.maxX && maxX > other.x && y < other.maxY && maxY > other.y
+    }
+}
+
+/// 磁贴外观形态，对应上游 bravaisTileForm.ts：
+/// poster = 满版海报（歌曲）；stack = 集合（歌单 / 功能卡，右下叠页边）。
+enum WallTileForm: Equatable, Sendable {
+    case poster
+    case stack
 }
 
 enum WallAction: String, Equatable, Sendable {
@@ -38,10 +61,19 @@ struct WallTile: Identifiable, Equatable, Sendable {
     let symbol: String
     let tintHex: String?
     let isFeature: Bool
+    /// 左上角类型/序号标签（上游 .lattice-poster-badge）。
+    let badge: String
+
+    var form: WallTileForm {
+        switch kind {
+        case .song: return .poster
+        case .playlist, .action: return .stack
+        }
+    }
 
     init(id: String, kind: WallTileKind, title: String, subtitle: String?,
          coverUrl: String? = nil, symbol: String = "music.note",
-         tintHex: String? = nil, isFeature: Bool = false) {
+         tintHex: String? = nil, isFeature: Bool = false, badge: String = "") {
         self.id = id
         self.kind = kind
         self.title = title
@@ -50,6 +82,7 @@ struct WallTile: Identifiable, Equatable, Sendable {
         self.symbol = symbol
         self.tintHex = tintHex
         self.isFeature = isFeature
+        self.badge = badge
     }
 }
 
@@ -296,6 +329,189 @@ enum WallHomeLayout {
         }
         return assigned
     }
+
+    // MARK: - 上游 Bravais 墙引擎（无限周期格 / 让位 / 相机）
+
+    /// 上游 BRAVAIS_METRICS：128 的格、8 的缝。
+    static let cellSize: Double = 128
+    static let cellGap: Double = 8
+    static let latticePitch: Double = 136
+    static let expansionCols = 6
+    static let expansionRows = 6
+    static let overscan: Double = 420
+    static let revealPadScreen: Double = 16
+
+    /// 相机缩放：复刻桌面 Bravais 的视觉密度——一屏约 14 列（1440pt 宽时与上游 0.76 档一致，
+    /// 手机横屏按同比例缩放，保证 6×6 聚焦卡完整放得下且四周仍有密集邻卡）。
+    static func cameraScale(viewportWidth: Double, viewportHeight: Double) -> Double {
+        let w = max(viewportWidth, 1)
+        let h = max(viewportHeight, 1)
+        if w >= 1100 { return 0.76 } // 上游 >1100 档原值
+        let byWidth = w / (14.0 * latticePitch)
+        let byHeight = max(0.22, (h - 24.0) / (Double(expansionCols) * latticePitch - cellGap))
+        return max(0.22, min(0.76, min(byWidth, byHeight)))
+    }
+
+    static func templateOrdinal(column: Int, row: Int) -> Int {
+        templateIndex(column: column, row: row) * 4 + reflection(column: column, row: row)
+    }
+
+    /// 让位表：某块第 expandedSlot 个原始槽位展开为 6×6 后，整块 12 个槽位的新位置。
+    /// 行号/列号传入的是块在周期格内的局部坐标（0..<blocksPerRow, 0..<blockRows）。
+    static func reflowSlots(column: Int, row: Int, expandedSlot: Int) -> [WallSlot]? {
+        guard expandedSlot >= 0, expandedSlot < slotsPerBlock else { return nil }
+        let t = templateIndex(column: column, row: row)
+        let flip = reflection(column: column, row: row)
+        let base = WallReflowData.groups[t][expandedSlot]
+        let flipX = flip & 1 != 0
+        let flipY = flip & 2 != 0
+        return base.map { slot in
+            let newCol = flipX ? blockColumns - slot.col - slot.cols : slot.col
+            let newRow = flipY ? blockRows - slot.row - slot.rows : slot.row
+            return WallSlot(col: newCol, row: newRow, cols: slot.cols, rows: slot.rows)
+        }
+    }
+
+    static func floorDiv(_ value: Int, _ divisor: Int) -> Int {
+        let q = value / divisor
+        let r = value % divisor
+        return (r != 0 && ((r < 0) != (divisor < 0))) ? q - 1 : q
+    }
+
+    static func floorMod(_ value: Int, _ divisor: Int) -> Int {
+        value - floorDiv(value, divisor) * divisor
+    }
+
+    /// 当前点亮的聚焦卡（块绝对坐标 + 槽位序号）。
+    struct WallFocusLocation: Equatable, Sendable {
+        let blockColumn: Int
+        let blockRow: Int
+        let slotIndex: Int
+        let itemIndex: Int
+        let tileId: String
+    }
+
+    /// 渲染出来的一个格中实例（对应上游 QueueInstance）。
+    struct WallLatticeInstance: Identifiable, Equatable, Sendable {
+        let id: String
+        let blockColumn: Int
+        let blockRow: Int
+        let slotIndex: Int
+        let cellSlot: Int
+        let itemIndex: Int
+        let rect: WallRect
+        let isExpanded: Bool
+    }
+
+    /// 上游 getLatticeGeometry：一个周期格装多少块。
+    static func latticeGeometry(itemCount: Int) -> (blocksPerRow: Int, blockRows: Int, cellSlots: Int) {
+        let blocks = max(1, Int(ceil(Double(max(0, itemCount)) / Double(slotsPerBlock))))
+        let blocksPerRow: Int
+        if blocks <= 1 {
+            blocksPerRow = 1
+        } else {
+            let raw = sqrt(2.2 * Double(blocks) * Double(blockRows) / Double(blockColumns))
+            blocksPerRow = max(1, Int(raw.rounded()))
+        }
+        let rows = Int(ceil(Double(blocks) / Double(blocksPerRow)))
+        return (blocksPerRow, max(1, rows), blocksPerRow * max(1, rows) * slotsPerBlock)
+    }
+
+    /// 上游 buildInstance + layoutLattice：给定可见世界范围，返回所有相交槽位（含 overscan）。
+    /// 块模板按块在周期格内的局部坐标取，所以整面墙周期无缝；聚焦块用让位表实时重排。
+    static func visibleInstances(in bounds: WallRect, overscan: Double = overscan,
+                                 itemCount: Int, focus: WallFocusLocation?) -> [WallLatticeInstance] {
+        guard itemCount > 0 else { return [] }
+        let geometry = latticeGeometry(itemCount: itemCount)
+        let blockWidth = Double(blockColumns) * latticePitch
+        let blockHeight = Double(blockRows) * latticePitch
+        let view = WallRect(x: bounds.x - overscan, y: bounds.y - overscan,
+                            width: bounds.width + overscan * 2, height: bounds.height + overscan * 2)
+        let fromColumn = Int(floor(view.x / blockWidth))
+        let toColumn = Int(floor(view.maxX / blockWidth))
+        let fromRow = Int(floor(view.y / blockHeight))
+        let toRow = Int(floor(view.maxY / blockHeight))
+        var result: [WallLatticeInstance] = []
+        result.reserveCapacity(40)
+        for absRow in fromRow...toRow {
+            let repeatY = floorDiv(absRow, geometry.blockRows)
+            let localRow = absRow - repeatY * geometry.blockRows
+            for absColumn in fromColumn...toColumn {
+                let repeatX = floorDiv(absColumn, geometry.blocksPerRow)
+                let localColumn = absColumn - repeatX * geometry.blocksPerRow
+                let expandedInBlock = focus.map { $0.blockColumn == absColumn && $0.blockRow == absRow } ?? false
+                let slots: [WallSlot] = {
+                    if expandedInBlock, let f = focus,
+                       let reflow = reflowSlots(column: localColumn, row: localRow, expandedSlot: f.slotIndex) {
+                        return reflow
+                    }
+                    return slots(column: localColumn, row: localRow)
+                }()
+                let blockCellSlot = (localRow * geometry.blocksPerRow + localColumn) * slotsPerBlock
+                for slotIndex in 0..<slotsPerBlock {
+                    let slot = slots[slotIndex]
+                    let rect = WallRect(
+                        x: Double(absColumn) * blockWidth + Double(slot.col) * latticePitch,
+                        y: Double(absRow) * blockHeight + Double(slot.row) * latticePitch,
+                        width: Double(slot.cols) * latticePitch - cellGap,
+                        height: Double(slot.rows) * latticePitch - cellGap
+                    )
+                    guard rect.intersects(view) else { continue }
+                    let cellSlot = blockCellSlot + slotIndex
+                    result.append(WallLatticeInstance(
+                        id: "\(cellSlot):\(repeatX):\(repeatY)",
+                        blockColumn: absColumn,
+                        blockRow: absRow,
+                        slotIndex: slotIndex,
+                        cellSlot: cellSlot,
+                        itemIndex: floorMod(cellSlot, itemCount),
+                        rect: rect,
+                        isExpanded: expandedInBlock && focus?.slotIndex == slotIndex
+                    ))
+                }
+            }
+        }
+        return result
+    }
+
+    /// 初始镜头：对准 (0,0) 块中心（12×8 块的全部经典模板都在视野里），宽屏时四周自然露出邻块。
+    static func initialCenter(viewportWidth: Double, viewportHeight: Double, scale: Double) -> CGPoint {
+        let blockWidth = Double(blockColumns) * latticePitch
+        let blockHeight = Double(blockRows) * latticePitch
+        return CGPoint(x: blockWidth / 2, y: blockHeight / 2)
+    }
+
+    /// 视口可见的世界矩形。
+    static func viewportWorldRect(center: CGPoint, viewportWidth: Double, viewportHeight: Double,
+                                  scale: Double) -> WallRect {
+        let w = viewportWidth / max(scale, 0.01)
+        let h = viewportHeight / max(scale, 0.01)
+        return WallRect(x: Double(center.x) - w / 2, y: Double(center.y) - h / 2, width: w, height: h)
+    }
+
+    /// 展开 6×6 聚焦卡时让相机把卡片放到视口中心（保留顶部 chrome 的小间距由调用方调 center.y）。
+    static func revealCenter(for rect: WallRect) -> CGPoint {
+        CGPoint(x: rect.midX, y: rect.midY)
+    }
+
+    /// 某个块里第 slotIndex 个槽位展开为 6×6 后的世界矩形（用于把相机移到卡片中心）。
+    static func expandedRect(blockColumn: Int, blockRow: Int, slotIndex: Int, itemCount: Int) -> WallRect? {
+        guard itemCount > 0 else { return nil }
+        let geometry = latticeGeometry(itemCount: itemCount)
+        let localColumn = floorMod(blockColumn, geometry.blocksPerRow)
+        let localRow = floorMod(blockRow, geometry.blockRows)
+        guard let layout = reflowSlots(column: localColumn, row: localRow, expandedSlot: slotIndex),
+              slotIndex >= 0, slotIndex < layout.count else { return nil }
+        let slot = layout[slotIndex]
+        let blockWidth = Double(blockColumns) * latticePitch
+        let blockHeight = Double(blockRows) * latticePitch
+        return WallRect(
+            x: Double(blockColumn) * blockWidth + Double(slot.col) * latticePitch,
+            y: Double(blockRow) * blockHeight + Double(slot.row) * latticePitch,
+            width: Double(slot.cols) * latticePitch - cellGap,
+            height: Double(slot.rows) * latticePitch - cellGap
+        )
+    }
 }
 
 // MARK: - 首页墙面内容编排
@@ -306,7 +522,8 @@ struct WallHomeFeed: Equatable {
 }
 
 enum WallHomeBuilder {
-    static let maxTiles = 36
+    /// 48 = 4 个 12 槽块（2×2 周期格恰好整周期无重复）；收藏/歌曲足够时整面墙不重样。
+    static let maxTiles = 48
 
     static func build(daily: [Song], recommended: [Song], favoriteSongs: [Song] = [],
                       playlists: [PlaylistSummary], localSongs: [Song], queue: [Song],
@@ -339,7 +556,8 @@ enum WallHomeBuilder {
             subtitle: "Folia · 收藏",
             symbol: "heart.fill",
             tintHex: "#F26D8D",
-            isFeature: true
+            isFeature: true,
+            badge: "收藏"
         ))
         let dailySource = daily.isEmpty ? recommended : daily
         var uniqueFavoriteSongs: [Song] = []
@@ -363,7 +581,8 @@ enum WallHomeBuilder {
             coverUrl: dailySource.first?.coverUrl ?? uniqueFavoriteSongs.first?.coverUrl,
             symbol: "sparkles",
             tintHex: nil,
-            isFeature: true
+            isFeature: true,
+            badge: "日推"
         ))
 
         var uniquePlaylists: [PlaylistSummary] = []
@@ -378,7 +597,8 @@ enum WallHomeBuilder {
             subtitle: localSongs.isEmpty ? "本地曲库" : "\(localSongs.count) 首",
             symbol: "folder.fill",
             tintHex: "#5FB8A6",
-            isFeature: true
+            isFeature: true,
+            badge: "本地"
         ))
         append(WallTile(
             id: "action:playlists",
@@ -387,7 +607,8 @@ enum WallHomeBuilder {
             subtitle: uniquePlaylists.isEmpty ? "全部歌单" : "\(uniquePlaylists.count) 个歌单",
             symbol: "music.note.list",
             tintHex: "#8B7CF6",
-            isFeature: true
+            isFeature: true,
+            badge: "歌单"
         ))
         append(WallTile(
             id: "action:search",
@@ -396,7 +617,8 @@ enum WallHomeBuilder {
             subtitle: "发现新音乐",
             symbol: "magnifyingglass",
             tintHex: "#F0A45B",
-            isFeature: true
+            isFeature: true,
+            badge: "搜索"
         ))
 
         // 2. 歌单 + 歌曲：有真实封面的优先铺墙，无封面兜底排后面。
@@ -406,8 +628,8 @@ enum WallHomeBuilder {
             where seenSongIDs.insert(song.uid).inserted {
             songOrder.append(song)
         }
-        let playlistTiles = uniquePlaylists.map(playlistTile)
-        let songTiles = songOrder.map(songTile)
+        let playlistTiles = uniquePlaylists.enumerated().map { index, playlist in playlistTile(playlist, index: index) }
+        let songTiles = songOrder.enumerated().map { index, song in songTile(song, index: index) }
         let coverPlaylists = playlistTiles.filter { !($0.coverUrl ?? "").isEmpty }
         let coverSongs = songTiles.filter { !($0.coverUrl ?? "").isEmpty }
         let plainPlaylists = playlistTiles.filter { ($0.coverUrl ?? "").isEmpty }
@@ -420,7 +642,7 @@ enum WallHomeBuilder {
         return WallHomeFeed(tiles: tiles, playableSongs: playable)
     }
 
-    private static func songTile(_ song: Song) -> WallTile {
+    private static func songTile(_ song: Song, index: Int) -> WallTile {
         let subtitle: String
         if !song.artistNames.isEmpty {
             subtitle = song.artistNames
@@ -435,22 +657,30 @@ enum WallHomeBuilder {
             title: song.title,
             subtitle: subtitle,
             coverUrl: song.coverUrl,
-            symbol: song.source == "local" ? "internaldrive.fill" : "music.note"
+            symbol: song.source == "local" ? "internaldrive.fill" : "music.note",
+            badge: String(format: "%03d", index + 1)
         )
     }
 
-    private static func playlistTile(_ playlist: PlaylistSummary) -> WallTile {
+    private static func playlistTile(_ playlist: PlaylistSummary, index: Int) -> WallTile {
         var parts: [String] = []
         if let count = playlist.trackCount { parts.append("\(count) 首") }
         if let creator = playlist.creator, !creator.isEmpty { parts.append(creator) }
         let subtitle = parts.isEmpty ? playlist.source : parts.joined(separator: " · ")
+        let badge: String
+        if let count = playlist.trackCount {
+            badge = "歌单 · \(count)"
+        } else {
+            badge = "歌单"
+        }
         return WallTile(
             id: "playlist:\(playlist.uid)",
             kind: .playlist(playlist),
             title: playlist.name,
             subtitle: subtitle,
             coverUrl: playlist.coverUrl,
-            symbol: "music.note.list"
+            symbol: "music.note.list",
+            badge: badge
         )
     }
 }
