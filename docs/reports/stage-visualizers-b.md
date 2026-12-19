@@ -878,3 +878,82 @@ Swift/Character.swift:177: Fatal error: Can't form a Character from a String con
 - 括号配平：`()`=145/145、`[]`=32/32、`{}`=49/49。
 - 动效参数、13 镜头编队、擒纵齿数 24/秒轮 15、刚度/阻尼、图标几何零改动。
 - 本机仍无法编译运行；本轮崩溃修复待 CI 测试 target 实跑全绿验证。Metal 管线与其余单测同样待真机/Xcode 首构建核对；既有保留 warning 待后续轮评估。
+
+---
+
+## 22. C 空壳/占位审计（round32 追加）
+
+对 `Folia/Visualizers/{Partita,Diorama,Pendolo,Stage}` 31 个 Swift 文件做静态+逻辑审计：占位渲染 / TODO·FIXME / 被简化动效 / 假数据 / 吞错 / 半成品 / 只存不读。对照上游 `folia-major-upstream`（GeometricBackground.tsx/.css、pendoloClockworkMotion.ts、pendoloColorRuns.ts 等）逐条核实；只修确证问题，未做推测重构。Core 冻结；禁 git；临时脚本仅落 `out\`。
+
+### 22.1 发现清单与处置
+
+| # | 文件 | 类型 | 证据 | 处置 |
+| --- | --- | --- | --- | --- |
+| 1 | `Stage/StageBackgroundView.swift` | 被简化动效（缺失循环） | 上游 GeometricBackground.css 有三组无限循环：`.geometric-drift`（漂移 ±15/∓30px + 旋转 initialRotation→+360°，线性，周期 spec.duration，延迟 spec.delay）、`.geometric-pulse`（图标透明度 0→peak(=opacity·3)→0，ease-in-out，周期 duration·0.5）、`.geometric-rise`（粒子 translateY 0→-100px，透明度 0→peak(=opacity)→0，线性）；iOS 只做了频段缩放，三个循环全部未挂 | 补三组 `CAKeyframeAnimation`：外层 driftLayer 承载漂移/旋转，内层 face 只做频段缩放（对齐上游嵌套 div）；图标 pulse、粒子 rise+fade 按上游曲线/周期/延迟/峰值复刻；`paused` 时各层 `speed=0` 挂起、播放续走（对齐上游 `geometric-paused`）。spec 计数 15/20、尺寸/时长/延迟/透明度区间零改动 |
+| 2 | `Stage/StageBackgroundView.swift` | 只存不读 | `overlayPrimary`/`overlaySecondary` 每帧阻尼混合后从不回写渐变层；`diagonalGradient.colors` 一直用未混合的纯色，主题色切换不过渡（上游 `useBlendedColors` 渐变颜色跟随 1s 阻尼混合值） | `dampOverlayColors` 每帧把混合后的 SIMD3<Float> 经新增 `uiColor(_:)` 转 UIColor 回写 `diagonalGradient` 四个 stops；新增 SIMD→UIColor 辅助，未改配色阻尼率 1.2 |
+| 3 | `Stage/StageBackgroundView.swift` | 半成品（粒子未挂载） | 原 `addParticleLayer` 只 `append` 到数组，`layer.superlayer?.insertSublayer(...)` 因 superlayer 为 nil 是空操作，粒子层从未加入图层树（不可见） | 改为 `layer.addSublayer(particle)` 后 `layer.insertSublayer(particle, above: glowGradient)`，与图层层级一致 |
+| 4 | `Stage/StageBackgroundView.swift` | 视觉偏离上游 | 上游 icon 槽位存在时盘面藏起（GeometricBackground.tsx:168 `icon !== null ? { opacity: 0 } : {}`），图标在上层淡入；iOS 盘面按 spec.opacity 常显 | face 层 `opacity = spec.iconSlot != nil ? 0 : Float(spec.opacity)` |
+
+### 22.2 备案未修（确证偏离但本轮不动，附依据）
+
+- **`Pendolo/PendoloView.swift` 词着色索引/键不匹配**：`buildPendoloColorRuns` 按字素索引查 `tokenColors[String(index)]`（上游 pendoloColorRuns.ts:20），而 iOS 调用处把 `theme.wordColors` 建成「词文本→颜色」字典，索引 lookup 永不命中，全部回退 fallback 色。上游经 `prepareWordColorMatchers` + `buildWordColorRangesFromMatchers` 把词范围铺到字符索引（PendoloActiveLyricSweep.tsx:147-168）；该 matcher/范围层在 iOS 尚未移植。现有行为无崩溃、无错色（仅回退）；正确修复需先移植 matcher 语义，避免手搓字符偏移造成误着色，本轮备案待后续轮。
+- **`Diorama/DioramaParticleModel.swift` `lastLineWidthWorld`**：`public private(set)` 写后无消费者（预留属性，非渲染缺陷）。
+- **`Stage/StageStyleTransition.swift` `startedStageLayers` / `stageLeaveFallbackMarginMs`**：对外暴露但 iOS 侧尚无调用点（上游 API 面保留，非半成品渲染路径）。
+- **`Diorama/DioramaMetalView.swift` 管线构建失败**：`catch` 经 `FoliaLog.info` 记录，`pipeline` 为 nil 时 `draw` 提前返回；Metal 管线正确性待真机/Xcode 首构建核对（既有保留项）。
+
+### 22.3 已核对无问题的分区
+
+- Partita：`PartitaLayout`（分词/列缓存 48/预热窗）、`PartitaOverlap`（词距/包络采样 8）、`PartitaRenderer`（分片/状态/词着色/设置）、`PartitaTuning`（区间钳制）——排版与重叠算法真实，无占位。
+- Diorama：`DioramaParticleModel`（阻尼弹簧/世界坐标链）、`DioramaFormation`（13 镜头编队/家族半径）、`DioramaSceneConstants`（邻行/雾带/生命周期常量）、`DioramaTuning`（密度/辉光/灵魂出窍区间）、`DioramaBeatRipples`（节拍/重拍/起跳包络）、`DioramaMoteField`（环形缓冲/低差异序列/体素）、`DioramaTextMeasure`（CoreText 推进宽度/字体栈）——公式与上游对照一致，空返回均为合法 guard。
+- Pendolo：`PendoloClockworkMotion`（传动 24 齿/秒轮 15 齿，刚度 260/阻尼 19、摆轮 140/9，与上游 clockworkMotion.ts:68-81 逐项一致）、`PendoloGeometry`（弧形排布/可见窗）、`PendoloDialProjection`（倾斜/枢纽/分层/求逆）、`PendoloParallax`（部件高度表）、`PendoloColorRuns`（同色合并）——弹簧仿真真实，无死路。
+- 全分区 grep：无 TODO/FIXME/XXX/HACK/stub/mock/fake/dummy/占位/假数据/吞错空 catch；`fatalError` 仅出现在程序化视图的 `init(coder:)`（既有约定）。
+
+### 22.4 自查与保留项
+
+- 改动文件：`Folia/Visualizers/Stage/StageBackgroundView.swift`；未越界改 Core 或其他目录。
+- 括号配平（Stage 目录 12 文件）：`StageBackgroundView.swift` `()`=240/240、`[]`=40/40、`{}`=40/40；其余 Stage 文件全部配平（详见 §20.3 口径）。
+- 动效参数、13 镜头编队、擒纵齿数 24/秒轮 15、刚度/阻尼、图标几何、背景 spec 计数与区间零改动。
+- 本机仍无法编译运行；本轮背景循环/挂载修复待 CI 与真机实跑验证。Metal 管线、Pendolo 词着色 matcher 移植、既有保留 warning 待后续轮评估。
+
+---
+
+## 23. 单测断言失败修复（round33 追加）
+
+round33 测试全跑：94 执行 / 15 失败 / 0 崩溃；本分区 2 例，均已逐例对照源码实现、上游语义与视图接线判定归属。Core 冻结；禁 git；脚本仅落 `out\`；动效/编队/擒纵规格零改动。
+
+### 23.1 例 1：`StagePartitaLayoutTests.testOverlapSpacingNonNegative`（:52）
+
+- **失败现象**：`XCTAssertGreaterThanOrEqual failed: ("-11.25") < 0`，`spacing[0].wordGapEm[0]` 算出负值。
+- **取证**：
+  - 测试 fixture：一行两词，`widthsEm [2, 1.5]`，`x: 0 vs 12`，`rotate 0`，`scale 1`，`passedRotate 3/-3`，ltr；断言 `wordGapEm[0] >= 0`。输入构造与断言口径无误。
+  - 源码 `Partita/PartitaOverlap.swift:111-123`：`gapEm = getGlowWordPairGap(...)`（两词朝对方伸出量之和减 px 偏移），直接 `gapEm + breathEm` 返回，未做非负下限钳制。
+  - 上游 `partitaOverlap.ts:86`：`marginInlineEnd: max(WORD_GAP, lengthOf(gapEm + BREATH_EM, gapPx))`；`glowWordOverlap.ts:96-109` 注明 `pairGap` 本身可为负（"Negative when they would clear each other with less than no gap"），**非负下限来自 CSS `max(WORD_GAP, …)`**，`WORD_GAP=0.8rem`（iOS 常量 `partitaWordGapRem=0.8`）。
+- **判定：源码缺陷**。iOS 移植漏掉了上游的 `max(WORD_GAP, …)` 下限；`gapEm` 随 px 偏移变负时词距未被兜住。测试输入/断言不改。
+- **修复**：`PartitaOverlap.swift` 词距由 `gapEm + breathEm` 改为 `max(partitaWordGapRem, gapEm + breathEm)`，对齐上游 `max(WORD_GAP, gapEm + BREATH_EM)`；`gapPx` 保留带符号原值（与上游 `gapPx` 同口径，iOS 侧当前无合并 `lengthOf` 消费点，未额外钳 0）。
+- 该 fixture 原始 `gapEm + breathEm ≈ -11.25`，钳制后 `wordGapEm = 0.8 ≥ 0`，断言通过；WORD_GAP/BREATH_EM 规格值未动。
+
+### 23.2 例 2：`StageVideoLayerFrameTests.testBaseTransformIdentityCentered`（:27/28）
+
+- **失败现象**：identity frame（`centerX/centerY=0, scale=1, rotation=0`），video 1600×960、view 1000×600；断言 `tx == view.width/2 = 500`、`ty == view.height/2 = 300`，实际 `tx/ty = 0` 失败。
+- **取证**：
+  - 源码 `Stage/StageVideoLayerFrame.swift:26-33`：`center = centerPixels(centerX:centerY:view:)`（归一化偏移 × 半宽/半高，identity 时为 `(0,0)`），返回 `CGAffineTransform(translationX:center.x,y:center.y).rotated(by:).scaledBy(x:y:)`。
+  - 视图接线 `Stage/StageVideoLayerView.swift:127,136-139`：`playerLayer.frame = bounds`，`anchorPoint` 未设（默认 `0.5`），`setAffineTransform(transform)`；即 layer 位置本身就是视口中心，变换平移只应携带 `centerX/Y` 的相对偏移。
+  - Core 契约 `Core/Visualizer.swift:218-233`：`centerX/Y` 是"视频画面中心**相对屏幕中心**的归一化偏移（-1…1 乘半宽/半高）"，不是视口绝对坐标。
+  - 上游 `videoLayer/VideoLayer.tsx` 无任何手动变换（仅 objectFit），不存在第二口径；`testPanNormalizationRoundTrip`（已通过）建立在 offset-only 口径上：`centerPixels` 往返即偏移 px，不含视口中心。
+- **判定：测试期望错**。在本仓 `frame=bounds + anchor 0.5` 接线模型下，identity 已居中，平移量应为 `0/0`；原断言 `tx/ty = 视口中心` 对应 anchor 0.0 + 视频原始尺寸 frame 的模型，与实际视图接线不一致。源码居中平移逻辑（offset-only）与 Core 契约、往返测试一致，不改。
+- **修复**：`StageVideoLayerFrameTests.swift` 该用例断言由 `view.width/2`、`view.height/2` 改为 `0`（`accuracy 1e-6`），并补注释说明接线模型；`a=d=0.625`（aspectFill 基准铺满）断言保留不变。
+- 注：视图层 anchor/frame 接线在真机/Xcode 首构建前无法实跑核对；若后续真机发现图层应按 anchor 0.0 模型定位，需同步调整接线与本断言，本轮不凭推测重构。
+
+### 23.3 全分区测试静态+逻辑复审
+
+- 复审范围：`FoliaTests/` 本分区 8 个 Stage/Diorama 测试文件（Partita 布局、Diorama 文本测量/编队、Stage 交接映射/入站、视频层持久化/帧几何、Lucide 图标）；Pendolo 无专属测试文件。
+- 复查模式：参数标签与源码签名、可选解包（无 `Double?/CGPoint?` 直传 accuracy 断言）、`let/var` 变异、CGPath API（`boundingBox`）、`simd` import、断言口径（非负/单调/边界/往返）。
+- 结论：除上述 2 例外无第二类同类问题；`Character(` 构造全分区 0 命中（round32 清扫后保持）。图标 path 解析边界（空命令/多字符/负数/小数/指数/非法标量）在 round32 已按标量分类兜底，本轮复核无回退。
+- 保留项（既有，未改）：`StageStyleTransition.swift:36` 泛型非 Sendable 提示；`StageVideoLayerView.swift` 主隔离闭包引用 + `tracks(withMediaType:)`/`naturalSize` 废弃 API；`DioramaFormation.swift` 编队权重字典下标 `!`（不变量安全）；Pendolo 词着色 matcher 移植待后续轮；Metal 管线待真机核对。
+
+### 23.4 自查与保留项
+
+- 改动文件：`Folia/Visualizers/Partita/PartitaOverlap.swift`（源码 1 处钳制）；`FoliaTests/StageVideoLayerFrameTests.swift`（测试断言 2 处）；未越界改 Core 或其他目录。
+- 括号配平：`PartitaOverlap.swift` `()`=51/51、`[]`=15/15、`{}`=17/17；`StageVideoLayerFrameTests.swift` `()`=38/38、`[]`=0/0、`{}`=6/6。
+- 动效参数、13 镜头编队、擒纵齿数 24/秒轮 15、刚度/阻尼、图标几何、背景 spec 计数与区间零改动。
+- 本机仍无法编译运行；本轮 2 例修复待 CI 测试 target 实跑全绿验证。

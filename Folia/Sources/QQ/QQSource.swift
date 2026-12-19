@@ -224,7 +224,6 @@ public final class QQAudioSource: AudioSource, @unchecked Sendable {
         guard let songId = QQModels.numericSongId(of: song) else {
             throw SourceError(.invalidResponse, "缺少 QQ 数字 songid")
         }
-        let mid = QQModels.songMid(of: song)
         let method: String = liked ? "AddSonglist" : "DelSonglist"
         let param: [String: Any] = [
             "dirId": 201,
@@ -233,7 +232,6 @@ public final class QQAudioSource: AudioSource, @unchecked Sendable {
         _ = try await client.call(
             module: "music.musicasset.PlaylistDetailWrite", method: method, param: param
         )
-        _ = mid
     }
 
     public func isLiked(song: Song) async throws -> Bool {

@@ -48,6 +48,7 @@ public final class StageBackgroundView: UIView {
     private var shapeLayers: [CAShapeLayer] = []
     private var iconLayers: [CAShapeLayer] = []
     private var particleLayers: [CAShapeLayer] = []
+    private var driftLayers: [CALayer] = []
     private var shapeSpecs: [StageShapeSpec] = []
     private var particleSpecs: [StageParticleSpec] = []
     private var theme: Theme = .fallback
@@ -106,6 +107,7 @@ public final class StageBackgroundView: UIView {
 
         rebuildLayout()
         applyThemeColors()
+        applyPauseState()
         layoutSubviews()
     }
 
@@ -120,8 +122,8 @@ public final class StageBackgroundView: UIView {
         let vocalScale = bandScale(bands.vocal)
         for (spec, layer) in zip(shapeSpecs, shapeLayers) {
             let scale = scales[spec.type] ?? bandScale(power)
-            layer.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(spec.initialRotation))
-                .scaledBy(x: CGFloat(scale), y: CGFloat(scale)))
+            // 旋转 / 漂移由外层 driftLayer 循环驱动；内层只做频段缩放（对齐上游嵌套 div 结构）。
+            layer.setAffineTransform(CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
         }
         for layer in iconLayers {
             layer.setAffineTransform(CGAffineTransform(scaleX: CGFloat(vocalScale), y: CGFloat(vocalScale)))
@@ -138,7 +140,8 @@ public final class StageBackgroundView: UIView {
         shapeLayers.forEach { $0.removeFromSuperlayer() }
         iconLayers.forEach { $0.removeFromSuperlayer() }
         particleLayers.forEach { $0.removeFromSuperlayer() }
-        shapeLayers = []; iconLayers = []; particleLayers = []
+        driftLayers.forEach { $0.removeFromSuperlayer() }
+        shapeLayers = []; iconLayers = []; particleLayers = []; driftLayers = []
         shapeSpecs = []; particleSpecs = []
 
         let base = dioramaHashSeed(seed)
@@ -186,18 +189,25 @@ public final class StageBackgroundView: UIView {
     private func addShapeLayer(_ spec: StageShapeSpec) {
         let side = spec.size
         let rect = CGRect(x: 0, y: 0, width: side, height: side)
-        let layer = CAShapeLayer()
-        layer.frame = rect
+
+        // 外层 drift：上游 .geometric-drift 循环（漂移 + 旋转）；内层 face 只做频段缩放。
+        let drift = CALayer()
+        drift.bounds = rect
+        drift.position = CGPoint(x: spec.initialX / 100 * bounds.width, y: spec.initialY / 100 * bounds.height)
+        layer.addSublayer(drift)
+        driftLayers.append(drift)
+
         let faceIsStroke = (spec.type == .circle || spec.type == .square) && !spec.filled
+        let layer = CAShapeLayer()
+        layer.bounds = rect
+        layer.path = shapePath(type: spec.type, rect: rect)
         layer.fillColor = faceIsStroke ? UIColor.clear.cgColor : UIColor(css: theme.secondaryColor).cgColor
         layer.strokeColor = faceIsStroke ? UIColor(css: theme.secondaryColor).cgColor : nil
         layer.lineWidth = 1
-        layer.opacity = Float(spec.opacity)
-        layer.path = shapePath(type: spec.type, rect: rect)
-        layer.position = CGPoint(x: spec.initialX / 100 * bounds.width, y: spec.initialY / 100 * bounds.height)
-        layer.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(spec.initialRotation)))
+        // 上游 icon 槽位存在时藏住盘面（GeometricBackground.tsx:168），图标在其上层淡入。
+        layer.opacity = spec.iconSlot != nil ? 0 : Float(spec.opacity)
+        drift.addSublayer(layer)
         shapeLayers.append(layer)
-        layer.superlayer?.insertSublayer(layer, above: glowGradient)
 
         if let slot = spec.iconSlot {
             let icons = theme.lyricsIcons ?? []
@@ -205,28 +215,97 @@ public final class StageBackgroundView: UIView {
             let icon = StageLucideResolver.resolve(name: name)
             let iconLayer = CAShapeLayer()
             let iconSide = side * 0.62
-            iconLayer.frame = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
+            iconLayer.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
             iconLayer.path = StageLucideResolver.cgPath(icon, in: CGRect(x: 0, y: 0, width: iconSide, height: iconSide))
             iconLayer.strokeColor = UIColor(css: theme.secondaryColor).cgColor
             iconLayer.fillColor = UIColor.clear.cgColor
             iconLayer.lineWidth = 1
             iconLayer.lineCap = .round
-            iconLayer.position = layer.position
+            drift.addSublayer(iconLayer)
             iconLayers.append(iconLayer)
-            layer.superlayer?.insertSublayer(iconLayer, above: layer)
+            attachPulseAnimation(iconLayer: iconLayer, spec: spec)
         }
+
+        attachDriftAnimation(drift: drift, spec: spec)
     }
 
     private func addParticleLayer(_ spec: StageParticleSpec) {
-        let layer = CAShapeLayer()
+        let particle = CAShapeLayer()
         let size = spec.size
-        layer.frame = CGRect(x: 0, y: 0, width: size, height: size)
-        layer.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: size, height: size), transform: nil)
-        layer.fillColor = UIColor(css: theme.accentColor).cgColor
-        layer.opacity = Float(spec.opacity)
-        layer.position = CGPoint(x: spec.left / 100 * bounds.width, y: spec.top / 100 * bounds.height)
-        particleLayers.append(layer)
-        layer.superlayer?.insertSublayer(layer, above: glowGradient)
+        particle.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        particle.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: size, height: size), transform: nil)
+        particle.fillColor = UIColor(css: theme.accentColor).cgColor
+        particle.opacity = 0
+        particle.position = CGPoint(x: spec.left / 100 * bounds.width, y: spec.top / 100 * bounds.height)
+        layer.addSublayer(particle)
+        layer.insertSublayer(particle, above: glowGradient)
+        particleLayers.append(particle)
+        attachRiseAnimation(particleLayer: particle, spec: spec)
+    }
+
+    /// 上游 geometric-drift（GeometricBackground.css:6-16）：无限线性循环，方向随 reverse 翻转；
+    /// 0% 位移(-15·dir, 30·dir)、旋转 initialRotation；50% (15·dir, -30·dir)、+180°；100% 回到首帧、+360°。
+    private func attachDriftAnimation(drift: CALayer, spec: StageShapeSpec) {
+        let dir: CGFloat = spec.reverse ? -1 : 1
+        let rot0 = CGFloat(spec.initialRotation) * .pi / 180
+        let t0 = CATransform3DMakeTranslation(-15 * dir, 30 * dir, 0)
+        let t1 = CATransform3DMakeTranslation(15 * dir, -30 * dir, 0)
+        let t2 = CATransform3DMakeTranslation(-15 * dir, 30 * dir, 0)
+        let r0 = CATransform3DMakeRotation(rot0, 0, 0, 1)
+        let r1 = CATransform3DMakeRotation(rot0 + .pi, 0, 0, 1)
+        let r2 = CATransform3DMakeRotation(rot0 + 2 * .pi, 0, 0, 1)
+        let anim = CAKeyframeAnimation(keyPath: "transform")
+        anim.values = [CATransform3DConcat(t0, r0), CATransform3DConcat(t1, r1), CATransform3DConcat(t2, r2)]
+        anim.duration = spec.duration
+        anim.repeatCount = .infinity
+        anim.timingFunction = CAMediaTimingFunction(name: .linear)
+        anim.beginTime = CACurrentMediaTime() + spec.delay
+        anim.fillMode = .backwards
+        drift.add(anim, forKey: "geometricDrift")
+    }
+
+    /// 上游 geometric-pulse（GeometricBackground.css:18-26）：无限 ease-in-out，周期 duration·0.5；
+    /// 透明度 0 → peak(=spec.opacity·3) → 0。
+    private func attachPulseAnimation(iconLayer: CAShapeLayer, spec: StageShapeSpec) {
+        let peak = spec.opacity * 3
+        let anim = CAKeyframeAnimation(keyPath: "opacity")
+        anim.values = [0, peak, 0]
+        anim.duration = spec.duration * 0.5
+        anim.repeatCount = .infinity
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        anim.beginTime = CACurrentMediaTime() + spec.delay
+        anim.fillMode = .backwards
+        iconLayer.add(anim, forKey: "geometricPulse")
+    }
+
+    /// 上游 geometric-rise（GeometricBackground.css:28-40）：无限线性循环，周期 duration；
+    /// translateY 0 → -100px，透明度 0 → peak(=spec.opacity) → 0。
+    private func attachRiseAnimation(particleLayer: CAShapeLayer, spec: StageParticleSpec) {
+        let rise = CAKeyframeAnimation(keyPath: "transform.translation.y")
+        rise.values = [0, -100, -100]
+        rise.duration = spec.duration
+        rise.repeatCount = .infinity
+        rise.timingFunction = CAMediaTimingFunction(name: .linear)
+        rise.beginTime = CACurrentMediaTime() + spec.delay
+        rise.fillMode = .backwards
+        particleLayer.add(rise, forKey: "geometricRise")
+
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0, spec.opacity, 0]
+        fade.duration = spec.duration
+        fade.repeatCount = .infinity
+        fade.timingFunction = CAMediaTimingFunction(name: .linear)
+        fade.beginTime = CACurrentMediaTime() + spec.delay
+        fade.fillMode = .backwards
+        particleLayer.add(fade, forKey: "geometricRiseFade")
+    }
+
+    /// 上游暂停态（GeometricBackground.css:64-68）：所有循环在当前帧挂起，播放时续走。
+    private func applyPauseState() {
+        let speed: Float = paused ? 0 : 1
+        for drift in driftLayers { drift.speed = speed }
+        for layer in iconLayers { layer.speed = speed }
+        for layer in particleLayers { layer.speed = speed }
     }
 
     private func shapePath(type: StageShapeType, rect: CGRect) -> CGPath {
@@ -289,12 +368,19 @@ public final class StageBackgroundView: UIView {
     }
 
     private func dampOverlayColors(dt: Double) {
-        let primary = colorToSIMD(Color(css: theme.primaryColor))
-        let secondary = colorToSIMD(Color(css: theme.secondaryColor))
+        let targetPrimary = colorToSIMD(Color(css: theme.primaryColor))
+        let targetSecondary = colorToSIMD(Color(css: theme.secondaryColor))
         let rate = 1.2
         let blend = 1 - Foundation.exp(-rate * max(0.001, dt))
-        overlayPrimary = overlayPrimary + (primary - overlayPrimary) * Float(blend)
-        overlaySecondary = overlaySecondary + (secondary - overlaySecondary) * Float(blend)
+        overlayPrimary = overlayPrimary + (targetPrimary - overlayPrimary) * Float(blend)
+        overlaySecondary = overlaySecondary + (targetSecondary - overlaySecondary) * Float(blend)
+
+        // 上游 overlay 渐变颜色跟随 1s 内阻尼混合后的主题色（useBlendedColors）；混合值必须回写渐变层，
+        // 否则 overlayPrimary/Secondary 只存不读、主题色切换不过渡。
+        let primarySolid = uiColor(overlayPrimary)
+        let secondarySolid = uiColor(overlaySecondary)
+        diagonalGradient.colors = [primarySolid.cgColor, primarySolid.withAlphaComponent(0).cgColor,
+                                   secondarySolid.withAlphaComponent(0).cgColor, secondarySolid.cgColor]
     }
 
     private func colorToSIMD(_ color: Color) -> SIMD3<Float> {
@@ -302,6 +388,10 @@ public final class StageBackgroundView: UIView {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         ui.getRed(&r, green: &g, blue: &b, alpha: &a)
         return SIMD3<Float>(Float(r), Float(g), Float(b))
+    }
+
+    private func uiColor(_ simd: SIMD3<Float>) -> UIColor {
+        UIColor(red: CGFloat(simd.x), green: CGFloat(simd.y), blue: CGFloat(simd.z), alpha: 1)
     }
 
     public override func layoutSubviews() {

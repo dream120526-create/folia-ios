@@ -1,11 +1,13 @@
 import SwiftUI
+import WebKit
 
-// MARK: - 音源登录表单（按 AuthMethod 驱动三种 UI：扫码 / 账号密码 / Cookie）
+// MARK: - 音源登录表单（扫码 / 账号密码 / 网页 Cookie；多方式 Picker 切换）
 
 public struct SourceLoginSheet: View {
     private let source: AudioSource
     @Environment(\.dismiss) private var dismiss
 
+    @State private var method: AuthMethod?
     @State private var username = ""
     @State private var password = ""
     @State private var serverURL = SettingsStore.shared.value(AppSettings.navidromeServerURL)
@@ -15,6 +17,7 @@ public struct SourceLoginSheet: View {
     @State private var stateText: String?
     @State private var busy = false
     @State private var error: String?
+    @State private var webProgress: Double = 0
 
     public init(source: AudioSource) {
         self.source = source
@@ -26,16 +29,18 @@ public struct SourceLoginSheet: View {
                 Text(source.displayName)
                     .font(.title2.bold())
 
-                if let method = source.authMethods.first {
-                    switch method {
-                    case .qrCode: qrContent
-                    case .credentials, .serverURL: passwordForm(method: method)
-                    case .webCookie: cookieForm
+                if source.authMethods.count > 1, let selected = method {
+                    Picker(FoliaStrings.loginMethod, selection: Binding(
+                        get: { selected },
+                        set: { method = $0; resetFlow() })) {
+                        ForEach(source.authMethods, id: \.self) { m in
+                            Text(title(for: m)).tag(m)
+                        }
                     }
-                } else {
-                    Text(FoliaStrings.notConfigured)
-                        .foregroundStyle(.secondary)
+                    .pickerStyle(.segmented)
                 }
+
+                content
 
                 if let error {
                     Text(error)
@@ -46,30 +51,67 @@ public struct SourceLoginSheet: View {
             .padding(20)
         }
         .foliaGlass(tier: .thin, cornerRadius: 20)
+        .onAppear { if method == nil { method = source.authMethods.first } }
         .onDisappear { qrSession?.cancel() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch method {
+        case .qrCode: qrContent
+        case .credentials, .serverURL: passwordForm(method: method)
+        case .webCookie: webContent
+        case nil: Text(FoliaStrings.notConfigured)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func title(for method: AuthMethod) -> String {
+        switch method {
+        case .qrCode: return "扫码"
+        case .credentials: return FoliaStrings.username
+        case .serverURL: return FoliaStrings.serverURL
+        case .webCookie: return FoliaStrings.cookie
+        }
     }
 
     // MARK: 扫码
 
     private var qrContent: some View {
         VStack(spacing: 14) {
-            if let payload = qrPayload {
-                QRCodeView(payload: payload)
-                    .frame(width: 220, height: 220)
-                    .padding(16)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            } else {
-                ProgressView()
-                    .frame(width: 220, height: 220)
+            Group {
+                if let payload = qrPayload, let image = QRCodeView.image(fromDataURL: payload) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                } else if let payload = qrPayload {
+                    QRCodeView(payload: payload)
+                } else {
+                    ProgressView()
+                }
             }
+            .frame(width: 220, height: 220)
+            .padding(16)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
             Text(stateText ?? FoliaStrings.qrWaiting)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+
+            if stateText == FoliaStrings.qrExpired {
+                Button { startQR() } label: {
+                    Label(FoliaStrings.refreshQR, systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.borderedProminent)
+            }
         }
         .onAppear { startQR() }
     }
 
     private func startQR() {
+        qrSession?.cancel()
+        stateText = FoliaStrings.qrWaiting
+        error = nil
         Task {
             do {
                 let session = try await source.startQRLogin()
@@ -88,6 +130,7 @@ public struct SourceLoginSheet: View {
                         stateText = FoliaStrings.qrExpired
                         return
                     }
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
                 }
             } catch {
                 self.error = HomeViewModel.message(for: error)
@@ -97,7 +140,7 @@ public struct SourceLoginSheet: View {
 
     // MARK: 账号密码
 
-    private func passwordForm(method: AuthMethod) -> some View {
+    private func passwordForm(method: AuthMethod? = nil) -> some View {
         VStack(spacing: 12) {
             if method == .serverURL {
                 TextField(FoliaStrings.serverURL, text: $serverURL)
@@ -141,24 +184,77 @@ public struct SourceLoginSheet: View {
         }
     }
 
-    // MARK: Cookie
+    // MARK: 网页登录（WKWebView + Cookie 粘贴兜底）
 
-    private var cookieForm: some View {
+    private var webContent: some View {
         VStack(spacing: 12) {
-            TextEditor(text: $cookie)
-                .frame(minHeight: 120)
-                .textFieldStyle(.roundedBorder)
-            Button {
-                submitCookie()
-            } label: {
-                HStack {
-                    if busy { ProgressView().controlSize(.small) }
-                    Text(FoliaStrings.login)
-                }
-                .frame(maxWidth: .infinity)
+            LoginWebView(session: qrSession, sourceID: source.id,
+                         progress: $webProgress, error: $error,
+                         onComplete: { dismiss() })
+                .frame(minHeight: 360)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            if webProgress < 1 {
+                ProgressView(value: webProgress)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(busy)
+
+            HStack {
+                Button(FoliaStrings.cancel) { dismiss() }
+                Spacer()
+                Button(FoliaStrings.done) { finishWebLogin() }
+                    .disabled(source.id == "spotify")
+            }
+
+            DisclosureGroup(FoliaStrings.pasteCookie) {
+                VStack(spacing: 10) {
+                    TextEditor(text: $cookie)
+                        .frame(minHeight: 120)
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        submitCookie()
+                    } label: {
+                        HStack {
+                            if busy { ProgressView().controlSize(.small) }
+                            Text(FoliaStrings.login)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy)
+                }
+            }
+        }
+        .onAppear { prepareWebSession() }
+    }
+
+    private func prepareWebSession() {
+        guard qrSession == nil else { return }
+        Task {
+            do {
+                qrSession = try await source.startQRLogin()
+            } catch {
+                self.error = HomeViewModel.message(for: error)
+            }
+        }
+    }
+
+    private func finishWebLogin() {
+        guard let session = qrSession else { return }
+        Task {
+            do {
+                switch source.id {
+                case "appleMusic":
+                    guard let s = session as? AppleMusicCompanionLoginSession else { return }
+                    try await s.complete()
+                case "ytm":
+                    guard let s = session as? YTMWebLoginSession else { return }
+                    try await s.complete()
+                default: return
+                }
+                dismiss()
+            } catch {
+                self.error = HomeViewModel.message(for: error)
+            }
         }
     }
 
@@ -173,6 +269,147 @@ public struct SourceLoginSheet: View {
                 self.error = HomeViewModel.message(for: error)
             }
             busy = false
+        }
+    }
+
+    private func resetFlow() {
+        qrSession?.cancel()
+        qrSession = nil
+        qrPayload = nil
+        stateText = nil
+        error = nil
+    }
+}
+
+// MARK: - 可见 WKWebView 登录页（持久化 data store；回跳/落地由代理按音源处理）
+
+private struct LoginWebView: UIViewRepresentable {
+    let session: QRLoginSession?
+    let sourceID: String
+    @Binding var progress: Double
+    @Binding var error: String?
+    let onComplete: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.mediaTypesRequiringUserActionForPlayback = []
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        if sourceID == "ytm" {
+            webView.customUserAgent = YTMClient.desktopChromeUserAgent
+        }
+        context.coordinator.attach(webView)
+        loadIfNeeded(webView)
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        loadIfNeeded(webView)
+    }
+
+    private func loadIfNeeded(_ webView: WKWebView) {
+        guard webView.url == nil,
+              let session,
+              let url = URL(string: session.qrPayload),
+              !session.qrPayload.isEmpty else { return }
+        webView.load(URLRequest(url: url))
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        private weak var parent: LoginWebView?
+        private var progressObs: NSKeyValueObservation?
+
+        init(parent: LoginWebView) {
+            self.parent = parent
+        }
+
+        func attach(_ webView: WKWebView) {
+            progressObs = webView.observe(\.estimatedProgress, options: [.new]) { webView, _ in
+                Task { @MainActor in
+                    parent?.progress = webView.estimatedProgress
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let url = navigationAction.request.url, let parent else {
+                decisionHandler(.allow)
+                return
+            }
+            if parent.sourceID == "spotify",
+               let host = url.host, host == "127.0.0.1" || host == "localhost" {
+                handleSpotifyRedirect(url)
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard let parent, let url = webView.url else { return }
+            switch parent.sourceID {
+            case "appleMusic":
+                if !url.path.contains("/login") { completeCompanion() }
+            case "ytm":
+                if url.host?.hasSuffix("youtube.com") == true { completeYTM() }
+            default: break
+            }
+        }
+
+        // MARK: Spotify 回跳拦截
+
+        private func handleSpotifyRedirect(_ url: URL) {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            let code = items?.first(where: { $0.name == "code" })?.value
+            let state = items?.first(where: { $0.name == "state" })?.value
+            let errorReason = items?.first(where: { $0.name == "error" })?.value
+            Task {
+                do {
+                    if let errorReason, !errorReason.isEmpty {
+                        throw SourceError(.authRequired, "Spotify 授权被拒绝：\(errorReason)")
+                    }
+                    guard let code, let state,
+                          let session = parent?.session as? SpotifyOAuthSession else {
+                        throw SourceError(.invalidResponse, "Spotify 回跳缺少 code/state")
+                    }
+                    try await session.complete(code: code, state: state)
+                    parent?.onComplete()
+                } catch {
+                    parent?.error = HomeViewModel.message(for: error)
+                }
+            }
+        }
+
+        // MARK: Apple Music companion 落地
+
+        private func completeCompanion() {
+            Task {
+                do {
+                    guard let session = parent?.session as? AppleMusicCompanionLoginSession else { return }
+                    try await session.complete()
+                    parent?.onComplete()
+                } catch {
+                    parent?.error = HomeViewModel.message(for: error)
+                }
+            }
+        }
+
+        // MARK: YouTube Music Cookie 落地
+
+        private func completeYTM() {
+            Task {
+                do {
+                    guard let session = parent?.session as? YTMWebLoginSession else { return }
+                    try await session.complete()
+                    parent?.onComplete()
+                } catch {
+                    parent?.error = HomeViewModel.message(for: error)
+                }
+            }
         }
     }
 }

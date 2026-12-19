@@ -484,10 +484,11 @@ final class SpotifySource: AudioSource {
 
 // MARK: - OAuth PKCE 登录会话（WKWebView 拦截回跳交 code）
 
-/// 授权页由 UI 层 WKWebView 加载 `qrPayload`；拦截到 `http://127.0.0.1:5588/login?code=...`
-/// 后调用 `complete(code:)` 换票。本机不用 NWListener。
+/// 授权页由 UI 层 WKWebView 加载 `qrPayload`；拦截到 `http://127.0.0.1:5588/login?code=...&state=...`
+/// 后调用 `complete(code:state:)` 校验 state 并换票。本机不用 NWListener。
 final class SpotifyOAuthSession: QRLoginSession {
     let qrPayload: String
+    let state: String
     private let client: SpotifyClient
     private let verifier: String
     private var continuation: CheckedContinuation<QRLoginState, Error>?
@@ -496,7 +497,7 @@ final class SpotifyOAuthSession: QRLoginSession {
     init(client: SpotifyClient) {
         self.client = client
         self.verifier = SpotifyPKCE.generateVerifier()
-        let state = UUID().uuidString
+        self.state = UUID().uuidString
         self.qrPayload = client.authorizeURL(state: state, verifier: verifier)?.absoluteString ?? ""
     }
 
@@ -507,8 +508,11 @@ final class SpotifyOAuthSession: QRLoginSession {
         }
     }
 
-    /// WKWebView 拦截到回跳后把授权码交进来；换票并读账号/套餐。
-    func complete(code: String) async throws {
+    /// WKWebView 拦截到回跳后把授权码与 state 交进来；state 一致才换票并读账号/套餐。
+    func complete(code: String, state: String) async throws {
+        guard state == self.state else {
+            throw SourceError(.authRequired, "Spotify 授权 state 校验失败，请重新登录")
+        }
         let session = try await client.exchange(code: code, verifier: verifier)
         let account = try await client.readAccount(token: session.accessToken).account
         finish(.confirmed(account))

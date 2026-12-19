@@ -70,6 +70,12 @@ public struct SyncSection: View {
                 }
             }
 
+            if let message = model.status.message, !message.isEmpty {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
             HStack(spacing: 12) {
                 Button {
                     model.save(url: serverURL, token: token)

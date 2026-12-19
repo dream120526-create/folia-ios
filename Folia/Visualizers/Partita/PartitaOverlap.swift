@@ -118,7 +118,8 @@ public func getPartitaOverlapSpacing(rows: [PartitaOverlapRow]) -> [PartitaRowSp
                 secondWidth: row.widthsEm[index + 1], secondPose: PartitaGlowPose(
                     scale: next.scale, rotate: next.rotate, passedRotate: next.passedRotate),
                 secondOffsetX: next.x, fontSize: 1, direction: direction)
-            return gapEm + breathEm
+            // 上游 CSS max(WORD_GAP, gapEm + BREATH + gapPx)：词距不得低于 WORD_GAP 下限（partitaWordGapRem）。
+            return max(partitaWordGapRem, gapEm + breathEm)
         }
         let gapPx: [Double] = row.wordConfigs.enumerated().map { index, wordConfig in
             guard index + 1 < row.wordConfigs.count else { return 0 }

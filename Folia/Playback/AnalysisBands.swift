@@ -100,6 +100,8 @@ final class BeatTracker {
     private let weakBeatFloor: Double = 0.35
     private let minInterval: Double = 0.25
     private let historyLimit = 43
+    /// 预热帧数：基线未稳定前只累积、不发拍，避免空历史首帧误触发。
+    private let warmUpFrames = 4
     private var history: [Float] = []
     private var lastBeatTime: Double = -.infinity
     private var beatCount = 0
@@ -109,13 +111,23 @@ final class BeatTracker {
         let avg = history.reduce(0, +) / Float(max(1, history.count))
         let variance = history.map { ($0 - avg) * ($0 - avg) }.reduce(0, +) / Float(max(1, history.count))
         let std = sqrt(variance)
-        let flux = max(0, energy - avg)
+        // 基线取历史中位数：onset 是离群尖峰，不应抬高稳态电平。均值基线会被自身累积的拍点顶上去，
+        // 阈值随之升高而漏检后续稳态节拍（与上游 envelope 仅送估计器、不做逐帧均值门限的口径一致）。
+        let baseline: Double
+        if history.isEmpty {
+            baseline = Double(avg)
+        } else {
+            baseline = Double(history.sorted()[history.count / 2])
+        }
+        let flux = max(0, Double(energy) - baseline)
 
         history.append(energy)
         if history.count > historyLimit { history.removeFirst() }
 
-        let threshold = avg + 1.5 * std
-        guard time - lastBeatTime >= minInterval, flux > threshold, flux > 0.01 else { return nil }
+        let threshold = baseline + 1.5 * std
+        guard history.count > warmUpFrames,
+              time - lastBeatTime >= minInterval,
+              flux > threshold, flux > 0.01 else { return nil }
 
         lastBeatTime = time
         beatCount += 1

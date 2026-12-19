@@ -115,6 +115,23 @@ final class ModRuntimeContext: @unchecked Sendable {
         }
     }
 
+    /// 执行注册命令：在模组串行队列内调用命令的 `run` 回调（上游 `FoliumCommandDef.run(ctx)`）。
+    /// 命令参数表单尚未接线，`values` 先传空对象（等价上游快捷键触发的空 values 口径）。
+    func invokeCommand(registration: ModRegistration, values: [String: Any] = [:]) {
+        queue.async { [weak self] in
+            guard let self, let context = self.context,
+                  let callable = registration.mount, Self.isCallable(callable) else { return }
+            let valuesJson = values.mapValues { ModJSONBridge.jsonValue($0) }
+            let ctx = Self.jsValue(.object(valuesJson), in: context)
+            let fallback = JSValue(undefinedIn: context)
+            do {
+                try self.callJS(callable, arguments: [ctx ?? fallback])
+            } catch {
+                FoliaLog.info("mod.\(self.modId)", "命令执行失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     /// 每帧推进：回调模组帧监听
     func advanceFrame(timestamp: Double, _ input: VisualizerInput) {
         queue.async { [weak self] in
@@ -320,7 +337,7 @@ final class ModRuntimeContext: @unchecked Sendable {
             let defDict = def.toDictionary() as? [String: Any] ?? [:]
             let modKind = Self.registryKind(kindStr)
             let localId = (defDict["id"] as? String) ?? UUID().uuidString
-            let mount = def.objectForKeyedSubscript("mount")
+            let mount = def.objectForKeyedSubscript("mount") ?? def.objectForKeyedSubscript("run")
             let reg = ModRegistration(modId: self.modId, localId: localId, def: defDict, mount: mount)
             self.registry.register(kind: modKind, reg: reg)
             return JSValue(object: ["id": "\(self.modId):\(localId)"], in: context)

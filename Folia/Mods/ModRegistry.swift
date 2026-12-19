@@ -61,4 +61,10 @@ final class ModHostRegistry: @unchecked Sendable {
             return ModCommand(id: "\(reg.modId):\(reg.localId)", title: label, keywords: keywords)
         }
     }
+
+    /// 按 modId + localId 取回命令注册项（执行入口用；元数据列表见 `commandModels()`）。
+    func commandRegistration(modId: String, localId: String) -> ModRegistration? {
+        lock.lock(); defer { lock.unlock() }
+        return commands.first { $0.modId == modId && $0.localId == localId }
+    }
 }

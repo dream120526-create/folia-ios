@@ -69,7 +69,7 @@ final class SourcesBRequestTests: XCTestCase {
 
     func testSpotifySongNormalize() {
         let raw: [String: Any] = [
-            "uri": "spotify:track:7yG3kD9vQ8mP2nL5rW4tA",
+            "uri": "spotify:track:7yG3kD9vQ8mP2nL5rW4tAb",
             "name": "Song",
             "artists": ["items": [["uri": "spotify:artist:ar1", "profile": ["name": "Artist"]]]],
             "albumOfTrack": ["uri": "spotify:album:al1", "name": "Album",
@@ -77,13 +77,13 @@ final class SourcesBRequestTests: XCTestCase {
             "duration": ["totalMilliseconds": 185_000],
         ]
         let song = SpotifyNormalize.songOf(raw)
-        XCTAssertEqual(song?.id, "7yG3kD9vQ8mP2nL5rW4tA")
+        XCTAssertEqual(song?.id, "7yG3kD9vQ8mP2nL5rW4tAb")
         XCTAssertEqual(song?.source, "spotify")
         XCTAssertEqual(song?.album?.name, "Album")
         XCTAssertEqual(song?.album?.coverUrl, "https://i.scdn.co/x")
         XCTAssertEqual(song?.durationMs, 185_000)
         XCTAssertEqual(song?.artists.first?.name, "Artist")
-        XCTAssertEqual(song?.data?["spotifyId"]?.stringValue, "7yG3kD9vQ8mP2nL5rW4tA")
+        XCTAssertEqual(song?.data?["spotifyId"]?.stringValue, "7yG3kD9vQ8mP2nL5rW4tAb")
     }
 
     func testSpotifyPlaylistNormalize() {

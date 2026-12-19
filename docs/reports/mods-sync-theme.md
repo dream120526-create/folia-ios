@@ -693,3 +693,57 @@
 - **括号配平**：6 文件经 `out/check_paren.py` 与 `out/balance.py` 差值均为 0。
 - 分区外测试（Sources/Stage/UI/Playback/Lyrics）不在本轮范围，未越界修改。
 
+---
+
+## 20. 占位 / 吞错 / 半成品入口审计（Mods + Sync + Theme 后端）
+
+### 20.1 范围与方法
+
+- 审计对象（18 个后端源文件）：
+  - `Mods/`：`DOMMirror.swift`、`FFmpegBridge.swift`、`ModManifestValidator.swift`、`ModRegistry.swift`、`ModRenderBridge.swift`、`ModRuntime.swift`、`ModRuntimeContext.swift`、`ModsBootstrap.swift`、`ModStorageStore.swift`、`ZipArchive.swift`
+  - `Sync/`：`SyncBootstrap.swift`、`SyncClient.swift`、`SyncModels.swift`、`SyncService.swift`
+  - `Theme/`：`ColorPalette.swift`、`ThemeBootstrap.swift`、`ThemeCache.swift`、`ThemeService.swift`
+- 审计口径：占位 / TODO / 假数据 / 吞错 / 半成品入口 / 只存不读 / 声明未实现能力；只修确证问题，不做推测重构，不填假数据；Core 冻结，未改 Core 协议；未执行 git；临时脚本仅写 `out/`。
+- 对照 `docs/requirements-mapping.md` F1–F4 / G1 / E1 复核标注：表内状态均为 🔶（已实现待真机验证），未发现代码与标注夸大不符的确证项。
+
+### 20.2 确证问题与修复（本轮落盘 3 个文件）
+
+| 文件 | 问题 | 修复 |
+| --- | --- | --- |
+| `Mods/ModRuntime.swift` | 命令执行链路缺运行时入口：Core 契约 `ModRuntimeProviding` 仅承载 `modCommands()` 元数据，运行时无命令 `run` 调用点；UI 面板模组命令闭包为空（UI 文件由 UI 代理改，本轮未触碰）。 | 新增具体类型方法 `func executeCommand(commandID: String)`：命令 id 形态 `modId:localId`（与 `ModCommand.id` 一致），解析已激活模组上下文 → 注册表取回命令注册项 → 调上下文 `invokeCommand`；未注册 / 未激活静默忽略，不假执行。未改动 Core 协议。 |
+| `Mods/ModRuntimeContext.swift` | 命令 `run` 回调未被捕获、未被调用。注册表桥此前只取 `def.mount`；上游 `FoliumCommandDef` 的可执行成员键为 `run`（见上游 `docs/folium/api.md` FoliumCommandDef）。 | ① 注册表桥捕获改为 `def.objectForKeyedSubscript("mount") ?? def.objectForKeyedSubscript("run")`；② 新增 `func invokeCommand(registration: ModRegistration, values: [String: Any] = [:])`：在模组串行队列内调用命令 `run`，上下文 `{ values: values }`；`callJS` 抛错经 `FoliaLog.info` 记录（不崩队列）。命令参数表单尚未接线，`values` 先传空对象（等价上游快捷键触发的空 values 口径）。 |
+| `Mods/ModRegistry.swift` | 注册表仅有命令元数据导出，无可按 modId + localId 取回注册项的查询口。 | 新增 `func commandRegistration(modId:localId:) -> ModRegistration?`，供执行入口定位命令注册项；`commandModels()` 元数据导出不变。 |
+
+**UI 可调用签名（供 UI 代理接线，本轮未改 UI 文件）**：
+- 后端方法在具体类型 `ModRuntime` 上，Core 契约类型为 `ModRuntimeProviding?`，调用需向下转型：
+  ```swift
+  if let executor = env.modRuntime as? ModRuntime {
+      executor.executeCommand(command.id)
+  }
+  ```
+- `executeCommand(commandID: String)` 同步入口；命令 `run` 若返回 Promise，本轮不追踪其异步结果（与首版 net/ffmpeg 桥回调口径一致）。
+
+### 20.3 观察项（记录不改，附理由）
+
+| # | 位置 | 观察 | 定性与处置 |
+| --- | --- | --- | --- |
+| 1 | `ModRuntimeContext.rpcListeners`（53、403、173） | RPC 监听已登记，但 `rpcCall`（405–411）按首版备案回退为 `rpc-not-found`，监听不会被派发。 | 属 Node 主入口豁免口径（F4 / requirements-mapping F4 ✅ 备案），合法不接线；不改。 |
+| 2 | `ModRegistry.backgrounds / layers`（18、19） | 背景 / 图层条目已收集，但 `ModRuntime` 仅暴露 visualizer / command 查询口，无 background / layer 读取方。 | 后端注册表已备，Stage/UI 接线归 UI 代理与 Stage 分区；本轮记录不越界。 |
+| 3 | `SyncService.performSync`（104、137） | `remoteState()` 拉取后未消费（`_ = remoteState`）。 | 远端状态为元数据快照（schemaVersion / settingsUpdatedAt / themesUpdatedAt / themeCount）；设置与主题经 `getSettings` / `getThemes` 直拉，LWW 裁决不依赖该快照。非缺陷，留观。 |
+| 4 | `SyncClient.putThemes`（70） | 编码失败记录被 `compactMap { try? recordToAny($0) }` 静默丢弃。 | 防御性回退；记录均为本地已持久化的 `SyncedThemeRecord`，编码失败属异常路径。未改为抛错以避免改变同步行为，留观。 |
+| 5 | `SyncService.performSync`（115） | `themeManifest()` 以 `try?` 吞错，清单失败时退化为按指纹补缺拉取。 | 设计内降级路径（桶清单不可用仍可按指纹同步）；非占位。 |
+| 6 | `SyncService.themesPublisher / pushThemes / testConnection`、`SyncClient.listThemes`（28、195、201、82） | 后端已备，但分区内暂无调用方。 | 供设置页 / 命令面板接线（UI 代理范围）；后端方法签名完整，非半成品。 |
+| 7 | `ModRuntimeContext.attachMount`（101–111） | 舞台 shim 内 `getTheme/getSettings/getCoverUrl` 返回 `null`、`audio` 为静态 0 值；`advanceFrame` 帧监听仅回传时间戳，未把 `VisualizerInput` 音频波段前递给 JS。 | 模组视觉层音频输入通路待 Stage/Playback 集成对接；本轮不推测补值。 |
+| 8 | `ModRuntimeContext.mountedMount`（60、488、186） | 激活函数被保存但运行期未再读取（disposer 已由 `disposers` 跟踪）。 | 冗余状态，不影响行为；按“禁推测重构”不动。 |
+| 9 | `ModRuntimeContext.subscribedEventTypes`（159） | 诊断访问器已暴露，暂无外部读取方。 | 调试/诊断预留；非缺陷。 |
+| 10 | `ModRuntimeContext.performNetFetch`（523） | `let defaultTimeout = sourceExempt ? 15_000 : 15_000` 两分支同值，为死条件。 | 代码异味；两分支应有何差异无上游口径可据，不擅自改值，留观。 |
+| 11 | `ZipArchive.parse`（65） | 局部 `crc` 未使用；归档 CRC32 未做校验。 | 健壮性备注：解压失败由 zlib 解压结果兜底；未新增 CRC 校验以免越界重构。 |
+
+### 20.4 同类扫描结论
+
+- **占位 / TODO / 假数据**：分区内未发现 `fatalError("not implemented")`、硬编码假结果或空函数返回占位值；`ColorPalette.theme(from: [])` 的默认配色与 `Theme.fallback` 为文档化兜底，非假数据。
+- **只存不读**：除 §20.3 #2 / #6 / #8 / #9 已列明的预留口外，存储 / 缓存 / 注册表 / 事件总线 / 定时器 / 帧监听 / 语言表 / 网络与 FFmpeg 桥均为读写闭环。
+- **声明未实现能力**：RPC 派发（#1）、背景 / 图层读取（#2）、命令参数表单（§20.2）、舞台音频输入（#7）为已识别的未接线项；其余 F1–F4 / G1 / E1 承诺面与代码实现一致。
+- **括号配平**：本轮改动的 `ModRuntime.swift`、`ModRegistry.swift` 经 `out/check_paren.py` 差值均为 0；`ModRuntimeContext.swift` 经 `out/check_paren.py` 差值为 0，`out/balance.py` brace=0 / bracket=0（paren=2 为该文件内嵌 JS 字面量的已知误报，见 §15.6 备注）。
+- **未决风险**：本机 Windows 无 Swift 编译器；本轮新增方法与 FFI 点均为静态核实，待 CI macOS runner / 真机首编确认。分区外文件（Sources / Stage / UI / Playback / Lyrics）本轮未越界修改。
+

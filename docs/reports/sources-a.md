@@ -388,6 +388,30 @@
 - **未修项**：本轮无确证签名/类型错，未做推测重构；范围外测试文件（SourcesB / SpotifyBridge / Stage / Playback / UI / Mods / Lyric）未触碰。
 - Core 冻结；未执行 git；未改 `project.yml`；行为与加解密语义不变。
 
+### 4.29 C 空壳 / 占位审计记录（音源A 分区）
+- **范围**：`Folia/Sources/{Local,Navidrome,Kugou,QQ,Shared,CZlib}`；审计维度：假数据 / TODO / 占位返回 / 错误被吞 / 半成品入口 / 声明未实现 / 只存不读。QQ/Kugou 登录与 QR 会话文件（`QQPtlLoginSession.swift`、`KugouQRLoginSession.swift` 及对应 `login` 流）按红线归另一代理，本轮未触碰。
+- **确证修复（3 处，行为零改动）**：
+  1. **`LocalIndexStore` 写路径吞错**：`insertToken` 原先 prepare 失败静默 `return`、`sqlite3_step` 结果未检查；`tokenReset` 分支的 DELETE 同样忽略 prepare/step 结果。已对齐 `upsert` 口径：prepare 失败抛「索引写入/删除语句准备失败」，step 非 `SQLITE_DONE` 抛「索引写入/删除失败」；方法签名本就 `throws`，未改接口。
+  2. **`LocalLibraryStore.rescan` 首次扫描漏挂侧车歌词**：新发现曲目分支此前写死 `sidecarLyricPath: nil`，同目录已存在的同名 `.lrc` 首次扫描不被关联（`refresh` / `importOne` 均会计算侧车）。已改为 `LocalMetadataReader.sidecarLyricURL(for: fileURL).map { Self.relativePath(of: $0) }`，与另两条路径口径一致。
+  3. **`QQSource.setLiked` 死绑定**：取出的 `mid` 未进入请求参数（写入仅用数字 songId），残留 `let mid = ...` 与 `_ = mid`；已删除，请求体与语义不变。
+- **复核后保留（备案 / 设计如此，未改）**：
+  - `notAvailable` 抛错：酷狗红心 / 删歌单（上游 playlist AES+RSA 包裹未移植）；QQ 专辑详情 / 歌手详情 / 建歌单；Navidrome 移除曲目 / 建歌单；QQ QIMEI 设备引导未移植。对照 `docs/requirements-mapping.md` §90–109 豁免口径，属合法备案。
+  - `KugouSource.isLiked` 硬编码 `false`：与 `setLiked` notAvailable 口径一致，未开放红心读取，保留。
+  - 本地库 `FileManager` / 索引 `try?`：本地缓存型非抛出 API，分区内无日志通道；读路径 prepare 失败返回空数组为容忍性空返回，未改抛错语义（避免波及 UI 桥与既有调用）。
+  - `NavidromeClient.scrobble` 已实现但 Source 未调用：多余 API，非半成品入口，保留。
+  - CZlib `shim.c` 仅做系统 zlib 头文件桥接 + 占位版本常量，无业务空壳。
+- **静态扫描**：本分区 grep `TODO/FIXME/占位/未实现/示例域名/假数据` 零命中（仅 `SourceCrypto.randomString` 注释提及「占位用」，为 dfid/mid 随机串用途说明，非占位返回）。
+- **自查**：三文件 `{}` / `()` / `[]` 计数成对；Core 冻结；未执行 git；脚本仅写 `out\`；行为与加解密语义不变。
+
+### 4.30 CI round33 单测失败修复记录：CJK 二元组跨空格误拼
+- **来源**：round33 测试全跑（94 执行 / 15 失败 / 0 崩溃）；音源A 分区 1 例：`SourcesAIndexTests.testSearchIntersection`（`SourcesAIndexTests.swift:67`），`XCTAssertEqual` 失败：`[]` != `["t1"]`。
+- **判定**：**源码分词逻辑 bug**，非测试期望错。测试语义「标题晴天 ∩ 艺人周杰伦 命中 t1」符合 AND 交集设计；上游桌面端为 external/Node 源，仓库内无对应索引分词器可对照，按本分区既有索引口径复核。
+- **根因**：旧 `tokenize` 先把 CJK 单字收集进 `tokens`（已剔除空白），再在整段 token 序列上按相邻位置拼二元组；空格两侧的字被错误配对——查询「晴天 周杰伦」会生成跨空格 bigram「天周」。该 token 不在任何文档的倒排表中，AND 交集遇到空命中即整体返回 `[]`，于是 t1 被误排除。
+- **修复**：改为维护连续 CJK 片段 `cjkRun`：遇到空白 / 标点 / 拉丁字符即收尾片段，二元组只在同一片段内拼接；拉丁词仍走 `latinRun`，单字与原有 bigram 口径不变。索引侧与查询侧共用同一 `tokenize`，分词口径一致。
+- **同类核对**：全分区仅 `LocalIndexStore` 存在分词器；`QQPtlLoginSession` 的 `unicodeScalars` 循环作用于 qrsig / pSkey 字节，与分词无关。既有 4 个索引单测（拉丁词 / CJK 单字+二元组 / 标点切分 / 交集）逐条推演通过：`晴天 周杰伦` 不再生成「天周」，交集命中 `[t1]`；`周杰伦` 命中 t1/t2；缺词返回空。
+- **未改项**：未改测试期望、未造假数据；搜索 AND 语义、倒排表结构、加解密逻辑不变。
+- **自查**：`LocalIndexStore.swift` `{}` / `()` / `[]` 计数成对；Core 冻结；未执行 git；脚本仅写 `out\`。
+
 ## 5. 已知限制（待真机验证）
 
 1. **未编译验证**：Windows 无 Xcode/Swift 工具链，代码未经编译器与静态检查；括号/花括号/方括号已配平自查（见提交脚本结果），类型/API 签名需在首次构建时核对。

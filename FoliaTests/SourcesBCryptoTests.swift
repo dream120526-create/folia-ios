@@ -7,7 +7,7 @@ final class SourcesBCryptoTests: XCTestCase {
     // MARK: 网易云
 
     func testNeteaseMD5Vectors() {
-        XCTAssertEqual(NeteaseCrypto.md5Hex(""), "d41d8cd98f00b204e9800998ecf8427")
+        XCTAssertEqual(NeteaseCrypto.md5Hex(""), "d41d8cd98f00b204e9800998ecf8427e")
         XCTAssertEqual(NeteaseCrypto.md5Hex("test"), "098f6bcd4621d373cade4e832627b4f6")
     }
 

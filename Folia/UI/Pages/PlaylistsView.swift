@@ -21,13 +21,21 @@ final class PlaylistsModel: ObservableObject {
         defer { isLoading = false }
 
         var list: [PlaylistSummary] = []
+        var anyError: Error?
         for source in library.enabledSources {
-            if let playlists = try? await source.userPlaylists() {
+            do {
+                let playlists = try await source.userPlaylists()
                 list.append(contentsOf: playlists)
+            } catch {
+                anyError = error
             }
         }
         var seen = Set<String>()
         playlists = list.filter { seen.insert($0.uid).inserted }
+
+        if playlists.isEmpty, let err = anyError {
+            errorMessage = HomeViewModel.message(for: err)
+        }
     }
 }
 
@@ -44,6 +52,10 @@ public struct PlaylistsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if model.isLoading && model.playlists.isEmpty {
                     StateView(.loading).frame(maxHeight: 240)
+                } else if let error = model.errorMessage, model.playlists.isEmpty {
+                    StateView(.error(message: error, retryTitle: FoliaStrings.retry) {
+                        Task { await model.load() }
+                    })
                 } else if model.playlists.isEmpty {
                     StateView(.empty(title: FoliaStrings.playlists,
                                      subtitle: FoliaStrings.exploreEmpty,

@@ -78,6 +78,43 @@ public final class PlaybackBridge: ObservableObject {
         set { playback?.preferredQuality = newValue }
     }
 
+    // MARK: 歌曲过渡（automix / crossfade）透传
+
+    private var automix: PlaybackAutomixProviding? { playback as? PlaybackAutomixProviding }
+
+    public var transitionEnabled: Bool {
+        get { automix?.transitionEnabled ?? false }
+        set { automix?.transitionEnabled = newValue }
+    }
+
+    public var transitionMode: TransitionMode {
+        get { automix?.transitionMode ?? .crossfade }
+        set { automix?.transitionMode = newValue }
+    }
+
+    public var transitionDuration: Double {
+        get { automix?.transitionDuration ?? 0 }
+        set { automix?.transitionDuration = newValue }
+    }
+
+    public var transitionState: AutomixState { automix?.transitionState ?? .inactive }
+
+    /// 设置页入口摘要：未启用 / 自动过渡（使用中·已退回淡化）/ 交叉渐入渐出 · Xs。
+    public var transitionSummary: String {
+        guard transitionEnabled else { return FoliaStrings.transitionStatusOff }
+        switch transitionMode {
+        case .automix:
+            switch transitionState {
+            case .active: return FoliaStrings.transitionStatusActive
+            case .fallback: return FoliaStrings.transitionStatusFallback
+            case .inactive: return FoliaStrings.transitionModeAutomix
+            }
+        case .crossfade:
+            return String(format: "%@ · %.1fs",
+                          FoliaStrings.transitionModeCrossfade, transitionDuration)
+        }
+    }
+
     // MARK: 播放动作
 
     public func play(songs: [Song], startAt index: Int = 0) {

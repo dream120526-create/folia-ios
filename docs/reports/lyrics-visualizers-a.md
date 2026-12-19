@@ -287,6 +287,9 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 - **RTL 内嵌双向重排**：整行首强方向判定与 classic 反向词序已移植；RTL 行内嵌拉丁串 / 数字的完整 bidi 重排、镜像标点未做。
 - **跨源评分未覆盖部分**：歌手别名表（`matchAliases.ts`）、标题括号译名别名、版本标记括号区分（`isSameTitleVersion`）未接入；候选侧不回传专辑 / 时长时，对应维度按上游“未知”路径打分。
 - **模组样式**：`mod:<modId>:<styleId>` 非本三动画范围，本期未覆盖。
+- **fume 相机未移植分支（详见 §8.8 B1–B6）**：概览机位、retarget 桥接飞行状态机与二次贝塞尔航路、逐字进度焦点点（含跨行混合）、背景视差层、逐字形 reveal 计数；iOS 相机保留弹簧物理与固定参数，桥接按直飞简化。本机无编译器，未半实现状态机，留待 macOS CI 后按上游基准补齐。
+- **classic/cadenza 未移植分支（详见 §8.8 B7–B15）**：classic 超区 fit 收缩、CJK 语义排版单元、容器 perspective、本地化空态文案；cadenza active 主角 1.3 倍率与主动脉冲、逐词 localFloat 漂移、逐字形 glow 拆分、音频能量耦合、focusY 基准。均为对照上游 Visualizer.tsx / VisualizerCadenza.tsx 确认的缩减，未改动既有动效参数。
+- **渲染质量覆盖 `render`（归属全局管线/Stage）**：上游三套 tuning 经 `normalizeLyricRenderOverride` 携带 `{scale, antialias}` 覆盖（`utils/lyricRenderQuality.ts`），由全局渲染挡位叠合后驱动画布像素比；iOS Core/Stage 尚未实现全局渲染挡位与覆盖读取（仅 Mods schema 提及），本分区三套 Tuning 不携带该字段，不在本分区修复范围。
 
 ---
 
@@ -459,3 +462,43 @@ fume 相机追踪为弹簧积分：位置 `catchUp = 1 − exp(−dt·11.2)`、�
 
 - 未触碰 `Folia/Core/`、Stage、Sources、UI、Theme、Mods、Playback、Diorama、Partita；未执行 git；临时脚本仅落 `out\`。
 - 本机 Windows 无 Swift 工具链，以上为静态核对；测试 target 能否编译通过、断言是否通过，最终以 CI / macOS `xcodebuild` 与 `xcodebuild test` 为准。
+
+### 8.8 C 空壳 / 占位审计（歌词 + 视觉 A：Fume / Classic / Cadenza / Shared）
+
+> 范围：`Folia/Lyrics/`、`Folia/Visualizers/{Fume,Classic,Cadenza,Shared}/`。排查占位渲染、TODO、被简化动效（红线：动效 100% 复刻禁简化）、假数据、吞错、半成品、只存不读；对照上游 `F:\Agent_Work\Code\folia-major-upstream`（v0.8.4）核实。只修确证问题，不做推测重构、不加假数据、不动既有动效参数；修不了的备案。Core 冻结；禁 git；脚本只写 `out\`。
+
+**A. 本分区自有代码排查结论：0 桩、0 假数据、0 静默吞错**
+
+- `TODO / FIXME / 占位 / 未实现 / 待补 / 简化` 注释在 Lyrics 与四套 Visualizers 源码内 0 命中；`return .empty / return [] / return nil / return false` 均为 guard 空输入、空文本或格式不匹配的合法分支，非空壳渲染。
+- 空函数体仅 `Shared/RenderHost.swift:68` 的 `open func draw(input:dt:)` 基类钩子（子类覆写）；各 `init() {}` 为纯数据 / 视图占位，非半成品。
+- `try?` 集中在正则构造、目录与文件读写；网络与解析 `catch` 全部经 `FoliaLog.info` 记录（`LyricService.swift:82/102/108`），无静默吞错。
+- Tuning 字段消费核对：classic 五个开关 / 数值、cadenza 四个数值全部被对应 renderer 读取；fume 的 `hidePrintSymbols / disableGeometricBackground / backgroundObjectOpacity` 面板可写、Tuning 持久化，但当前渲染管线无消费方（背景归属 Stage，见 §7.1 #9；上游打印印章 / 背景对象层未移植）。
+- 观察项（非渲染桩，未删）：`LyricService.currentSongUID` 私有字段两处写入、分区内从未读取；属跟踪 / 身份字段，留作 reload-guard 候选，不影响渲染。
+
+**B. 对照上游确认的未移植 / 缩减分支（备案，附上游位置）**
+
+> 以下逐项与上游源码行号核对；本机无 Swift 编译器，未半实现相机状态机、未改既有动效参数。分类：`已接受替代`＝前轮已在 §7.1 记录的技术选型替代；`未移植待复核`＝iOS 端确证缺少上游分支，需 macOS CI 后按上游基准补齐。
+
+| # | 分区 | 上游位置 | 上游行为 | iOS 现状 | 分类 |
+| --- | --- | --- | --- | --- | --- |
+| B1 | fume | `fumeCamera.ts:263-306 resolveArticleOverviewCamera`；`fumeCameraStep.ts:104/111-131 shouldShowOverview / overviewRetarget` | 概览机位按块边界 + padding 求 fit 缩放；概览到达时刻由 `lastRenderableLine.startTime + max(renderEnd-start,0)*0.5` 推；机位非空且时间到达即切入概览 | 无概览机位状态；初始硬编码版面中心、scale 1.18（`FumeCamera.swift:52-58`） | 未移植待复核 |
+| B2 | fume | `fumeCameraStep.ts:157-188` retarget 建立；`235-272` bridge 判定（direct/none/overview）；`280-327` 二次贝塞尔 loft 航路 + bridgeCatchUp；`151-180` retarget 时长 | 新目标建 retarget 状态（sourceLineIndex/startedAt/duration/from 点/fromScale/bridgeMode/waypoint）；远距离触发 `resolveOverviewFlightBridge` 二次贝塞尔航路；direct/none 模式 easeInOutCubic 混合；retargetBoost 动态抬升弹簧强度与速度钳 | 注释自述「桥接飞行按直飞简化」；无 retarget / 航路 / retargetBoost 动态弹簧；固定 spring 208/24、scale 54/13.5、速度钳 ±1320/±1.6（`FumeCamera.swift:95-113`） | 未移植待复核 |
+| B3 | fume | `fumeCamera.ts:17-45 resolveSteppedBlockFocusPoint`；`47-120 resolveSmoothBlockFocusPoint`（含跨行 0.7 窗口 easeInOutCubic 混合） | 按已打印字形进度在渲染行内定位焦点（stepped 整数偏移 / smooth 分数偏移 + 字形 advance）；跨行前后 0.7 窗口内与相邻行焦点混合 | 仅取首渲染行 left 作入场偏置（`entryFocusPoint`），逐字轨迹焦点与跨行混合未移植 | 未移植待复核 |
+| B4 | fume | `fumeCameraStep.ts:377-413 resolveFumeBackgroundView`（X 视差 0.9 / Y 0.74、下移 0.22 视口高、缩 0.94） | 背景层尾随相机视差、下移、缩放衰减 | iOS 无 fume 专属背景视差层；几何背景由 Stage 共享管线承担（§7.1 #9） | 已接受替代（Stage 归属） |
+| B5 | fume | `fumeReveal.ts resolvePrintedGraphemeCount / resolvePrintedGraphemeProgress` | 逐字形打印计数 / 进度驱动焦点与发光 | iOS fume 状态为行级（`FumeRenderer.status`），未做逐字形 reveal 计数 | 未移植待复核 |
+| B6 | fume | `fume/tuning.ts:67/82 normalizeLyricRenderOverride` | 样式 tuning 携带 `{scale, antialias}` 覆盖，随全局挡位叠合 | 三套 Tuning 不携带 `render` 字段；归属全局渲染管线 / Stage（见 §7.2 末条） | 归属 Stage/Core |
+| B7 | classic | `classic/Visualizer.tsx:137-144 useOverlapFit` | 超区后整行按实测内容收缩到 fit（overlapFit 系数） | iOS 无 fit 收缩，仅 avoidOverlap 行间距 / 伸出量撑开（`ClassicRenderer.swift:127-170`） | 未移植待复核 |
+| B8 | classic | `classic/Visualizer.tsx:132-133 buildPostLyricLayoutUnits / buildDisplayWordsFromLayoutUnits` | CJK 语义排版单元切分后再排词 | iOS 直接用 `LyricLine.words`；语义分词在 `LyricSegmentation` 承担（NLTokenizer → CFStringTokenizer → 纯 CJK 逐字兜底） | 已接受替代（分词承担） |
+| B9 | classic | `classic/Visualizer.tsx:171-175` 容器 perspective | chaotic 500 + seed%500，其余 1000 | iOS 未应用透视变换（自绘 CGContext 2D 管线） | 未移植待复核 |
+| B10 | classic | `classic/Visualizer.tsx:407-421` 空态文案 | 本地化 `t('ui.waitingForMusic')`，字号 clamp(1.5rem, 3.5vw, 2.25rem) | iOS 画静态 `♪`、24pt（`ClassicRenderer.swift:309-321`） | 未移植待复核（文案 / 字号对齐） |
+| B11 | cadenza | `VisualizerCadenza.tsx:329-331` 主动脉冲；`341` active 缩放 | pulse = 1 + sin(time·10 + word.startTime·5)·0.04·motionAmount；active = placement.scale·1.3·pulse（非 instant） | iOS active 仅 `placement.scale`（`CadenzaRenderer.swift:140`），1.3 倍率与主动脉冲未移植 | 未移植待复核 |
+| B12 | cadenza | `VisualizerCadenza.tsx:352-353` 逐词 localFloat | localFloatX/Y = sin/cos(time·1.2/1.5 + idx·0.6/0.4)·motionEnergy·4/2.5 | iOS 无本地浮动，仅 passed 漂移（`CadenzaRenderer.swift:148-149`） | 未移植待复核 |
+| B13 | cadenza | `VisualizerCadenza.tsx:428/456-474` shouldSplitGlow + `getClassicCharGlow` | 非 CJK 多字形词按字形拆分发光（逐字形 keyframed glow） | iOS 整词发光（`CadenzaRenderer.swift:170-175`，整词 glowIntensity） | 未移植待复核 |
+| B14 | cadenza | `VisualizerCadenza.tsx:295-297` 音频能量耦合；`352-353` | energy = audioPower/255；motionEnergy = energy·motionAmount；verticalLift = sin(time·2.3)·(3 + motionEnergy·8) | iOS motionAmount 常量，未接 audioPower，无 energy 驱动浮动 / 抬升 | 未移植待复核 |
+| B15 | cadenza | `VisualizerCadenza.tsx:298` focusY 基准 | focusY = height·0.42 + verticalLift | iOS 行内垂直居中（cursor flow，`CadenzaRenderer.swift:108-111`） | 未移植待复核 |
+
+**C. 本轮修复数与边界**
+
+- 本轮源码 / 测试改动：**0**（静态核对，无编译器；B 表未移植分支按备案处理，未半实现状态机、未改既有动效参数与常量）。
+- 未触碰 `Folia/Core/`、Stage、Sources、UI、Theme、Mods、Playback、Diorama、Partita；未执行 git；临时脚本仅落 `out\`。
+- 本机 Windows 无 Swift 工具链，以上为静态核对；B 表各项能否按上游基准补齐、补齐后视觉是否对齐，最终以 macOS `xcodebuild` 编译与 `xcodebuild test` + 真机 profiling 为准。

@@ -44,12 +44,19 @@ final class LibraryViewModel: ObservableObject {
         artists = Self.uniqueArtists(local)
 
         var list: [PlaylistSummary] = []
+        var anyError: Error?
         for source in library.enabledSources {
-            if let playlists = try? await source.userPlaylists() {
+            do {
+                let playlists = try await source.userPlaylists()
                 list.append(contentsOf: playlists)
+            } catch {
+                anyError = error
             }
         }
         playlists = list
+        if playlists.isEmpty, let err = anyError {
+            errorMessage = HomeViewModel.message(for: err)
+        }
     }
 
     func importFiles(urls: [URL]) async {
@@ -179,7 +186,11 @@ public struct LibraryView: View {
 
     private var playlistsContent: some View {
         Group {
-            if viewModel.playlists.isEmpty {
+            if let error = viewModel.errorMessage, viewModel.playlists.isEmpty {
+                StateView(.error(message: error, retryTitle: FoliaStrings.retry) {
+                    Task { await viewModel.load() }
+                })
+            } else if viewModel.playlists.isEmpty {
                 StateView(.empty(title: FoliaStrings.playlists, subtitle: FoliaStrings.exploreEmpty,
                                  systemImage: "music.note.list"))
             } else {

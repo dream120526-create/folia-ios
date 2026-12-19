@@ -473,3 +473,58 @@
 - **括号配平**：`out/balance.py` 复查四个文件 paren/brace/bracket 差值全为 0。
 
 **本轮修复数：0（零新增确认错误）**；round27 已修项保持不动。未改 `Folia/Core/`；未执行 git；临时脚本仅写 `out/`；本机无 Swift 工具链，结论待下次 CI macOS runner 编译复核。
+
+### 6.13 P0 功能 A：登录流端到端重做（WebView 登录 + 扫码修复）
+
+> 背景：真机反馈 AM/Spotify/YTM 登录只弹灰色 TextEditor 空框，二维码显示不全。根因：`SourceLoginSheet` 对 `.webCookie` 只画 cookieForm，且只取 `authMethods.first`；后端会话早已写好但 UI 从未调用。本轮打通 UI sheet → 会话 → Keychain 全链路；行为口径不变，Core 冻结。
+
+#### 逐文件改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `Folia/UI/Settings/SourceLoginSheet.swift` | 整表重写：①多方式 `Picker`（`authMethods` >1 时分段切换，切换取消旧会话）；②扫码态：`data:image/` 直接解 base64 显示 UIImage，其余 https 走 `QRCodeView`；轮询每轮 `Task.sleep(2s)`；`.expired` 显示「刷新二维码」按钮重启 `startQR`（先 `cancel()` 旧会话）；`.confirmed` dismiss；③网页态：内嵌 `LoginWebView`（`UIViewRepresentable` + `WKNavigationDelegate`，`.default()` 持久化 data store，加载进度 `estimatedProgress` 观察 + 错误文案）；取消/完成按钮；Cookie 粘贴折叠兜底入口。 |
+| `Folia/UI/Settings/QRCodeView.swift` | 二维码生成修复：module=12 整数倍缩放；四周 4 模块 quiet zone 白边；`CIContext().createCGImage` 出 CGImage 再包 `UIImage`（弃用 `UIImage(ciImage:)` 防糊/裁切）；新增静态 `image(fromDataURL:)` 解码 `data:image/...;base64,...`。 |
+| `Folia/UI/Settings/SettingsView.swift` | 仅 `SourceRow` 一处：sheet 加 `onDismiss` 回调，dismiss 后重读 `source.currentAccount`（账号/状态随登录刷新）；其余设置分区未动。 |
+| `Folia/UI/Models/Localization.swift` | 新增 `loginMethod`/`pasteCookie`/`refreshQR` 三个文案键。 |
+| `Folia/Sources/Spotify/SpotifySource.swift` | `SpotifyOAuthSession` 新增暴露 `let state: String`；`complete(code:)` 改为 `complete(code:state:)`，state 不一致抛 `.authRequired`；一致后换票并读账号/套餐。 |
+| `Folia/Sources/YTM/YTMSource.swift` | `import WebKit`；新增 `startQRLogin()` 覆盖，返回 `YTMWebLoginSession`；新增 `YTMWebLoginSession`（`qrPayload`=Google 登录 URL；`poll()` 挂起等待；`complete()` 从 `.default()` cookie store 过滤 `youtube.com` 域 Cookie，以 `SAPISID` 非空为登录判定，拼 Cookie 头交 `login(cookie:)`；`cancel()` 置过期）。 |
+| `Folia/Sources/YTM/YTMClient.swift` | 新增静态常量 `desktopChromeUserAgent`（桌面 Chrome UA，对齐上游 `webSignIn.desktopChromeName`；WebView 与请求同口径）。 |
+
+#### 新增/变更 API 契约
+
+- `SpotifyOAuthSession.state: String`（新增）；`func complete(code: String, state: String) async throws`（替换原 `complete(code:)`）。
+- `final class YTMWebLoginSession: QRLoginSession`：`let qrPayload: String`、`func poll() async throws -> QRLoginState`、`func complete() async throws`、`func cancel()`。
+- `YTMSource.startQRLogin() async throws -> QRLoginSession`（协议默认实现为抛 `.notAvailable`，此处覆盖）。
+- `YTMClient.desktopChromeUserAgent: String`。
+- `QRCodeView.image(fromDataURL dataURL: String) -> UIImage?`。
+
+#### 分音源接线
+
+- **Apple Music**：WebView 加载 `webLoginURL`；离开 `/login` 路径（或点完成）→ `AppleMusicCompanionLoginSession.complete()` 读 storefront/账号并落 Keychain；Cookie/令牌粘贴兜底保留。
+- **Spotify**：WebView 加载 `SpotifyOAuthSession.qrPayload`；`decidePolicyFor` 拦截 `127.0.0.1:5588/login`（`.cancel` 不真加载）；解析 `code`/`state`，`error=access_denied` 明确提示；state 校验通过后 `complete(code:state:)`。
+- **YTM**：WebView 加载 `accounts.google.com/ServiceLogin?service=youtube&continue=music.youtube.com/`，UA 用桌面 Chrome；落到 `*.youtube.com` 后读持久化 cookie store；`SAPISID` 缺失给清晰错误文案，粘贴 Cookie 备用入口保留。
+- **扫码音源**：Netease `[.credentials,.qrCode]`、Kugou/QQ `[.qrCode,.webCookie]`、Bodian `[.qrCode]`；QQ 二维码本身为 `data:image/png;base64` 直接解码；其余 https 链接走 `QRCodeView`。
+
+#### 安全与约束
+
+- 日志/错误文案不打 cookie/token 值；凭据只进 Keychain。
+- 未改 `Folia/Core/`（`AudioSource` 协议/`Settings.swift` 未动）；未碰 `Folia/Playback/`；未执行 git；临时脚本仅写 `out/`。
+- `out/balance.py` 复查全部改动文件 paren/brace/bracket 差值为 0。
+- 遗留（非本轮阻断）：AM companion 会话提取 `Music-User-Token` 途径未在上游核实；Google 2FA/受限账号在 WebView 内流程依赖官方页面；本机无 Xcode/Swift 工具链，改动待下次 CI macOS runner 编译复核。
+
+### 6.14 round33 单测断言失败修复（分区 3 例）
+
+> 背景：测试全跑 94 执行/15 失败；本分区分到 3 例。逐例对照源码与上游 normalize 判定测试 vs 源码，禁假数据。
+
+| # | 测试位置 | 现象 | 根因判定 | 修复 |
+| --- | --- | --- | --- | --- |
+| 1 | `SourcesBCryptoTests.testNeteaseMD5Vectors`（:10） | MD5("") 实测 32 位标准向量 `d41d8cd98f00b204e9800998ecf8427e`，期望只写了 31 位（少尾字符 `e`） | **测试向量写错**：`NeteaseCrypto.md5Hex` 经 `CC_MD5` 出 16 字节 → 32 位小写十六进制，实现正确；标准 MD5 空串向量为 32 位 | 测试期望补全为 32 位 `d41d8cd98f00b204e9800998ecf8427e`；`md5Hex("test")` 向量 `098f6bcd4621d373cade4e832627b4f6` 已正确，未动 |
+| 2 | `SourcesBRequestTests.testSpotifySongNormalize`（:80-86） | `SpotifyNormalize.songOf` 返回 nil | **测试 fixture 错**：track uri id `7yG3kD9vQ8mP2nL5rW4tA` 实测 21 位，而上游/源码 `spotifyId` 正则为 `^spotify:(?:user:[^:]+:)?track:([0-9A-Za-z]{22})$`（22 位 base62，对齐 upstream `spotifyNormalize.ts` / `TRACK_ID`）；id 解析失败 → `guard` 返回 nil。normalize 实现与上游一致，无解析 bug | fixture uri 与两处断言 id/`spotifyId` 改为 22 位 base62 `7yG3kD9vQ8mP2nL5rW4tAb`（正则校验通过）；album/artist uri 非断言字段，未改 |
+| 3 | `SourcesBSessionTests.testSpotifySessionExpiry`（:83） | fresh 会话（`expiresAt +3600`）`XCTAssertFalse(isExpiring)` 却为 true | **源码单位混用**：`SpotifySession.isExpiring` 用 `expiresAt.timeIntervalSinceNow`（秒）与 `Double(renewAheadMs)`（毫秒，60_000）直接比较；阈值被放大 1000 倍 → 1 小时内的会话都被判临期。上游 `RENEW_AHEAD_MS = 60*1000` 为毫秒口径，`expires_at - now()` 同为毫秒 | `isExpiring` 阈值改为 `Double(SpotifyConstants.renewAheadMs) / 1000`（秒）；过期会话 -10s 仍 `true`，fresh +3600s `false`，与测试断言一致 |
+
+**同类清扫**
+
+- 全分区 grep `isExpiring`/`renewAhead`/`timeIntervalSinceNow`：仅 Spotify 有临期判定，无第二处 ms/秒混用；Netease/Bodian/QQ/Kugou/YTM/AM 无同类逻辑。
+- 同文件其余 Spotify fixture：playlist id `pl12345678901234567890` 实测 22 位 base62，符合正则；Bodian/网易/AM 向量未受影响。
+- `out/balance.py` 复查三个改动文件 paren/brace/bracket 差值为 0。
+- 未改 `Folia/Core/`；未触碰登录会话 `SpotifyOAuthSession`；未执行 git；脚本仅写 `out/`；本机无 Swift 工具链，改动待下次 CI macOS runner 编译复核。

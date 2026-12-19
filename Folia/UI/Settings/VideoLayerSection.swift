@@ -5,6 +5,7 @@ import SwiftUI
 public struct VideoLayerSection: View {
     @State private var showPicker = false
     @State private var showFrameEditor = false
+    @State private var errorMessage: String?
 
     public init() {}
 
@@ -49,6 +50,12 @@ public struct VideoLayerSection: View {
                 .buttonStyle(.bordered)
             }
 
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
             HStack {
                 Text("不静音")
                 Spacer()
@@ -80,9 +87,14 @@ public struct VideoLayerSection: View {
 
     private func importVideo(url: URL) {
         let destination = AppPaths.videoLayers.appendingPathComponent(url.lastPathComponent)
-        try? FileManager.default.removeItem(at: destination)
-        try? FileManager.default.copyItem(at: url, to: destination)
-        update { $0.videoPath = destination.lastPathComponent }
+        do {
+            try FileManager.default.removeItem(at: destination)
+            try FileManager.default.copyItem(at: url, to: destination)
+            errorMessage = nil
+            update { $0.videoPath = destination.lastPathComponent }
+        } catch {
+            errorMessage = FoliaStrings.videoLayerImportFailed
+        }
     }
 }
 

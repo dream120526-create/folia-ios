@@ -61,10 +61,15 @@ final class CommandPaletteModel: ObservableObject {
             })
         }
 
-        // 模组注册命令（执行入口由模组运行时提供；面板先列出可调用项）
+        // 模组注册命令：向下转型到 ModRuntime 调 executeCommand；未注册/未激活由运行时静默忽略。
         for command in self.env.modRuntime?.modCommands() ?? [] {
-            list.append(PaletteCommand(id: command.id, title: command.title,
-                                       keywords: command.keywords) { })
+            let commandID = command.id
+            list.append(PaletteCommand(id: commandID, title: command.title,
+                                       keywords: command.keywords) {
+                if let executor = self.env.modRuntime as? ModRuntime {
+                    executor.executeCommand(commandID: commandID)
+                }
+            })
         }
 
         commands = list

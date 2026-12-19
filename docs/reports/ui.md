@@ -354,3 +354,64 @@ round32（run 50418117989）出包解包硬验收（sha256 `ded718cb009bc7a58def
 | 三张 PNG 尺寸 | 均 1024×1024（System.Drawing 实测）✅ |
 
 注入机制：project.yml `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon`，actool 编译资产目录时自动向二进制 Info.plist 注入 CFBundleIcons（源 Info.plist 无需手写）。ci-latest Release 已覆盖为该包。结论：图标资源与声明齐备，真机安装后图标应正常显示。
+
+## 15. C 空壳 / 占位 UI 审计（2026-12-19）
+
+范围：`Folia/UI/`、`Folia/App/`（登录流代理独占的 `SourceLoginSheet.swift` / `QRCodeView.swift` / `SourceRow` 所在文件、`SettingsView.swift` / `TransitionSettingsView.swift` 未触碰）。审计维度：未接线会话、占位 TextEditor、空按钮回调、TODO、只存不读设置、按钮无动作、半成品入口、错误被吞、夸大能力声明。
+
+### 15.1 已修复（确证问题，行为零改动）
+
+| # | 文件 | 问题 | 处置 |
+| --- | --- | --- | --- |
+| 1 | `Pages/PlaylistsView.swift` | 各音源 `userPlaylists()` 用 `try?` 吞错；全部失败时只显示「探索为空」空态，误导为无歌单。 | 模型改 `do/catch` 聚合 `anyError`；歌单为空且出错时切错误态（`HomeViewModel.message(for:)` 文案 + 重试按钮），与收藏页口径一致。 |
+| 2 | `Pages/LibraryView.swift` | 歌单分段同样 `try?` 吞错；`errorMessage` 状态已声明但从不赋值。 | 模型聚合 `anyError` 并赋值 `errorMessage`；歌单空态前插错误态分支（重试 `load()`）。本地歌曲 / 专辑 / 歌手分段为本地数据，无远程错误。 |
+| 3 | `Settings/VideoLayerSection.swift` | 视频 `copyItem` 失败被 `try?` 吞掉，仍把目标路径写进 `videoPath`（坏路径）。 | 改 `do/catch`：复制成功才写路径；失败置本地化错误提示（新增 `videoLayerImportFailed`），在按钮行下方橙色 caption 展示。 |
+| 4 | `Settings/SyncSection.swift` | `SyncStatus.message` 已由同步服务下发，但 UI 只看 `connected/lastSyncAt`，错误消息被吞。 | 状态行下方补 `status.message` 展示（橙色 caption），非空才显示。 |
+
+### 15.2 备案缺口（需他分区 / 后端补契约，UI 未越界改）
+
+| # | 缺口 | 现状 | 归属 |
+| --- | --- | --- | --- |
+| A | ~~命令面板模组命令无执行入口~~ **已接线（2026-12-19）** | 原 `run` 闭包为空；Mods 代理补 `ModRuntime.executeCommand(commandID:)` 后，`CommandPaletteView` 闭包内将 `env.modRuntime` 向下转型为 `ModRuntime` 并按 `command.id`（`modId:localId`）执行；未注册/未激活由运行时静默忽略，参数表单暂未接线（空参执行）。 | 已归属 UI；后续命令参数表单待补。 |
+| B | 搜索结果未上屏歌手 | `SearchPage.artists` 有数据，搜索 `Kind` 仅 song/album/playlist，无歌手结果分段。 | UI 半成品入口；待需求确认后补分段（未推测新增）。 |
+| C | `LibraryBridge` 三个薄包装未被调用 | `userPlaylists(for:)` / `favoriteSongs(for:)` / `dailyRecommendations(for:)` 页面直连 `source`，包装方法死代码。 | UI 死代码，后续可清理，非用户面问题。 |
+| D | 无 Core 契约的能力项未接入 | 扫码上报、转码兜底、播放失败自动跳过、轮洗随机、媒体缓存明细、输出设备手动切换、音源 clearData 等：UI 无对应入口，亦无后端契约。 | 维持现状，评估补或备案。 |
+
+### 15.3 核查通过项（零命中）
+
+- 空按钮回调：除 15.2-A 模组命令外，全分区无空 `{ }` 动作闭包（其余空闭包均为 `init` / `UIViewRepresentable.update`）。
+- TODO / FIXME / 占位 TextEditor：零命中。
+- 只存不读设置：`visualizerMode/audioQuality/crossfadeSec/videoLayerGlobal/syncServerURL/syncToken/activeSourceId/sleepTimerMinutes` 等均在对应页面有读取绑定；`modsEnabled/communityModsEnabled` 由模组运行时消费（后端）。
+- 夸大 🔶 标注：对照 `docs/requirements-mapping.md`，UI 侧 G2 设置项对齐、B11 EQ、B12 缓存、B14 输出设备描述与实现一致，无 UI 夸大声明；模块级 🔶 待真机验证。
+- 配平复核：UI 38 + App 1 + 测试 3，bad=0（脚本 `out/check-balance.ps1`、`out/check-balance-app-tests.ps1`）；文案键 missing=0（`out/check-localization.ps1`）。
+
+**遗留**：本机 Windows 无 Xcode，类型检查 / 链接待统一编译环境；15.2 缺口 B/C/D 仍需对应分区补契约。
+
+### 15.4 后续接线记录（缺口 A）
+
+- **改动文件**：`Folia/UI/Command/CommandPaletteView.swift`（唯一）。
+- **改动**：模组命令 `run` 空闭包 → `if let executor = self.env.modRuntime as? ModRuntime { executor.executeCommand(commandID: commandID) }`；`commandID` 取 `command.id`（`modId:localId`），循环内显式局部常量避免闭包捕获问题。
+- **后端契约核对**：`ModRuntime`（`@MainActor final class ModRuntime: ModRuntimeProviding`）实现 `executeCommand(commandID: String)`：解析 `modId:localId`、定位已激活上下文、模组串行队列内调命令 run；未注册/未激活静默忽略。命令参数表单未接线，先空参执行。
+- 配平复核 bad=0；未碰登录流 / `SettingsView` / 过渡代理独占文件，未改 Core，未执行 git。
+
+## 16. round33 单测断言失败修复（2026-12-19）
+
+### 16.1 失败用例
+
+- `UIFormattersTests.testRateLabel`（`FoliaTests/UIFormattersTests.swift:27-32`）：源码 `rateLabel` 实际输出 `"1x"` / `"0.5x"` / `"2x"`，测试期望 `"1.00x"` / `"0.50x"` / `"2.00x"`（固定两位小数），另含 `rateLabel(99)` clamp 到 2.0 → `"2.00x"`。
+
+### 16.2 根因判定（对照上游与需求文档核实，非推测）
+
+- 源码 `Folia/UI/Models/Formatters.swift:40` 用 `String(format: "%.2gx", ...)`：`g` 为**有效数字**格式，尾随零被省略（1.0→"1"、0.5→"0.5"、2.0→"2"）；而同函数注释写明「保留两位小数」，格式符与注释自相矛盾。
+- 测试期望为固定两位小数（含 clamp 用例），与源码注释口径一致；全分区仅 `ControlBar` 速率菜单与该测试调用 `rateLabel`，无其它口径冲突。
+- 上游 `folia-major-upstream/src/` 检索（stores/components/player 相关目录）：无播放倍速/速率菜单与标签格式化实现，`"speed": "{{times}} 倍速"` 为 perfCheck 分析实时倍数文案，非播放速率 UI；`requirements-mapping.md` B5 仅列倍速能力项，未规定小数位。
+- **结论**：错误一方是源码格式符（`%.2g` 误用），测试期望保持不变；修源码，不调整测试、不加假数据。
+
+### 16.3 处置
+
+- **改动文件**：`Folia/UI/Models/Formatters.swift`（唯一）。
+- **改动**：`"%.2gx"` → `"%.2fx"`（固定两位小数，尾随零不省略）；注释补「固定两位，尾随零不省略」。
+- **结果值核对**：`1→"1.00x"`、`0.5→"0.50x"`、`2→"2.00x"`、`99`（clamp 2.0）→`"2.00x"`；菜单预设 `0.5/0.75/1.0/1.25/1.5/2.0` 标签为 `0.50x/0.75x/1.00x/1.25x/1.50x/2.00x`，口径一致。
+- 配平复核：UI 39 + App 1 + 测试 3，bad=0（`out/check-balance.ps1`、`out/check-balance-app-tests.ps1`）；无新增文案键（`out/check-localization.ps1`）。
+- 约束遵守：未碰登录流 / `SettingsView` / `TransitionSettingsView` 等独占文件；Core 冻结未改；未执行 git；临时脚本仅落 `out\`。
+- **遗留**：本机 Windows 无 Xcode，断言执行以 CI 为准；本轮未发现其它本分区失败用例。

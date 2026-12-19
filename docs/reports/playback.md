@@ -22,6 +22,8 @@
 | `Folia/Playback/PlaybackActivityManager.swift` | Live Activity 生命周期：request / update / end，切歌重建 |
 | `Folia/Playback/PlaybackBootstrap.swift` | `PlaybackBootstrap.bootstrap()`：预热最近播放历史与输出路由，装配 `AppEnvironment.playback` 与 `.analysis` |
 | `Folia/Playback/PlaybackSettings.swift` | 模块私有设置键：完整 EQ/效果模型（键 `audio.equalizer`）、缓存上限 MB、自动跳过 |
+| `Folia/Playback/TransitionSettings.swift` | 歌曲过渡模型：`TransitionMode`（automix/crossfade）、`TransitionPreference`；过渡开关/样式模块私有键，时长复用 `playback.crossfadeSec` |
+| `Folia/Playback/AutomixAnalyzer.swift` | automix 分析与规划：onset/BPM/拍点相位/12 阶 chroma/首尾能量；`AutomixPlanner` 拍点对齐重叠、速率匹配限幅、退回条件 |
 | `Folia/Playback/AudioEqualizer.swift` | 完整 EQ/效果链装配：十段 `AVAudioUnitEQ` + 引用效果链与样本级 DSP；按 Core `AudioEqualizerSettings` 即时重配 |
 | `Folia/Playback/AudioEffectChain.swift` | 九效果中的 AU 节点部分：混响；滤波/压缩/染色均由 SignalDsp 样本级实现，参数行为对齐上游 graph |
 | `Folia/Playback/SignalDsp.swift` | 样本级自定义 DSP：highpass/lowpass 双二阶、drive 饱和曲线、crush 阶梯量化、wow LFO 调制短延迟、noise 底噪混合、width 立体声宽度矩阵、punch 前馈压缩 |
@@ -31,6 +33,7 @@
 | `Folia/Playback/CacheEvictionPolicy.swift` | LRU 淘汰纯逻辑（最久未用优先，上限内保留） |
 | `Folia/Playback/AudioOutputRouter.swift` | 当前音频输出端口暴露；`routeChangeNotification` 监听并刷新 |
 | `FoliaWidget/FoliaWidgetBundle.swift` | ActivityConfiguration：锁屏卡片 + 灵动岛 expanded / compact / minimal 三块视图 |
+| `Folia/UI/Settings/TransitionSettingsView.swift` | 歌曲过渡子页：总开关、automix/crossfade 单选卡片、crossfade 时长滑杆（1–25s）、生效状态标注 |
 | `FoliaTests/PlaybackQueueTests.swift` | 队列变更、循环/shuffle 语义单测 |
 | `FoliaTests/PlaybackCurveTests.swift` | crossfade 曲线、时长收敛、频段映射、节拍检测单测 |
 | `FoliaTests/RecentHistoryTests.swift` | 历史去重置顶、200 上限、跨实例持久化、删除/清空单测 |
@@ -99,7 +102,7 @@
 
 ### 3.6 频段划分与节拍语义
 - 频段按 Core 契约：bass 20–150Hz / lowMid 150–400 / mid 400–1200 / vocal 1000–3500 / treble 3500+；bin 频率 `f = i·fs/N`。
-- 节拍：能量通量 onset 检测；强度下限 0.35（对齐上游 `BEAT_FX_WEAK_BEAT_FLOOR`）；最小间隔 0.25s；4/4 拍每 4 拍首拍为 downbeat。事件字段 `timeSec / strength / isDownbeat` 对齐上游 `beatFx/clock.ts`。
+- 节拍：能量通量 onset 检测；基线取历史中位数（onset 为离群尖峰，不抬高稳态电平），阈值 = 基线 + 1.5×标准差；强度下限 0.35（对齐上游 `BEAT_FX_WEAK_BEAT_FLOOR`）；最小间隔 0.25s；预热 4 帧基线未稳定前不发拍；4/4 拍每 4 拍首拍为 downbeat。事件字段 `timeSec / strength / isDownbeat` 对齐上游 `beatFx/clock.ts`。
 - 分析在后台队列计算，结果经主线程发布，避免阻塞 UI。
 
 ### 3.7 装配
@@ -301,3 +304,79 @@
 - **隔离域**：`RecentHistoryTests`、`PlaybackExternalRouteTests` 标 `@MainActor`，与 `RecentPlayHistory`/`ExternalPlaybackDriving`/`externalPlayback` 隔离域一致；纯逻辑测试无隔离标注。
 - **import/API 名**：无缺失 `@testable import Folia`；无 UIBezierPath/CGPath/Unicode 成员名误用；`properties.isHexDigit` 为合法 API。
 - **未改动项**：`RecentHistoryTests` 两处 `UserDefaults(suiteName:)!` 为既有测试骨架（suiteName 合法），非编译错误，未改；未做推测性重构；未引入假数据。配平自查通过；未执行 git 操作。
+
+### round33（测试全跑 94 执行 / 15 失败 / 0 崩溃）— 播放分区 1 例
+
+**失败用例**：`AnalysisBandTests.testBeatTrackerEmitsBeatAndDownbeat`（`PlaybackCurveTests.swift:78–100`）三条断言：`:86` 首拍非 downbeat；`:98` 拍点数 2≠4；`:99` downbeat 0≠1。
+
+**根因判定**：错在 `BeatTracker` 检测逻辑；测试信号与期望构造正确（稳态基线 0.2 + 5 个等间隔强 onset，首拍 downbeat、第 5 拍再 downbeat）。两处缺陷：
+1. **空历史预热误触发**：首帧 `history` 为空时 avg=0、std=0、阈值=0，基线 0.2 的通量直接过门被记成第 1 拍，`lastBeatTime` 落到基线时刻；3.0s 那拍退化为第 2 拍（`2%4==2`，非 downbeat），与 `:86` 失败吻合。
+2. **稳态节拍被自身累积历史阈值压制**：基线用历史均值，onset 离群尖峰进入历史后抬高均值与标准差，阈值随之升高，后续等间隔强拍通量不够阈值而漏检（`:98`）。
+
+**上游语义核对**：上游 `deckAnalyser.ts` / `signalAnalysis.ts` 节拍表来自 Beat This / htdemucs 神经模型；本地路径仅把 onset envelope 送自相关估 tempo，不做逐帧均值门限。本工程 `BeatTracker` 为本地回退启发式，修复保留既有 onset/downbeat 契约（强度下限 0.35、最小间隔 0.25s、4/4 首拍 downbeat）。
+
+**修复**（`Folia/Playback/AnalysisBands.swift` `BeatTracker`）：
+1. 预热：`warmUpFrames=4`，基线未稳定前只累积、不发拍，杜绝空历史首帧误触发。
+2. 基线由历史均值改为历史中位数：onset 是离群尖峰，不应抬高稳态电平；阈值维持 `baseline + 1.5·std`（保守度不变）；强度 impact 仍按 avg/std 计算，事件字段与 downbeat 规则不变。
+
+**回归核对**：
+- `testBeatTrackerSuppressesRapidSuccession`：0.1s 内第二次冲击仍被 0.25s 最小间隔抑制（仿真复跑通过）。
+- 分区内同类节拍测试仅此两个；`AudioAnalysisProvider` 的 `recentBeatTimes / estimatedBpm / reset` 只消费 tracker 事件、无反向回调，本轮改动不影响其口径。
+- 数值仿真（`out/beat_sim.py`）：基线 0.2，3.0s 能量 1.0、3.3/3.6/3.9/4.2s 能量 0.9 → 共 5 拍，循环内 4 拍、1 个 downbeat（第 5 拍），与测试期望一致。
+- 配平自查通过；未碰登录流 / `SettingsView` / `TransitionSettingsView`；`Folia/Core/` 未改；未执行 git 操作。
+
+**遗留**：本机无 Xcode，未编译；待真机验证节拍事件随真实音乐起伏、downbeat 相位稳定。`AutomixAnalyzer.detectOnsets` 为离线分析路径（mean + 1.5·std 前置窗口门限，证据不足退回 crossfade），本轮无对应失败测试，未做推测性重构，留待真机听感校准后再评估是否同口径调整。
+
+### 3.12 歌曲过渡设置页 + 真 automix DSP（P0 功能 B）
+
+**改动文件**
+- `Folia/Playback/TransitionSettings.swift`（新增）：过渡模型与模块私有设置键。
+- `Folia/Playback/AutomixAnalyzer.swift`（新增）：离线/头段节拍、调性、能量分析 + 过渡规划器。
+- `Folia/Playback/AudioAnalysisProvider.swift`：暴露最近拍点时刻 `recentBeatTimes` 与估计 BPM `estimatedBpm`；新增 `reset()` 切歌清空历史。
+- `Folia/Playback/PlaybackEngine.swift`：过渡开关/样式/时长透传；`advance()` 三分支（直切 / 等功率 crossfade / automix）；automix 规划、拍点对齐等待、速率匹配、退回 crossfade；混合完成恢复新曲速率；交接进度沿用 `PlaybackHandoff`。
+- `Folia/UI/Bridge/PlaybackBridge.swift`：透传 `transitionEnabled/transitionMode/transitionDuration/transitionState` 与入口摘要 `transitionSummary`。
+- `Folia/UI/Settings/TransitionSettingsView.swift`（新增）：总开关、样式单选卡片、crossfade 时长滑杆（1–25s）、生效状态标注与退回说明。
+- `Folia/UI/Settings/SettingsView.swift`：原「自动过渡」0–10s 单滑杆改为「歌曲过渡」导航入口。
+- `Folia/UI/Models/Localization.swift`：过渡页文案条目。
+
+**设置键契约**
+| 键 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `playback.transitionEnabled` | Bool | false | 总开关；关 = 不重叠直接切 |
+| `playback.transitionMode` | TransitionMode（`automix` / `crossfade`，String Codable Sendable） | `.crossfade` | 过渡样式 |
+| `playback.crossfadeSec`（复用旧键 `AppSettings.crossfadeSec`） | Double | 0 | 交叉渐入渐出时长；UI 收敛 1–25s（对齐 `CROSSFADE_MIN_SEC=1` / `AUTOMIX_MAX_OVERLAP_SEC=25`） |
+
+Core `Settings.swift` 未改；过渡键按模块私有键约定放在 `Folia/Playback/TransitionSettings.swift`，全 Folia 同模块可见。
+
+**行为分支**
+1. 总开关关：不重叠，直接切到下一首（直切）。
+2. 交叉渐入渐出：沿用既有 equal-power crossfade（旧曲 `cos(p·π/2)` 淡出、新曲 `sin(p·π/2)` 淡入），时长取 `crossfadeSec`。
+3. 自动过渡：对当前曲（实时 tap 拍点）与新曲（头段 ≤12s 样本）做分析，拍点对齐后按拍/小节时长重叠，双 deck `AVAudioUnitTimePitch` 做速率匹配；分析失败/不可得自动退回交叉渐入渐出。
+
+**automix DSP 口径（自研，Accelerate/vDSP）**
+- **帧能量通量 onset**：窗 1024 / 跳 512；逐帧低中频能量差为通量；自适应阈值（近 20 帧均值 + 1.5×标准差）；相邻 onset 间隔下限 0.25s。
+- **BPM 估计**：onset 间隔中位数 → 60/interval；归一化到 70–170 BPM（超界倍频/分频）。
+- **拍点相位**：当前曲 `positionSec` 对节拍间隔取模，距下一拍 `nextBeatOffset`；重叠从该拍点起算。
+- **重叠时长**：用户设定时长与当前曲剩余时长取小；向上取整到拍；再受剩余时长约束，不越过曲尾。
+- **速率匹配限幅**：倍率 `bpmA/bpmB` 夹紧到 `[0.92, 1.08]`（±8%，听感安全区；超出限幅边界不再外推）；混合结束后新曲 deck 速率恢复为 `_rate`。
+- **调性轮廓**：中段 FFT 映射 55–1760Hz 到 12 阶 chroma；`keyMatch` 为轮廓余弦相似度（0...1），仅作接近度参考，不做调性切换决策。
+- **能量**：头/尾各 ≤2s 段 RMS，记录在 `SongTempoAnalysis`。
+
+**退回条件（任一不满足即退回 crossfade，UI 标「已退回淡化」并带原因）**
+- 新曲分析缺失或证据等级 `unavailable`（onset ≤1）；
+- 当前曲拍点不足（<2 拍）；
+- 节拍间隔异常（∉0.2–2.0s）；
+- 当前曲剩余时长不足一个节拍；
+- 装载/解析失败：回退直切并重载，状态置 `.inactive`。
+
+**与 StageHandoff 联动**：automix 重叠期间复用 `startCrossfadeMix` 发布 `PlaybackHandoff`（`incomingSong`、`progress` 0...1 与等功率曲线同步、`incomingCurrentTime` 取目标节点 playerTime）；混合结束/失败/被新重载打断发 nil。Stage 侧订阅 `handoffPublisher` 的既有链路不变。
+
+**与上游差异备案**
+- 不移植上游 Beat This / htdemucs 神经模型（iOS 体积/算力不现实）；节拍/调性为 vDSP 自研轻量估计，精度弱于神经分离，待真机听感校准。
+- 上游默认 5s 兜底；本工程契约 0 = 关闭，时长区间 1–25s，非有限值按关闭处理。
+- 远程流头段分析在解码前 12s 样本上完成；若头段静默/前奏过长，新曲证据等级可能为 weak 或 unavailable，按规则退回 crossfade。
+- `keyMatch` 为松散调性接近度，未做和声匹配/混调决策；后续可接入更稳的 chroma 或参考上游调式检测。
+
+**遗留 / 待真机验证**
+- 本机无 Xcode，未编译；静态核对覆盖：设置键读写、协议透传、分析→规划→混合调用链、括号配平、可选解包与隔离域。
+- 待真机：automix 拍点对齐听感、±8% 速率匹配平滑度、远程头段分析命中率、退回淡化时机、与 Stage 交棒进度同步；16.1 设备 Live Activity 降级结论不变。

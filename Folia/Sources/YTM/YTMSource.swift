@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 
 /// YouTube Music 音源（id="ytm"）。InnerTube WEB_REMIX 内部 API；搜索 / 目录 / 播放流（itag 映射）/
 /// 歌词 / 歌单；登录走网页 Cookie 会话（Keychain）。无 poToken/播放器解密时直链可能被拒，
@@ -27,6 +28,10 @@ final class YTMSource: AudioSource {
 
     var currentAccount: UserAccount? { YTMSession.load()?.account }
     var authMethods: [AuthMethod] { [.webCookie] }
+
+    func startQRLogin() async throws -> QRLoginSession {
+        YTMWebLoginSession(source: self)
+    }
 
     func login(username: String, password: String, serverURL: String?) async throws -> UserAccount {
         throw SourceError(.notAvailable, "YouTube Music 不支持账号密码登录")
@@ -209,5 +214,47 @@ final class YTMSource: AudioSource {
 
     func createPlaylist(name: String) async throws -> PlaylistSummary {
         throw SourceError(.notAvailable, "YouTube Music 暂不支持在客户端内新建歌单")
+    }
+}
+
+// MARK: - 网页登录会话（可见 WKWebView 完成 Google 登录后读取 Cookie）
+
+final class YTMWebLoginSession: QRLoginSession {
+    let qrPayload: String
+    private let source: YTMSource
+    private var continuation: CheckedContinuation<QRLoginState, Error>?
+    private var finished = false
+
+    init(source: YTMSource) {
+        self.source = source
+        self.qrPayload = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+    }
+
+    func poll() async throws -> QRLoginState {
+        if finished { return .expired }
+        return try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+        }
+    }
+
+    /// 从持久化 data store 读取 youtube.com 登录 Cookie，拼 Cookie 头交 YTMSource.login(cookie:)。
+    /// 登录凭据只进 Keychain，不进日志/错误文案。
+    func complete() async throws {
+        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+        let youtube = cookies.filter { $0.domain.lowercased().contains("youtube.com") }
+        guard youtube.contains(where: { $0.name == "SAPISID" && !$0.value.isEmpty }) else {
+            throw SourceError(.authRequired, "未检测到 YouTube 登录 Cookie，请完成登录后再点完成")
+        }
+        let header = youtube.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        let account = try await source.login(cookie: header)
+        finish(.confirmed(account))
+    }
+
+    func cancel() { finish(.expired) }
+
+    private func finish(_ state: QRLoginState) {
+        finished = true
+        continuation?.resume(returning: state)
+        continuation = nil
     }
 }

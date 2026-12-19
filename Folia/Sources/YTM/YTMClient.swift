@@ -30,6 +30,9 @@ final class YTMClient {
     private let session: HTTPSession
     private let clientVersion = "1.20260707.12.00"
 
+    /// 桌面 Chrome UA（对齐上游 webSignIn.desktopChromeName；网页登录 WebView 与请求同口径）。
+    static let desktopChromeUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
     init(session: HTTPSession = HTTPSession(name: "ytm", defaultHeaders: [
         "Origin": "https://music.youtube.com",
         "Referer": "https://music.youtube.com/",

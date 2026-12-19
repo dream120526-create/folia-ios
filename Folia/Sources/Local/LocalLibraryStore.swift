@@ -153,7 +153,9 @@ public final class LocalLibraryStore: ObservableObject {
                     albumName: metadata.albumName, albumArtist: metadata.albumArtist,
                     durationMs: metadata.durationMs, genre: metadata.genre, year: metadata.year,
                     trackNumber: metadata.trackNumber, discNumber: metadata.discNumber,
-                    coverFileName: nil, sidecarLyricPath: nil, embeddedLyric: metadata.embeddedLyric,
+                    coverFileName: nil,
+                    sidecarLyricPath: LocalMetadataReader.sidecarLyricURL(for: fileURL).map { Self.relativePath(of: $0) },
+                    embeddedLyric: metadata.embeddedLyric,
                     fileSize: size, modifiedAt: mtime, addedAt: Date(),
                     folder: Self.folder(of: relative), contentType: nil
                 )

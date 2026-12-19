@@ -95,10 +95,13 @@ final class LocalIndexStore: @unchecked Sendable {
         }
         if tokenReset {
             var delStmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, "DELETE FROM tokens WHERE track_id = ?;", -1, &delStmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(delStmt, 1, track.id, -1, Self.transient)
-                sqlite3_step(delStmt)
-                sqlite3_finalize(delStmt)
+            guard sqlite3_prepare_v2(db, "DELETE FROM tokens WHERE track_id = ?;", -1, &delStmt, nil) == SQLITE_OK else {
+                throw SourceError(.invalidResponse, "索引删除语句准备失败")
+            }
+            defer { sqlite3_finalize(delStmt) }
+            sqlite3_bind_text(delStmt, 1, track.id, -1, Self.transient)
+            guard sqlite3_step(delStmt) == SQLITE_DONE else {
+                throw SourceError(.invalidResponse, "索引删除失败：\(track.relativePath)")
             }
         }
         try insertTokens(for: track)
@@ -120,12 +123,16 @@ final class LocalIndexStore: @unchecked Sendable {
         guard let db else { return }
         var stmt: OpaquePointer?
         let sql = "INSERT INTO tokens(token, track_id, field) VALUES(?,?,?);"
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw SourceError(.invalidResponse, "索引写入语句准备失败")
+        }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, token, -1, Self.transient)
         sqlite3_bind_text(stmt, 2, trackId, -1, Self.transient)
         sqlite3_bind_int(stmt, 3, Int32(field))
-        sqlite3_step(stmt)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw SourceError(.invalidResponse, "索引写入失败：token=\(token)")
+        }
     }
 
     // MARK: 读取
@@ -262,28 +269,36 @@ final class LocalIndexStore: @unchecked Sendable {
             .lowercased()
         var tokens: [String] = []
         var latinRun = ""
+        var cjkRun: [String] = []
+
         func flushLatin() {
             if !latinRun.isEmpty {
                 tokens.append(latinRun)
                 latinRun = ""
             }
         }
+        func flushCjk() {
+            for i in 0..<max(0, cjkRun.count - 1) {
+                tokens.append(cjkRun[i] + cjkRun[i + 1])
+            }
+            cjkRun.removeAll(keepingCapacity: true)
+        }
+
         for scalar in normalized.unicodeScalars {
             if scalar.isASCII, CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar) {
+                flushCjk()
                 latinRun.append(Character(scalar))
             } else {
                 flushLatin()
-                if !scalar.properties.isWhitespace, !CharacterSet.punctuationCharacters.contains(scalar) {
-                    tokens.append(String(scalar))
+                if scalar.properties.isWhitespace || CharacterSet.punctuationCharacters.contains(scalar) {
+                    flushCjk()
+                } else {
+                    cjkRun.append(String(scalar))
                 }
             }
         }
         flushLatin()
-        // CJK 二元组：相邻两个非空白字组合，提升中文短语召回。
-        let cjkChars = tokens.filter { $0.unicodeScalars.allSatisfy { $0.value > 0x2E80 } }
-        for i in 0..<max(0, cjkChars.count - 1) {
-            tokens.append(cjkChars[i] + cjkChars[i + 1])
-        }
+        flushCjk()
         return Array(Set(tokens))
     }
 

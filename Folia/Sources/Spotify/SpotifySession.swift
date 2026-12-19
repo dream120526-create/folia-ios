@@ -24,6 +24,6 @@ struct SpotifySession: Codable, Equatable {
 
     static func clear() { Keychain.delete(storageKey) }
 
-    /// 距过期不足续期窗口即视为临期（对齐 RENEW_AHEAD_MS）。
-    var isExpiring: Bool { expiresAt.timeIntervalSinceNow < Double(SpotifyConstants.renewAheadMs) }
+    /// 距过期不足续期窗口即视为临期（对齐 RENEW_AHEAD_MS；timeIntervalSinceNow 为秒，阈值 ms 需 /1000）。
+    var isExpiring: Bool { expiresAt.timeIntervalSinceNow < Double(SpotifyConstants.renewAheadMs) / 1000 }
 }

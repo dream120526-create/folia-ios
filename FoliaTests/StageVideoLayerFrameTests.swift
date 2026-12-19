@@ -24,8 +24,10 @@ final class StageVideoLayerFrameTests: XCTestCase {
         let frame = VideoLayerFrame(centerX: 0, centerY: 0, scale: 1, rotation: 0)
         let transform = StageVideoLayerGeometry.baseTransform(
             frame: frame, video: CGSize(width: 1600, height: 960), view: view)
-        XCTAssertEqual(transform.tx, view.width / 2, accuracy: 1e-6)
-        XCTAssertEqual(transform.ty, view.height / 2, accuracy: 1e-6)
+        // 视图层 frame=bounds、anchorPoint 默认 0.5，layer 位置即视口中心；identity 偏移为 0，
+        // 变换平移只携带 frame.centerX/Y 的相对偏移，不重复加视口半宽/半高。
+        XCTAssertEqual(transform.tx, 0, accuracy: 1e-6)
+        XCTAssertEqual(transform.ty, 0, accuracy: 1e-6)
         XCTAssertEqual(transform.a, 0.625, accuracy: 1e-6)
         XCTAssertEqual(transform.d, 0.625, accuracy: 1e-6)
     }

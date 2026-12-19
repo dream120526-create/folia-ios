@@ -8,7 +8,7 @@ import AVFoundation
 // 睡眠定时；远程流经 AVAssetReader 解码；断网恢复后 2 秒内自动续播；后台播放 + 远程命令。
 
 @MainActor
-final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
+final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, PlaybackAutomixProviding {
 
     // MARK: Publishers
 
@@ -52,6 +52,23 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
     }
     var preferredQuality: AudioQuality = .high320
 
+    // MARK: 智能过渡（automix）设置透传与生效状态
+
+    var transitionEnabled: Bool {
+        get { AppEnvironment.shared.settings.value(TransitionSettingsKeys.transitionEnabled) }
+        set { AppEnvironment.shared.settings.set(TransitionSettingsKeys.transitionEnabled, newValue) }
+    }
+    var transitionMode: TransitionMode {
+        get { AppEnvironment.shared.settings.value(TransitionSettingsKeys.transitionMode) }
+        set { AppEnvironment.shared.settings.set(TransitionSettingsKeys.transitionMode, newValue) }
+    }
+    var transitionDuration: Double {
+        get { AppEnvironment.shared.settings.value(AppSettings.crossfadeSec) }
+        set { AppEnvironment.shared.settings.set(AppSettings.crossfadeSec, CrossfadeCurve.clampCrossfade(seconds: newValue)) }
+    }
+    /// 当前过渡生效状态（UI 标注使用：未启用 / 自动过渡使用中 / 已退回淡化）。
+    private(set) var transitionState: AutomixState = .inactive
+
     // MARK: 内部状态
 
     private var playbackQueue: PlaybackQueue!
@@ -76,6 +93,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
     private let remoteControls = PlaybackRemoteControls()
     private var analysis: AudioAnalysisProvider?
     private var activityManager: AnyObject?
+    private let automixAnalyzer = AutomixAnalyzer()
 
     private var positionTimer: Timer?
     private var crossfadeTimer: Timer?
@@ -139,6 +157,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         var currentSong: Song?
         var isLocal = false
         var resourceLoaderDelegate: AnyObject?
+        /// 新曲头段分析结果（automix 拍点/调性/能量规划用）。
+        var headAnalysis: SongTempoAnalysis?
 
         init(engine: AVAudioEngine) {
             node = AVAudioPlayerNode()
@@ -307,6 +327,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
     private func performReload(song: Song, at position: Double, autoplay: Bool) async {
         crossfadeTimer?.invalidate()
         handoffSubject.send(nil)
+        analysis?.reset()
         currentSong = song
         positionSec = position
         isBuffering = true
@@ -407,10 +428,17 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         queueSubject.send(playbackQueue.songs)
         let song = playbackQueue.songs[next]
 
-        if _crossfadeDuration > 0, !isExternalRoute {
+        let preference = loadTransitionPreference()
+        guard preference.enabled, !isExternalRoute else {
+            transitionState = .inactive
+            reload(song: song, at: 0, autoplay: true)
+            return
+        }
+        if preference.mode == .crossfade {
+            _crossfadeDuration = preference.durationSec
             await crossfade(to: song)
         } else {
-            reload(song: song, at: 0, autoplay: true)
+            await automix(to: song, preference: preference)
         }
     }
 
@@ -478,6 +506,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         deck.node.stop()
         applyRate(to: deck)
         applyVolume(to: deck)
+
+        // 收集头段样本（上限 12s）供 automix 分析；截断后剩余缓冲照常喂给节点。
+        deck.headAnalysis = analyzeRemoteHead(decoder: decoder)
 
         durationSec = decoder.duration
         positionSec = position
@@ -576,54 +607,150 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         externalSongUid = nil
     }
 
-    // MARK: 交叉淡入淡出
+    // MARK: 过渡（交叉渐入渐出 / 自动过渡）
+
+    private func loadTransitionPreference() -> TransitionPreference {
+        let settings = AppEnvironment.shared.settings
+        let enabled = settings.value(TransitionSettingsKeys.transitionEnabled)
+        let mode = settings.value(TransitionSettingsKeys.transitionMode)
+        let duration = CrossfadeCurve.clampCrossfade(seconds: settings.value(AppSettings.crossfadeSec))
+        return TransitionPreference(enabled: enabled, mode: mode, durationSec: duration)
+    }
+
+    /// 把新曲装载到目标 deck；返回头段分析结果（本地/远程头段可得时）。
+    private func loadIncoming(to target: Deck, song: Song) async throws -> SongTempoAnalysis? {
+        currentSong = song
+        let item = try await AudioStreamResolver.resolve(song: song, quality: preferredQuality)
+        switch item.kind {
+        case .localFile:
+            guard let url = item.localFileURL else { throw SourceError(.invalidResponse, "本地文件 URL 缺失") }
+            try loadLocal(on: target, fileURL: url, song: song, at: 0, autoplay: true)
+            return analyze(localFile: target.file)
+        case .remoteStream:
+            guard let asset = item.remoteAsset else { throw SourceError(.invalidResponse, "远程资产缺失") }
+            try await loadRemote(on: target, asset: asset, song: song,
+                                 durationHint: item.durationHint ?? 0, at: 0, autoplay: true,
+                                 delegate: item.resourceLoaderDelegate)
+            return target.headAnalysis
+        }
+    }
 
     private func crossfade(to song: Song) async {
         let targetDeck = inactiveDeck
-        currentSong = song
         do {
-            let item = try await AudioStreamResolver.resolve(song: song, quality: preferredQuality)
-            switch item.kind {
-            case .localFile:
-                guard let url = item.localFileURL else { throw SourceError(.invalidResponse, "本地文件 URL 缺失") }
-                try loadLocal(on: targetDeck, fileURL: url, song: song, at: 0, autoplay: true)
-            case .remoteStream:
-                guard let asset = item.remoteAsset else { throw SourceError(.invalidResponse, "远程资产缺失") }
-                try await loadRemote(on: targetDeck, asset: asset, song: song,
-                                     durationHint: item.durationHint ?? 0, at: 0, autoplay: true,
-                                     delegate: item.resourceLoaderDelegate)
-            }
+            _ = try await loadIncoming(to: targetDeck, song: song)
         } catch {
             FoliaLog.info("Playback", "crossfade load failed: \(error.localizedDescription)")
             handoffSubject.send(nil)
+            transitionState = .inactive
+            reload(song: song, at: 0, autoplay: true)
+            return
+        }
+        RecentPlayHistory.shared.record(song)
+        startCrossfadeMix(active: activeDeck, target: targetDeck, song: song,
+                          duration: max(0.1, _crossfadeDuration), restoreTargetPitch: false)
+    }
+
+    /// 自动过渡：分析当前曲与新曲，拍点对齐 + 速率匹配；证据不足退回交叉渐入渐出。
+    private func automix(to song: Song, preference: TransitionPreference) async {
+        let targetDeck = inactiveDeck
+        let incoming: SongTempoAnalysis?
+        do {
+            incoming = try await loadIncoming(to: targetDeck, song: song)
+        } catch {
+            FoliaLog.info("Playback", "automix load failed: \(error.localizedDescription)")
+            handoffSubject.send(nil)
+            transitionState = .inactive
             reload(song: song, at: 0, autoplay: true)
             return
         }
 
-        let active = activeDeck
-        let duration = max(0.1, _crossfadeDuration)
+        let remaining = max(0, durationSec - positionSec)
+        let plan = AutomixPlanner.plan(
+            currentBeats: analysis?.recentBeatTimes ?? [],
+            currentBpm: analysis?.estimatedBpm,
+            positionSec: positionSec,
+            remainingSec: remaining,
+            incoming: incoming,
+            userDurationSec: preference.durationSec
+        )
+
+        guard plan.used else {
+            transitionState = .fallback(reason: plan.reason ?? "分析不足，退回渐入渐出")
+            RecentPlayHistory.shared.record(song)
+            startCrossfadeMix(active: activeDeck, target: targetDeck, song: song,
+                              duration: max(0.1, preference.durationSec), restoreTargetPitch: false)
+            return
+        }
+
+        transitionState = .active
         RecentPlayHistory.shared.record(song)
+        // 速率匹配：新曲 deck 速率 = 当前速率 × 倍率（限幅 ±8%）。
+        targetDeck.pitch.rate = _rate * plan.tempoFactor
+        // 对齐当前曲下一个拍点再开始重叠。
+        if plan.nextBeatOffset > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(plan.nextBeatOffset * 1_000_000_000))
+        }
+        startCrossfadeMix(active: activeDeck, target: targetDeck, song: song,
+                          duration: max(0.1, plan.overlapSec), restoreTargetPitch: true)
+    }
+
+    /// 等功率重叠混合：旧曲余弦淡出、新曲正弦淡入；progress 与交接状态同步。
+    private func startCrossfadeMix(active: Deck, target: Deck, song: Song,
+                                   duration: Double, restoreTargetPitch: Bool) {
         active.node.volume = 1
-        targetDeck.node.volume = 0
+        target.node.volume = 0
         crossfadeTimer?.invalidate()
         let start = Date()
 
-        publishHandoff(song: song, deck: targetDeck, progress: 0)
+        publishHandoff(song: song, deck: target, progress: 0)
 
         crossfadeTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             guard let self else { return }
             let progress = min(1, Date().timeIntervalSince(start) / duration)
-            targetDeck.node.volume = CrossfadeCurve.inGain(progress: Double(progress))
+            target.node.volume = CrossfadeCurve.inGain(progress: Double(progress))
             active.node.volume = CrossfadeCurve.outGain(progress: Double(progress))
-            self.publishHandoff(song: song, deck: targetDeck, progress: progress)
+            self.publishHandoff(song: song, deck: target, progress: progress)
             if progress >= 1 {
                 self.crossfadeTimer?.invalidate()
                 self.teardownDeck(active)
-                self.activeIsA = (self.deckA === targetDeck)
+                if restoreTargetPitch { target.pitch.rate = self._rate }
+                self.activeIsA = (self.deckA === target)
                 self.handoffSubject.send(nil)
                 self.publishSnapshot()
             }
         }
+    }
+
+    /// 远程流头段采样收集（上限 12s），供 automix 分析。
+    private func analyzeRemoteHead(decoder: RemoteStreamDecoder) -> SongTempoAnalysis? {
+        let sampleRate = decoder.sampleRate
+        let headFrameLimit = Int(12 * sampleRate)
+        var headSamples: [Float] = []
+        while headSamples.count < headFrameLimit, let buffer = try? decoder.nextBuffer() {
+            guard let ch = buffer.floatChannelData?[0] else { continue }
+            for i in 0..<Int(buffer.frameLength) { headSamples.append(ch[i]) }
+        }
+        return automixAnalyzer.analyze(samples: headSamples, sampleRate: sampleRate)
+    }
+
+    /// 本地文件头段采样读取（上限 12s），供 automix 分析。
+    private func analyze(localFile: AVAudioFile?) -> SongTempoAnalysis? {
+        guard let file = localFile else { return nil }
+        let sampleRate = file.processingFormat.sampleRate
+        let headFrames = AVAudioFrameCount(min(12 * sampleRate, Double(file.length)))
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: headFrames) else {
+            return nil
+        }
+        do {
+            file.framePosition = 0
+            try file.read(into: buffer)
+        } catch {
+            return nil
+        }
+        guard let ch = buffer.floatChannelData?[0] else { return nil }
+        let samples = (0..<Int(buffer.frameLength)).map { ch[$0] }
+        return automixAnalyzer.analyze(samples: samples, sampleRate: sampleRate)
     }
 
     /// 发布切歌交接状态；progress 与 crossfade 增益曲线同步。
@@ -712,6 +839,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
         deck.currentSong = nil
         deck.isLocal = false
         deck.resourceLoaderDelegate = nil
+        deck.headAnalysis = nil
     }
 
     private func applyRate() {
@@ -755,4 +883,24 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding {
     private static func clamp01(_ value: Float) -> Float {
         min(1, max(0, value))
     }
+}
+
+// MARK: - 过渡设置对外契约（UI 经 PlaybackBridge 可选绑定取用）
+
+/// 过渡生效状态。
+public enum AutomixState: Equatable, Sendable {
+    /// 未启用过渡。
+    case inactive
+    /// 自动过渡分析通过，拍点对齐 + 速率匹配生效中。
+    case active
+    /// 自动过渡条件不足，已退回交叉渐入渐出（携带原因）。
+    case fallback(reason: String)
+}
+
+@MainActor
+protocol PlaybackAutomixProviding: AnyObject {
+    var transitionEnabled: Bool { get set }
+    var transitionMode: TransitionMode { get set }
+    var transitionDuration: Double { get set }
+    var transitionState: AutomixState { get }
 }

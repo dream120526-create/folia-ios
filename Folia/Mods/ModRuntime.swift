@@ -185,6 +185,15 @@ final class ModRuntime: ModRuntimeProviding {
         registry.commandModels()
     }
 
+    /// 执行命令面板选中的模组命令。命令 id 形态 `modId:localId`，与 `ModCommand.id` 一致。
+    /// 仅解析已启用且已激活的模组；未注册/未激活的命令静默忽略，不假执行。
+    func executeCommand(commandID: String) {
+        let parts = commandID.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let context = contexts[parts[0]] else { return }
+        guard let registration = registry.commandRegistration(modId: parts[0], localId: parts[1]) else { return }
+        context.invokeCommand(registration: registration)
+    }
+
     // MARK: - 内部
 
     private func activate(_ mod: InstalledMod) async {

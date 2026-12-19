@@ -21,6 +21,11 @@ final class AudioAnalysisProvider: AudioAnalysisProviding {
     private(set) var power: Double = 0
     private(set) var bands: AudioBandsSnapshot = .silent
 
+    /// 最近节拍时刻（秒，按播放顺序，上限 16），供 automix 拍点对齐。
+    private(set) var recentBeatTimes: [Double] = []
+    /// 由最近节拍间隔估计的 BPM（证据不足为 nil）。
+    private(set) var estimatedBpm: Double?
+
     private let analysisQueue = DispatchQueue(label: "folia.analysis")
     private var fftSetup: FFTSetup?
     private let fftSize = 1024
@@ -37,6 +42,13 @@ final class AudioAnalysisProvider: AudioAnalysisProviding {
 
     deinit {
         if let fftSetup { vDSP_destroy_fftsetup(fftSetup) }
+    }
+
+    /// 切歌后清空节拍历史，避免上一曲拍点残留影响 automix 对齐。
+    func reset() {
+        recentBeatTimes.removeAll()
+        estimatedBpm = nil
+        tracker.reset()
     }
 
     /// 引擎在 mixer tap 回调中调用（音频线程）。内部转后台队列计算，主线程发布。
@@ -70,7 +82,12 @@ final class AudioAnalysisProvider: AudioAnalysisProviding {
                 self.bands = bands
                 self.powerSubject.send(power)
                 self.bandsSubject.send(bands)
-                if let beat { self.beatSubject.send(beat) }
+                if let beat {
+                    self.recentBeatTimes.append(beat.timeSec)
+                    if self.recentBeatTimes.count > 16 { self.recentBeatTimes.removeFirst() }
+                    self.estimatedBpm = AutomixAnalyzer.bpm(fromOnsets: self.recentBeatTimes)
+                    self.beatSubject.send(beat)
+                }
             }
         }
     }

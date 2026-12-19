@@ -35,9 +35,9 @@ public enum FoliaFormatters {
         }
     }
 
-    /// 速率档位文案：0.25...2.0，保留两位小数
+    /// 速率档位文案：0.25...2.0，保留两位小数（固定两位，尾随零不省略）
     public static func rateLabel(_ rate: Float) -> String {
-        String(format: "%.2gx", max(0.25, min(2.0, rate)))
+        String(format: "%.2fx", max(0.25, min(2.0, rate)))
     }
 
     /// 音量百分比文案（0...1）

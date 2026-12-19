@@ -70,16 +70,15 @@ public struct SettingsView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(FoliaStrings.crossfade)
-                    Spacer()
-                    Text(String(format: "%.1f s", playback.crossfadeDuration))
+            NavigationLink {
+                TransitionSettingsView()
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(FoliaStrings.transitionTitle)
+                    Text(playback.transitionSummary)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: Binding(get: { playback.crossfadeDuration },
-                                      set: { playback.crossfadeDuration = $0 }),
-                       in: 0...10, step: 0.5)
             }
 
             NavigationLink(FoliaStrings.sleepTimer) {
@@ -214,7 +213,7 @@ private struct SourceRow: View {
         }
         .padding(12)
         .foliaGlass(tier: .thin, cornerRadius: 14)
-        .sheet(isPresented: $showLogin) {
+        .sheet(isPresented: $showLogin, onDismiss: { account = source.currentAccount }) {
             SourceLoginSheet(source: source)
         }
         .onAppear { account = source.currentAccount }
