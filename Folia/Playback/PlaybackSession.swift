@@ -19,6 +19,14 @@ final class PlaybackSession {
     private var observers: [NSObjectProtocol] = []
     private var isConfigured = false
 
+    /// 仅设置类别、不激活会话：让 AVAudioEngine 在启动阶段就能拿到有效的输出硬件格式
+    /// （默认 ambient 类别下模拟器/后台可能给 0Hz 格式，导致 EQ 频率为 0、引擎启动失败）。
+    func configureCategory() {
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .default, policy: .longFormAudio, options: []
+        )
+    }
+
     func configure() {
         guard !isConfigured else { return }
         isConfigured = true

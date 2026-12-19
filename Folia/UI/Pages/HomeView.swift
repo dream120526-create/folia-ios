@@ -50,9 +50,60 @@ final class HomeViewModel: ObservableObject {
         let libSources = library.enabledSources.filter {
             $0.id != "local" && $0.availability == .ready && $0.capabilities.contains(.library)
         }
+        let hasReadySource = library.enabledSources.contains { $0.availability == .ready }
+        let hadContent = !daily.isEmpty || !recommended.isEmpty || !favoriteSongs.isEmpty || !playlists.isEmpty
 
-        // 日推与歌单两个请求组并发；每个组内各音源也并发（过去逐源串行 + 日推重复请求两次，
-        // 一个超时音源会把首屏拖到 15–30 秒）。
+        // 首页全空且错误均为临时性（5xx/网络/解析不到）时自动重试两次（1.2s、2.4s），
+        // 避免上游偶发 502 一闪就把「服务暂时不可用」直接甩给用户；
+        // 非临时性错误（未登录/地区限制等）不空等，立即展示可操作文案。
+        var result = HomeFetchResult()
+        var attempt = 0
+        while true {
+            result = await fetchAggregated(recSources: recSources, libSources: libSources)
+            if result.hasContent || !hasReadySource || attempt >= 2 { break }
+            if !Self.isTransientAggregate(result.errors) { break }
+            attempt += 1
+            let delay: UInt64 = attempt == 1 ? 1_200_000_000 : 2_400_000_000
+            try? await Task.sleep(nanoseconds: delay)
+            if Task.isCancelled { break }
+        }
+
+        if result.hasContent {
+            daily = result.daily
+            recommended = result.recommended
+            favoriteSongs = result.favorites
+            playlists = result.playlists
+            errorMessage = nil
+        } else if !hasReadySource {
+            // 没登录任何账号不是网络错误；过去这里静默或显示「网络弱」。
+            daily = []
+            recommended = []
+            favoriteSongs = []
+            playlists = []
+            errorMessage = FoliaStrings.loginRequired
+        } else if hadContent {
+            // 刷新遇到临时故障时保留上一次成功渲染的整面墙，不清空、不弹服务不可用。
+            FoliaLog.info("Home", "refresh failed, keeping previous feed (errors=\(result.errors.count))")
+            errorMessage = nil
+        } else if let aggregated = Self.aggregateMessage(for: result.errors) {
+            errorMessage = aggregated
+        }
+    }
+
+    private struct HomeFetchResult {
+        var daily: [Song] = []
+        var recommended: [Song] = []
+        var favorites: [Song] = []
+        var playlists: [PlaylistSummary] = []
+        var errors: [Error] = []
+        var hasContent: Bool {
+            !daily.isEmpty || !recommended.isEmpty || !favorites.isEmpty || !playlists.isEmpty
+        }
+    }
+
+    /// 日推与歌单两个请求组并发；每个组内各音源也并发（过去逐源串行 + 日推重复请求两次，
+    /// 一个超时音源会把首屏拖到 15–30 秒）。
+    private func fetchAggregated(recSources: [AudioSource], libSources: [AudioSource]) async -> HomeFetchResult {
         async let recommendationResults = SourceAggregation.collect(sources: recSources) {
             try await $0.dailyRecommendations()
         }
@@ -66,7 +117,7 @@ final class HomeViewModel: ObservableObject {
         let playlistOutcomes = await playlistResults
         let favoriteOutcomes = await favoriteResults
 
-        var errors: [Error] = []
+        var result = HomeFetchResult()
         var dailyCandidate: [Song] = []
         var recommendedAll: [Song] = []
         for outcome in recOutcomes {
@@ -75,7 +126,7 @@ final class HomeViewModel: ObservableObject {
                 if dailyCandidate.isEmpty && !songs.isEmpty { dailyCandidate = songs }
                 recommendedAll.append(contentsOf: songs)
             case .failure(let error):
-                errors.append(error)
+                result.errors.append(error)
             }
         }
         var seenSongs = Set<String>()
@@ -90,7 +141,7 @@ final class HomeViewModel: ObservableObject {
                     mergedPlaylists.append(playlist)
                 }
             case .failure(let error):
-                errors.append(error)
+                result.errors.append(error)
             }
         }
 
@@ -103,22 +154,32 @@ final class HomeViewModel: ObservableObject {
                     mergedFavorites.append(song)
                 }
             case .failure(let error):
-                errors.append(error)
+                result.errors.append(error)
             }
         }
 
-        daily = dailyCandidate
-        recommended = Array(recommendedUnique.prefix(20))
-        favoriteSongs = Array(mergedFavorites.prefix(80))
-        playlists = mergedPlaylists
+        result.daily = dailyCandidate
+        result.recommended = Array(recommendedUnique.prefix(20))
+        result.favorites = Array(mergedFavorites.prefix(80))
+        result.playlists = mergedPlaylists
+        return result
+    }
 
-        if daily.isEmpty && recommended.isEmpty && favoriteSongs.isEmpty && playlists.isEmpty {
-            let hasReadySource = library.enabledSources.contains { $0.availability == .ready }
-            if !hasReadySource {
-                // 没登录任何账号不是网络错误；过去这里静默或显示「网络弱」。
-                errorMessage = FoliaStrings.loginRequired
-            } else if let aggregated = Self.aggregateMessage(for: errors) {
-                errorMessage = aggregated
+    /// 是否全部为值得自动重试的临时性错误：5xx / 408 / 连接中断 / 未知系统错误 / 解析失败。
+    static func isTransientAggregate(_ errors: [Error]) -> Bool {
+        let meaningful = errors.filter { !isCancellation($0) }
+        guard !meaningful.isEmpty else { return false }
+        return meaningful.allSatisfy { error in
+            if let urlError = error as? URLError { return urlError.code != .badURL }
+            guard let sourceError = error as? SourceError else { return false }
+            switch sourceError.code {
+            case .network, .unknown:
+                return true
+            case .invalidResponse:
+                let status = sourceError.httpStatus ?? 0
+                return status == 0 || status == 408 || status >= 500
+            default:
+                return false
             }
         }
     }

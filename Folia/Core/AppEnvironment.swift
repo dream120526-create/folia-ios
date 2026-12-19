@@ -125,7 +125,8 @@ public enum FoliaLog {
             lines.append(line)
             if lines.count > 2000 { lines.removeFirst(lines.count - 2000) }
             #if DEBUG
-            print(line)
+            // NSLog 直接写 stderr，不会像 print 那样在进程崩溃时丢失缓冲区，XCTest 诊断日志可读。
+            NSLog("%@", line)
             #endif
         }
     }

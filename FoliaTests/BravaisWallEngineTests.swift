@@ -222,10 +222,18 @@ final class BravaisWallEngineTests: XCTestCase {
                                          playlists: [playlist], localSongs: [], queue: [])
         XCTAssertEqual(feed.tiles.count, 48, "墙应铺满 2×2 周期格 48 个槽位")
         XCTAssertEqual(Set(feed.tiles.map(\.id)).count, 48)
-        XCTAssertEqual(feed.tiles.prefix(5).map(\.isFeature), [true, true, true, true, true])
+        // 100% 复刻原版：墙面只有真实歌单/歌曲封面磁贴，不插入任何纯色功能大卡。
+        XCTAssertTrue(feed.tiles.allSatisfy { !$0.isFeature }, "墙面不应出现功能大卡")
+        XCTAssertFalse(feed.tiles.contains { tile in
+            if case .action = tile.kind { return true }
+            return false
+        }, "墙面不应出现收藏/日推/搜索等功能磁贴")
+        XCTAssertTrue(feed.tiles.contains { tile in
+            if case .playlist = tile.kind { return true }
+            return false
+        }, "歌单应作为真实集合磁贴上墙")
         XCTAssertEqual(feed.tiles.first { $0.id == "playlist:qq:pl" }?.badge, "歌单 · 12")
-        XCTAssertEqual(feed.tiles.first { $0.id == "song:netease:s0" }?.badge, "001")
-        XCTAssertEqual(feed.tiles.first { $0.id == "action:favorites" }?.badge, "收藏")
+        XCTAssertEqual(feed.tiles.first { $0.id == "song:netease:s0" }?.badge, "01")
         XCTAssertTrue(feed.tiles.first { $0.id == "playlist:qq:pl" }?.form == .stack)
         XCTAssertTrue(feed.tiles.first { $0.id == "song:netease:s0" }?.form == .poster)
         XCTAssertEqual(feed.playableSongs.count, 60)

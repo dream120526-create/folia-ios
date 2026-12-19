@@ -288,8 +288,8 @@ enum WallHomeLayout {
         return result
     }
 
-    /// 全槽位铺满（无空画框）：每块最大槽位放功能主卡，其它槽位按顺序循环铺歌单/歌曲封面；
-    /// 素材多于槽位时优先展示排在前面的条目，少于槽位时循环复用让墙始终完整。
+    /// 全槽位铺满（无空画框）：默认所有槽位按顺序循环铺歌单/歌曲封面；
+    /// 如显式传入 isFeature 主卡（当前首页 builder 不再生成），会占各块最大槽位。
     static func assignGrid(tiles: [WallTile], to placements: [WallSlotPlacement]) -> [WallAssignedTile] {
         guard !tiles.isEmpty, !placements.isEmpty else { return [] }
         let grouped = Dictionary(grouping: placements, by: \.block)
@@ -297,7 +297,6 @@ enum WallHomeLayout {
         let features = tiles.filter(\.isFeature)
         let normals = tiles.filter { !$0.isFeature }
         let heroCount = min(blockKeys.count, features.count)
-        // 多出来的功能卡（例如搜索）也进入普通槽位轮转，保证 5 个入口都能上墙。
         let normalPool = Array(features.dropFirst(heroCount)) + normals
         let fallbackPool = normalPool.isEmpty ? tiles : normalPool
         var normalCursor = 0
@@ -551,82 +550,15 @@ enum WallHomeBuilder {
             tiles.append(tile)
         }
 
-        let uniqueFavoriteSongs: [Song] = {
-            var seen = Set<String>()
-            return favoriteSongs.filter { seen.insert($0.uid).inserted }
-        }()
         let uniquePlaylists: [PlaylistSummary] = {
             var seen = Set<String>()
             return playlists.filter { seen.insert($0.uid).inserted }
         }()
 
-        // 1. 固定功能主卡（占据各块画框，同时承担页面导航；优先借真实封面，保持整面墙都是海报质感）
-        append(WallTile(
-            id: "action:favorites",
-            kind: .action(.favorites),
-            title: FoliaStrings.favorites,
-            subtitle: "Folia · 收藏",
-            coverUrl: uniqueFavoriteSongs.first?.coverUrl,
-            symbol: "heart.fill",
-            tintHex: "#F26D8D",
-            isFeature: true,
-            badge: "收藏"
-        ))
-        let dailySource = daily.isEmpty ? recommended : daily
-        let dailySubtitle: String
-        if !dailySource.isEmpty {
-            dailySubtitle = "\(dailySource.count) 首 · 每日更新"
-        } else if !uniqueFavoriteSongs.isEmpty {
-            dailySubtitle = "\(uniqueFavoriteSongs.count) 首 · 收藏精选"
-        } else {
-            dailySubtitle = "点按刷新"
-        }
-        append(WallTile(
-            id: "action:daily",
-            kind: .action(.daily),
-            title: FoliaStrings.dailyRecommend,
-            subtitle: dailySubtitle,
-            coverUrl: dailySource.first?.coverUrl ?? uniqueFavoriteSongs.first?.coverUrl,
-            symbol: "sparkles",
-            tintHex: nil,
-            isFeature: true,
-            badge: "日推"
-        ))
-
-        append(WallTile(
-            id: "action:local",
-            kind: .action(.local),
-            title: FoliaStrings.library,
-            subtitle: localSongs.isEmpty ? "本地曲库" : "\(localSongs.count) 首",
-            coverUrl: localSongs.first?.coverUrl,
-            symbol: "folder.fill",
-            tintHex: "#5FB8A6",
-            isFeature: true,
-            badge: "本地"
-        ))
-        append(WallTile(
-            id: "action:playlists",
-            kind: .action(.playlists),
-            title: FoliaStrings.playlists,
-            subtitle: uniquePlaylists.isEmpty ? "全部歌单" : "\(uniquePlaylists.count) 个歌单",
-            coverUrl: uniquePlaylists.first?.coverUrl,
-            symbol: "music.note.list",
-            tintHex: "#8B7CF6",
-            isFeature: true,
-            badge: "歌单"
-        ))
-        append(WallTile(
-            id: "action:search",
-            kind: .action(.search),
-            title: FoliaStrings.search,
-            subtitle: "发现新音乐",
-            symbol: "magnifyingglass",
-            tintHex: "#F0A45B",
-            isFeature: true,
-            badge: "搜索"
-        ))
-
-        // 2. 歌单 + 歌曲：有真实封面的优先铺墙，无封面兜底排后面。
+        // 原版 Folia Bravais 首页墙全部由真实内容磁贴组成（去重歌曲封面 + 歌单集合），
+        // 不存在「收藏 / 日推 / 搜索」这类占满块内最大槽位的纯色功能大卡。
+        // 页面导航由顶部 chrome（刷新 / 搜索 / 设置）承担，搜索页起可经底部 Tab 进入曲库/歌单。
+        // 歌单 + 歌曲：有真实封面的优先铺墙，无封面兜底排后面。
         var songOrder: [Song] = []
         var seenSongIDs = Set<String>()
         for song in daily + recommended + favoriteSongs + queue + localSongs
@@ -634,12 +566,32 @@ enum WallHomeBuilder {
             songOrder.append(song)
         }
         let playlistTiles = uniquePlaylists.enumerated().map { index, playlist in playlistTile(playlist, index: index) }
-        let songTiles = songOrder.enumerated().map { index, song in songTile(song, index: index) }
+        let songTiles = songOrder.enumerated().map { index, song in
+            songTile(song, index: index, total: songOrder.count)
+        }
         let coverPlaylists = playlistTiles.filter { !($0.coverUrl ?? "").isEmpty }
         let coverSongs = songTiles.filter { !($0.coverUrl ?? "").isEmpty }
         let plainPlaylists = playlistTiles.filter { ($0.coverUrl ?? "").isEmpty }
         let plainSongs = songTiles.filter { ($0.coverUrl ?? "").isEmpty }
-        for tile in coverPlaylists + coverSongs + plainPlaylists + plainSongs {
+        // 有真实封面的优先铺墙（歌曲海报在前、歌单集合穿插），无封面兜底排后面。
+        // 歌单不会因为歌曲数量超过 48 槽而被整体挤出墙面：约每 5 首插 1 个歌单。
+        let orderedSongs = coverSongs + plainSongs
+        let orderedPlaylists = coverPlaylists + plainPlaylists
+        var combined: [WallTile] = []
+        combined.reserveCapacity(orderedSongs.count + orderedPlaylists.count)
+        var playlistCursor = 0
+        for (index, song) in orderedSongs.enumerated() {
+            if index > 0 && index % 5 == 0 && playlistCursor < orderedPlaylists.count {
+                combined.append(orderedPlaylists[playlistCursor])
+                playlistCursor += 1
+            }
+            combined.append(song)
+        }
+        while playlistCursor < orderedPlaylists.count {
+            combined.append(orderedPlaylists[playlistCursor])
+            playlistCursor += 1
+        }
+        for tile in combined {
             if tiles.count >= maxTiles { break }
             append(tile)
         }
@@ -647,7 +599,7 @@ enum WallHomeBuilder {
         return WallHomeFeed(tiles: tiles, playableSongs: playable)
     }
 
-    private static func songTile(_ song: Song, index: Int) -> WallTile {
+    private static func songTile(_ song: Song, index: Int, total: Int) -> WallTile {
         let subtitle: String
         if !song.artistNames.isEmpty {
             subtitle = song.artistNames
@@ -656,6 +608,10 @@ enum WallHomeBuilder {
         } else {
             subtitle = song.source
         }
+        // 对齐上游 formatEntryBadge(index, total)：两位起，条目总数更多时跟着位数走。
+        let width = max(2, String(max(total, 1)).count)
+        let rawIndex = String(index + 1)
+        let badge = String(repeating: "0", count: max(0, width - rawIndex.count)) + rawIndex
         return WallTile(
             id: "song:\(song.uid)",
             kind: .song(song),
@@ -663,7 +619,7 @@ enum WallHomeBuilder {
             subtitle: subtitle,
             coverUrl: song.coverUrl,
             symbol: song.source == "local" ? "internaldrive.fill" : "music.note",
-            badge: String(format: "%03d", index + 1)
+            badge: badge
         )
     }
 

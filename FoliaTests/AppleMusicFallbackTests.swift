@@ -21,5 +21,9 @@ final class AppleMusicFallbackTests: XCTestCase {
         XCTAssertTrue(AppleMusicAPI.shouldFallBackToCompanion(SourceError(.invalidResponse, "HTTP 502", httpStatus: 502)))
         XCTAssertFalse(AppleMusicAPI.shouldFallBackToCompanion(SourceError(.rateLimited, "slow down", httpStatus: 429)))
         XCTAssertFalse(AppleMusicAPI.shouldFallBackToCompanion(SourceError(.regionBlocked, "region", httpStatus: 403)))
+        // 非取消类 unknown（底层 TLS/系统传输异常）也换页内通道再试；取消绝不回退。
+        XCTAssertTrue(AppleMusicAPI.shouldFallBackToCompanion(SourceError(.unknown, "The operation couldn't be completed.")))
+        XCTAssertFalse(AppleMusicAPI.shouldFallBackToCompanion(SourceError(.unknown, "请求已取消。")))
+        XCTAssertFalse(AppleMusicAPI.shouldFallBackToCompanion(SourceError(.unknown, "cancelled by user")))
     }
 }

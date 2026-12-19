@@ -71,6 +71,10 @@ final class AppleMusicAPI {
             let status = error.httpStatus ?? 0
             // HTTP 408 由 mapHTTPError 归为 invalidResponse（非 5xx 分支），同样值得换页内通道重试。
             return status == 0 || status >= 500 || status == 408
+        case .unknown:
+            // 直连 URLSession 的非典型传输/系统错误（TLS、WKError 等）统一落 unknown；仅取消不重试。
+            let lower = error.message.lowercased()
+            return !lower.contains("取消") && !lower.contains("cancel")
         default:
             return false
         }

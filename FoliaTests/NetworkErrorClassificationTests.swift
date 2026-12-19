@@ -213,4 +213,28 @@ final class NetworkErrorClassificationTests: XCTestCase {
         XCTAssertEqual(HomeViewModel.aggregateMessage(for: [rate, server]), FoliaStrings.serverUnavailable)
         XCTAssertEqual(HomeViewModel.aggregateMessage(for: [rate]), FoliaStrings.tooManyRequests)
     }
+
+    // MARK: 首页自动重试判定
+
+    func testTransientAggregateOnlyRetriesTemporaryFailures() {
+        let server = SourceError(.network, "服务暂不可用", httpStatus: 503)
+        let timeout = SourceError(.network, "请求超时，请稍后重试。", httpStatus: 408)
+        let parseZero = SourceError(.invalidResponse, "Apple Music 网页通道失败: not-ready", httpStatus: 0)
+        let parse502 = SourceError(.invalidResponse, "HTTP 502", httpStatus: 502)
+        let unknown = SourceError(.unknown, "The operation couldn't be completed.")
+        XCTAssertTrue(HomeViewModel.isTransientAggregate([server, timeout]))
+        XCTAssertTrue(HomeViewModel.isTransientAggregate([parseZero]))
+        XCTAssertTrue(HomeViewModel.isTransientAggregate([parse502, unknown]))
+
+        let auth = SourceError(.authRequired, "登录态已失效", httpStatus: 401)
+        let region = SourceError(.regionBlocked, "该地区不可用", httpStatus: 403)
+        let notConfigured = SourceError(.notConfigured, "请先登录")
+        let badRequest = SourceError(.invalidResponse, "HTTP 400", httpStatus: 400)
+        XCTAssertFalse(HomeViewModel.isTransientAggregate([]))
+        XCTAssertFalse(HomeViewModel.isTransientAggregate([CancellationError(), URLError(.cancelled)]))
+        XCTAssertFalse(HomeViewModel.isTransientAggregate([server, auth]))
+        XCTAssertFalse(HomeViewModel.isTransientAggregate([region]))
+        XCTAssertFalse(HomeViewModel.isTransientAggregate([notConfigured]))
+        XCTAssertFalse(HomeViewModel.isTransientAggregate([badRequest]))
+    }
 }

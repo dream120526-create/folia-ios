@@ -82,6 +82,12 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     private var durationSec: Double = 0
 
     private let engine = AVAudioEngine()
+    /// 双 deck 汇总混音器：AVAudioUnitReverb/EQ 只有单个输入总线（非 AVAudioMixerNode），
+    /// 若把 deckA、deckB 先后 connect 到同一个输入总线，后一次会替换掉前一次（Apple 文档：
+    /// 目标输入总线已有连接会被中断）。结果 deckA 被静默断开，点播放时 AVAudioPlayerNode.play()
+    /// 直接抛 NSException「player started when in a disconnected state」→ SIGABRT。
+    /// 必须经多输入总线的 AVAudioMixerNode 分别接入，再汇入混响 → EQ → 主混音。
+    private let deckMixer = AVAudioMixerNode()
     private var equalizer: AudioEqualizer!
     private var dspA: SignalDsp!
     private var dspB: SignalDsp!
@@ -123,6 +129,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         queuePublisher = queueSubject.eraseToAnyPublisher()
         handoffPublisher = handoffSubject.eraseToAnyPublisher()
         playbackQueue = PlaybackQueue()
+        session.configureCategory()
         buildGraph()
         session.configure()
         bindSession()
@@ -138,6 +145,29 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             .filter { $0 == AudioEQ.settingsKey }
             .sink { [weak self] _ in self?.applyEqualizer() }
             .store(in: &cancellables)
+        // 路由/硬件采样率变化时 AVAudioEngine 会停机并发出该通知：播放中则按当前位置重新装载恢复，
+        // 避免 UI 仍显示「播放中」却没有声音，或再次点播放时撞上未启动的引擎。
+        NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange, object: engine)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.handleEngineConfigurationChange() }
+            .store(in: &cancellables)
+    }
+
+    private var configurationRecoveryTask: Task<Void, Never>?
+
+    private func handleEngineConfigurationChange() {
+        FoliaLog.info("Playback", "engine configuration changed; running=\(engine.isRunning) playing=\(isPlaying)")
+        guard !isExternalRoute, let song = currentSong, isPlaying else { return }
+        let position = positionSec
+        configurationRecoveryTask?.cancel()
+        configurationRecoveryTask = Task { [weak self] in
+            // 等系统完成本次路由切换后再重建输出；失败会被 handleLoadFailure 收敛为停止，不会崩。
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self, self.currentSong?.uid == song.uid, self.isPlaying else { return }
+            FoliaLog.info("Playback", "recovering after configuration change at \(position)")
+            self.isPlaying = false
+            self.reload(song: song, at: position, autoplay: true)
+        }
     }
 
     /// 把当前完整 EQ/效果设置写入链节点（changePublisher 即时重配）。
@@ -145,7 +175,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         let settings = AppEnvironment.shared.settings.value(PlaybackSettingsKeys.eqSettings)
         equalizer.apply(settings)
         // 双 deck 各自独立 SignalDsp：两路 pump 队列并发处理样本时滤波/压缩/wow 状态互不干扰。
-        let sampleRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        let sampleRate = hardwareSampleRate
         dspA.configure(effects: settings.effects, sampleRate: sampleRate, enabled: settings.enabled)
         dspB.configure(effects: settings.effects, sampleRate: sampleRate, enabled: settings.enabled)
     }
@@ -157,6 +187,13 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     /// Bootstrap 装配分析提供者。
     func attach(analysis: AudioAnalysisProvider) {
         self.analysis = analysis
+    }
+
+    /// 输出节点硬件采样率；音频会话尚未激活或模拟器暂无输出设备时可能为 0，
+    /// 此时用 48kHz 兜底配置 EQ/DSP，避免把 0Hz 写进 AVAudioUnitEQ 导致引擎启动失败。
+    private var hardwareSampleRate: Double {
+        let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        return rate > 0 ? rate : 48_000
     }
 
     // MARK: 图结构
@@ -187,7 +224,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
     }
 
     private func buildGraph() {
-        let sampleRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        let sampleRate = hardwareSampleRate
         equalizer = AudioEqualizer(sampleRate: sampleRate)
         dspA = SignalDsp()
         dspB = SignalDsp()
@@ -195,12 +232,15 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         deckB = Deck(engine: engine)
 
         let chain = equalizer.chain
+        engine.attach(deckMixer)
         engine.attach(chain.reverb)
         engine.attach(equalizer.eqNode)
 
-        // 双节点汇入同一效果链：滤波/染色/压缩在样本级（SignalDsp），混响 → 十段 EQ → 主混音。
-        engine.connect(deckA.pitch, to: chain.reverb, format: nil)
-        engine.connect(deckB.pitch, to: chain.reverb, format: nil)
+        // 双节点先汇入独立多路混音器（各自占一个输入总线，互不覆盖），再统一进效果链：
+        // 滤波/染色/压缩在样本级（SignalDsp），混响 → 十段 EQ → 主混音。
+        engine.connect(deckA.pitch, to: deckMixer, fromBus: 0, toBus: 0, format: nil)
+        engine.connect(deckB.pitch, to: deckMixer, fromBus: 0, toBus: 1, format: nil)
+        engine.connect(deckMixer, to: chain.reverb, format: nil)
         engine.connect(chain.reverb, to: equalizer.eqNode, format: nil)
         engine.connect(equalizer.eqNode, to: engine.mainMixerNode, format: nil)
 
@@ -254,7 +294,10 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         if isExternalRoute {
             Task { await externalPlayer?.pause() }
         } else {
-            activeDeck.node.pause()
+            // 路由变化后引擎可能已停机；此时 node.pause() 也可能撞上已断开的节点，只在引擎运行且节点确在播放时暂停。
+            if engine.isRunning, activeDeck.node.isPlaying {
+                activeDeck.node.pause()
+            }
             stopPositionTimer()
         }
         publishSnapshot()
@@ -262,17 +305,28 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
 
     func resume() {
         guard !isPlaying, currentSong != nil else { return }
-        do { try session.activate() } catch {
-            FoliaLog.info("Playback", "session activate: \(error.localizedDescription)")
-        }
         if isExternalRoute {
+            do { try session.activate() } catch {
+                FoliaLog.info("Playback", "session activate: \(error.localizedDescription)")
+            }
             Task { await externalPlayer?.resume() }
-        } else {
-            ensureEngineRunning()
+            isPlaying = true
+            rescheduleSleepTimer()
+            publishSnapshot()
+            return
+        }
+        do {
+            try session.activate()
+            try ensureEngineRunning()
             activeDeck.node.play()
-            startPositionTimer()
+        } catch {
+            // 启动失败时保持暂停态并回报真实原因，绝不在引擎未运行时调用 node.play()（会抛 NSException 崩溃）。
+            FoliaLog.info("Playback", "resume failed: \(error.localizedDescription)")
+            publishSnapshot()
+            return
         }
         isPlaying = true
+        startPositionTimer()
         rescheduleSleepTimer()
         publishSnapshot()
     }
@@ -340,6 +394,8 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
 
     private func reload(song: Song, at position: Double, autoplay: Bool) {
         loadTask?.cancel()
+        // 切歌/重载时作废尚未触发的失败重试，避免旧曲的重试任务把新曲顶掉。
+        failureRetryTask?.cancel()
         loadTask = Task { await performReload(song: song, at: position, autoplay: autoplay) }
     }
 
@@ -395,12 +451,12 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             failureAttempt = 0
             RecentPlayHistory.shared.record(song)
         } catch {
-            handleLoadFailure(error: error, song: song, position: position)
+            handleLoadFailure(error: error, song: song, position: position, autoplay: autoplay)
         }
     }
 
     /// 失败处理：按策略重试 / 跳下一首 / 停下，不静默卡死。
-    private func handleLoadFailure(error: Error, song: Song, position: Double) {
+    private func handleLoadFailure(error: Error, song: Song, position: Double, autoplay: Bool) {
         let sourceError = error as? SourceError ?? SourceError(.unknown, error.localizedDescription)
         let autoSkip = AppEnvironment.shared.settings.value(PlaybackSettingsKeys.autoSkipUnplayable)
         let decision = PlaybackFailurePolicy.decision(error: sourceError, attempt: failureAttempt,
@@ -414,7 +470,9 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
             failureRetryTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard !Task.isCancelled, let self else { return }
-                self.reload(song: song, at: position, autoplay: self.isPlaying)
+                // 保留本次装载的播放意图：首次点播（用户意图是播放）失败重试时，
+                // 之前误用 self.isPlaying（此刻仍为 false）会把重试装载成暂停态，表现为「点了没反应」。
+                self.reload(song: song, at: position, autoplay: autoplay)
             }
         case .skipNext:
             failureAttempt = 0
@@ -532,7 +590,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         isBuffering = false
 
         if autoplay {
-            ensureEngineRunning()
+            try ensureEngineRunning()
             deck.node.play()
             isPlaying = true
             startPositionTimer()
@@ -564,7 +622,7 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
         pump(deck: deck)
 
         if autoplay {
-            ensureEngineRunning()
+            try ensureEngineRunning()
             deck.node.play()
             isPlaying = true
             startPositionTimer()
@@ -956,10 +1014,18 @@ final class PlaybackEngine: PlaybackControlling, PlaybackHandoffProviding, Playb
 
     // MARK: 工具
 
-    private func ensureEngineRunning() {
+    private func ensureEngineRunning() throws {
         guard !engine.isRunning else { return }
-        do { try engine.start() } catch {
+        do {
+            engine.prepare()
+            try engine.start()
+        } catch {
             FoliaLog.info("Playback", "engine start: \(error.localizedDescription)")
+            throw SourceError(.notAvailable, "音频引擎启动失败：\(error.localizedDescription)")
+        }
+        guard engine.isRunning else {
+            FoliaLog.info("Playback", "engine start: 启动后仍未运行")
+            throw SourceError(.notAvailable, "音频引擎启动失败，请稍后重试。")
         }
     }
 
