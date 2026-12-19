@@ -64,7 +64,10 @@ final class FoliaWallUITests: XCTestCase {
                 print("DBG before tap: \(dbg.exists ? dbg.label : "missing")")
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 let valid = waitForValidFrame(close, timeout: 2)
-                print("DBG after tap: valid=\(valid) state=\(dbg.exists ? dbg.label : "missing")")
+                print("DBG after tap: valid=\(valid) state=\(dbg.exists ? dbg.label : "missing") exists=\(close.exists) label=\(close.label) frame=\(close.frame)")
+                if !valid {
+                    print("DBG TREE >>>\n\(app.debugDescription)\n<<< DBG TREE")
+                }
                 guard valid else { continue }
             }
             let frame = close.frame
