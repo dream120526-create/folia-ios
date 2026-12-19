@@ -50,17 +50,25 @@ final class FoliaWallUITests: XCTestCase {
     }
 
     /// 播放页 chrome 4 秒自动隐藏：若关闭按钮已淡出（frame 无效），点一下舞台唤回再关闭。
+    /// 舞台有常驻动画，XCTest 每次交互前的 idle 等待可能超过 4 秒，所以按「唤回 → 立刻按坐标点关闭 → 确认已收起」循环，最多 3 轮。
     private func closePlayer(_ app: XCUIApplication) {
         let close = app.buttons["player-close"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 8), "播放页应出现关闭按钮")
-        if !waitForValidFrame(close, timeout: 1) {
-            for _ in 0..<3 {
+        var dismissed = false
+        for _ in 0..<3 where !dismissed {
+            if !waitForValidFrame(close, timeout: 1) {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                if waitForValidFrame(close, timeout: 2) { break }
+                guard waitForValidFrame(close, timeout: 2) else { continue }
             }
+            let frame = close.frame
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+                .tap()
+            dismissed = XCTWaiter().wait(
+                for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: close)],
+                timeout: 3) == .completed
         }
-        XCTAssertTrue(waitForValidFrame(close, timeout: 1), "播放页关闭按钮应可见可点击（点舞台唤回 chrome）")
-        close.tap()
+        XCTAssertTrue(dismissed, "播放页关闭按钮应可见可点击（点舞台唤回 chrome）")
     }
 
     func testWallTileTapExpandsTo6x6PlaysAndOpensPlayerViaEnter() {

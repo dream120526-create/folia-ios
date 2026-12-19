@@ -19,7 +19,11 @@ public final class StageHostModel: ObservableObject {
     private var lastTimestamp: CFTimeInterval?
     private let transition = StageLayerTransition.softFocus
 
-    public init() {}
+    public init() {
+        // UIKit 层面关闭交互：SwiftUI 的 allowsHitTesting(false) 不一定能拦住平台视图在
+        // UIWindow.hitTest 里接住触摸；背景层一旦接住，外层播放页的「点舞台唤回 chrome」就永远收不到。
+        background.isUserInteractionEnabled = false
+    }
 
     public func start() {
         guard displayLink == nil else { return }
@@ -69,7 +73,9 @@ public final class StageHostModel: ObservableObject {
         guard let renderer = AppEnvironment.shared.visualizers.renderer(forStyle: layer.value) else { return nil }
         let host = UIView(frame: .zero)
         host.backgroundColor = .clear
+        host.isUserInteractionEnabled = false
         let rendererView = renderer.makeRendererView(inputProvider: provider)
+        rendererView.isUserInteractionEnabled = false
         rendererView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.addSubview(rendererView)
         hosts[layer.key] = host
@@ -187,6 +193,8 @@ public struct StageHostView: View {
             }
         }
         .contentShape(Rectangle())
+        // 舞台自身接单击：所有平台视图都已关闭交互，触摸落到这一层，直接回调（不依赖外层手势能否穿透）。
+        .onTapGesture { onStageTap?() }
         .onAppear { model.start() }
         .background(Color.black)
     }
