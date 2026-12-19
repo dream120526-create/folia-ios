@@ -124,14 +124,14 @@ final class BeatTracker {
         history.append(energy)
         if history.count > historyLimit { history.removeFirst() }
 
-        let threshold = baseline + 1.5 * std
+        let threshold = baseline + 1.5 * Double(std)
         guard history.count > warmUpFrames,
               time - lastBeatTime >= minInterval,
               flux > threshold, flux > 0.01 else { return nil }
 
         lastBeatTime = time
         beatCount += 1
-        let impact = min(1, Double(flux / (avg + std + 0.01)))
+        let impact = min(1, flux / (Double(avg) + Double(std) + 0.01))
         let strength = weakBeatFloor + (1 - weakBeatFloor) * impact
         // 4/4 拍：每 4 拍首拍为 downbeat（对齐上游 barPos 语义）。
         let isDownbeat = beatCount % 4 == 1

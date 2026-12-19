@@ -321,7 +321,7 @@ private struct LoginWebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-        private weak var parent: LoginWebView?
+        private var parent: LoginWebView?
         private var progressObs: NSKeyValueObservation?
 
         init(parent: LoginWebView) {
@@ -329,9 +329,9 @@ private struct LoginWebView: UIViewRepresentable {
         }
 
         func attach(_ webView: WKWebView) {
-            progressObs = webView.observe(\.estimatedProgress, options: [.new]) { webView, _ in
+            progressObs = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] webView, _ in
                 Task { @MainActor in
-                    parent?.progress = webView.estimatedProgress
+                    self?.parent?.progress = webView.estimatedProgress
                 }
             }
         }
